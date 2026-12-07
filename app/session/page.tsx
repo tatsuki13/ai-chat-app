@@ -3798,7 +3798,7 @@ function toFixedRemoteMicStatus(
     ? "heartbeat_stale"
     : !roleState.realtimeConnected
       ? "realtime_not_connected"
-      : roleState.captureState !== "listening"
+      : roleState.captureState !== "listening" || roleState.muted !== false
         ? "capture_not_listening"
         : null;
 
@@ -3862,7 +3862,7 @@ function getRemoteMicStartIssueTitle(
     status.realtimeConnected !== true &&
     status.captureState === "idle"
   ) {
-    return `${roleName}で「マイクを準備」を押してください`;
+    return `${roleName}で「マイクを接続」を押してください`;
   }
 
   return `${roleName}の接続を確認してください`;
@@ -3893,7 +3893,9 @@ function getRemoteMicControlIssue(
             : "capture_resume_failed",
       };
     }
-    if (status.captureState !== input.captureState) {
+    if (status.captureState !== input.captureState ||
+        (input.captureState === "listening" && status.muted !== false) ||
+        (input.captureState === "suppressed" && status.muted !== true)) {
       return {
         ok: false,
         roles: [role],

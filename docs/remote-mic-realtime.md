@@ -75,6 +75,10 @@ AI speech temporary mute does not close the DataChannel, RTCPeerConnection, Medi
 
 ## Reconnection And Stream Identity
 
+The phone distinguishes microphone permission, local preparation, audio transport connection, and PC acknowledgement. It only shows a completed connection after the peer is connected, the data channel is open, the audio tracks and context are live, and the fixed-role state write has succeeded. PC readiness additionally requires fresh heartbeat, `realtimeConnected`, `captureState = listening`, and `muted = false`.
+
+Connection attempts are cancellable. Stopping invalidates pending permission, session-secret, SDP, and acknowledgement work; a microphone stream granted after cancellation has all tracks stopped. Fixed-role state writes are serialized so a delayed ready notification cannot overwrite a later stop. Automatic recovery uses the same readiness checks, and a final failure offers manual retry. AI playback suppression remains a temporary pause on the existing connection.
+
 Every Realtime connection gets a new `streamId`. Reconnection keeps pending final transcripts from old streams. Old-stream finals can still be saved, while old-stream partial updates do not overwrite current-stream partials.
 
 Reconnect is attempted for actual transport failures such as failed peer state, closed data channel, timed-out disconnected state, or ended tracks. Session end and manual stop do not auto-reconnect.
