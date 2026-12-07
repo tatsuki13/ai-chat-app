@@ -40,6 +40,7 @@ export async function POST(request: Request) {
       playbackEndedAt?: unknown;
       micsResumedAt?: unknown;
       speechEngine?: unknown;
+      speechFallbackReason?: unknown;
       preparedAudioUsed?: unknown;
       audioGenerationDurationMs?: unknown;
       playbackErrorCode?: unknown;
@@ -123,6 +124,7 @@ async function logPlaybackIfRequested(input: {
     playbackEndedAt?: unknown;
     micsResumedAt?: unknown;
     speechEngine?: unknown;
+    speechFallbackReason?: unknown;
     preparedAudioUsed?: unknown;
     audioGenerationDurationMs?: unknown;
     playbackErrorCode?: unknown;
@@ -179,6 +181,7 @@ async function logPlaybackIfRequested(input: {
       micsResumedAt: optionalString(input.body?.micsResumedAt),
       speechEngine:
         optionalString(input.body?.speechEngine) ?? "browser-speechSynthesis",
+      speechFallbackReason: optionalString(input.body?.speechFallbackReason),
       preparedAudioUsed: Boolean(input.body?.preparedAudioUsed),
       audioGenerationDurationMs:
         typeof input.body?.audioGenerationDurationMs === "number"

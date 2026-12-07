@@ -56,7 +56,7 @@ type PlaybackStatus =
   | "cancelled"
   | "text_only"
   | "not_started";
-type BrowserSpeechResult = {
+type SpeechPlaybackResult = {
   startedAt: string | null;
   endedAt: string;
   status: Extract<PlaybackStatus, "completed" | "failed" | "cancelled">;
@@ -414,6 +414,8 @@ const REMOTE_MIC_START_READY_TIMEOUT_MS = 45_000;
 const REMOTE_MIC_START_READY_POLL_MS = 1_000;
 const BROWSER_SPEECH_ENABLED =
   process.env.NEXT_PUBLIC_BROWSER_SPEECH_ENABLED !== "false";
+const REALTIME_SPEECH_ENABLED =
+  process.env.NEXT_PUBLIC_REALTIME_SPEECH_ENABLED !== "false";
 const REMOTE_MIC_SESSION_SYNC_MS = 3_000;
 const AUDIO_TRANSCRIPTION_ENABLED =
   process.env.NEXT_PUBLIC_AUDIO_TRANSCRIPTION !== "false";
@@ -554,11 +556,7 @@ function SessionPageClient() {
   const sttEnabledRef = useRef(AUDIO_TRANSCRIPTION_ENABLED);
   const voiceInputServiceRef = useRef<SingleMicInputService | null>(null);
   const latestProcessingSlotRevisionRef = useRef<number | null>(null);
-  const aiSpeechPlaybackRef = useRef<{
-    sessionId: string;
-    playbackId: string;
-    contentType: "topic" | "question";
-  } | null>(null);
+  const aiSpeechPlaybackRef = useRef<AbortController | null>(null);
   const activePlaybackControlRef = useRef<ActivePlaybackControl | null>(null);
   const pendingSpokenContentRef = useRef<SpokenContentRequest | null>(null);
   const nextQuestionInFlightRef = useRef<Promise<void> | null>(null);
@@ -884,7 +882,7 @@ function SessionPageClient() {
   useEffect(() => {
     return () => {
       clearPromptRestoreTimeout();
-      void cancelActiveAiSpeechPlayback();
+      cancelActiveAiSpeechPlayback();
     };
   }, []);
 
@@ -1749,6 +1747,7 @@ function SessionPageClient() {
     sessionId: string;
     captureState: "suppressed" | "listening";
     targetRoles: SpeakerRole[];
+    signal?: AbortSignal;
   }): Promise<{ ok: true } | { ok: false; roles: SpeakerRole[]; reason: RemoteMicControlIssueReason }> {
     if (input.targetRoles.length === 0) return { ok: true };
 
@@ -1756,6 +1755,7 @@ function SessionPageClient() {
     let latestStatuses = remoteMicStatusesRef.current;
 
     while (Date.now() <= deadline) {
+      input.signal?.throwIfAborted();
       try {
         const status = await fetchFixedRemoteMicStatus(input.sessionId);
         latestStatuses = status.roles;
@@ -1830,14 +1830,14 @@ function SessionPageClient() {
     let micsResumedAt: string | null = null;
     let playbackStatus: PlaybackStatus = "failed";
     let playbackErrorCode: string | null = null;
+    let speechEngine: "openai-realtime" | "browser-speechSynthesis" | null = null;
+    let speechFallbackReason: string | null = null;
+    let audioGenerationDurationMs: number | null = null;
     let releaseRevision: number | null = null;
     let speechStateStarted = false;
     let ackTargetRoles: SpeakerRole[] = [];
-    aiSpeechPlaybackRef.current = {
-      sessionId: currentSession.id,
-      playbackId,
-      contentType: input.contentType,
-    };
+    const controller = new AbortController();
+    aiSpeechPlaybackRef.current = controller;
     setRetryableSpokenContent(null);
     setPlaybackControlValue({
       playbackId,
@@ -1848,6 +1848,9 @@ function SessionPageClient() {
 
     try {
       setRemoteMicControlNotice(null);
+      const preparedAudio = REALTIME_SPEECH_ENABLED
+        ? prepareRealtimeSpeech(currentSession.id, text, controller.signal)
+        : null;
       const startResponse = await updateAiSpeechState({
         sessionId: currentSession.id,
         action: "start",
@@ -1855,6 +1858,7 @@ function SessionPageClient() {
         contentType: input.contentType,
       });
       speechStateStarted = true;
+      controller.signal.throwIfAborted();
       const prepareRevision = getAiSpeechStateRevision(startResponse);
       if (prepareRevision === null) {
         throw new Error("remote_mic_prepare_revision_missing");
@@ -1865,7 +1869,9 @@ function SessionPageClient() {
         sessionId: currentSession.id,
         captureState: "suppressed",
         targetRoles: ackTargetRoles,
+        signal: controller.signal,
       });
+      controller.signal.throwIfAborted();
       if (suppressed.ok === false) {
         playbackStatus = "not_started";
         playbackErrorCode = suppressed.reason;
@@ -1879,32 +1885,56 @@ function SessionPageClient() {
       }
       mutePreparedAt = new Date().toISOString();
       setPlaybackPhase(playbackId, "ready-to-play", prepareRevision);
-      if (BROWSER_SPEECH_ENABLED) {
-        const speechResult = await playBrowserSpeech(text, (startedAt) => {
-          playbackStartedAt = startedAt;
-          setPlaybackPhase(playbackId, "playing", prepareRevision);
-        });
+      const onStart = (startedAt: string) => {
+        playbackStartedAt = startedAt;
+        setPlaybackPhase(playbackId, "playing", prepareRevision);
+      };
+      const prepared = await preparedAudio;
+      controller.signal.throwIfAborted();
+      if (prepared) {
+        audioGenerationDurationMs = prepared.durationMs;
+        speechFallbackReason = prepared.errorCode;
+      }
+      let speechResult: SpeechPlaybackResult | null = null;
+      if (prepared?.audio) {
+        speechEngine = "openai-realtime";
+        speechResult = await playRealtimeSpeech(prepared.audio, controller.signal, onStart);
+      }
+      controller.signal.throwIfAborted();
+      if (
+        BROWSER_SPEECH_ENABLED &&
+        (!speechResult || (!speechResult.startedAt && speechResult.status === "failed"))
+      ) {
+        speechFallbackReason ??= speechResult?.errorCode ?? null;
+        speechEngine = "browser-speechSynthesis";
+        speechResult = await playBrowserSpeech(text, controller.signal, onStart);
+      }
+      if (speechResult) {
         playbackStartedAt = speechResult.startedAt;
         playbackEndedAt = speechResult.endedAt;
         playbackStatus = speechResult.status;
         playbackErrorCode = speechResult.errorCode;
       } else {
         playbackStatus = "text_only";
-        playbackErrorCode = "browser_speech_unavailable";
+        playbackErrorCode = speechFallbackReason ?? "browser_speech_unavailable";
       }
     } catch (error) {
-      playbackStatus = "failed";
+      playbackStatus = controller.signal.aborted ? "cancelled" : "failed";
       playbackErrorCode =
-        error instanceof Error ? error.name || error.message : "playback_failed";
-      console.warn("[ai speech playback failed]", {
-        sessionId: currentSession.id,
-        contentType: input.contentType,
-        topicId: input.topicId,
-        playbackId,
-        playbackErrorCode,
-      });
+        controller.signal.aborted ? "client_unmount" :
+        error instanceof Error ? error.message : "playback_failed";
+      if (!controller.signal.aborted) {
+        console.warn("[ai speech playback failed]", {
+          sessionId: currentSession.id,
+          contentType: input.contentType,
+          topicId: input.topicId,
+          playbackId,
+          playbackErrorCode,
+        });
+      }
       setPlaybackPhase(playbackId, "error");
     } finally {
+      controller.abort();
       playbackEndedAt = playbackEndedAt ?? new Date().toISOString();
 
       if (speechStateStarted) {
@@ -1943,6 +1973,9 @@ function SessionPageClient() {
             micsResumedAt,
             playbackStatus,
             playbackErrorCode,
+            speechEngine,
+            speechFallbackReason,
+            audioGenerationDurationMs,
             preparedAudioUsed: input.preparedAudioUsed,
           });
           setPlaybackControlValue(null);
@@ -1980,6 +2013,9 @@ function SessionPageClient() {
           micsResumedAt,
           playbackStatus,
           playbackErrorCode,
+          speechEngine,
+          speechFallbackReason,
+          audioGenerationDurationMs,
           preparedAudioUsed: input.preparedAudioUsed,
         });
         setPlaybackControlValue(null);
@@ -2017,25 +2053,12 @@ function SessionPageClient() {
     }
   }
 
-  async function cancelActiveAiSpeechPlayback() {
-    const activePlayback = aiSpeechPlaybackRef.current;
+  function cancelActiveAiSpeechPlayback() {
+    pendingSpokenContentRef.current = null;
+    aiSpeechPlaybackRef.current?.abort();
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
-    aiSpeechPlaybackRef.current = null;
-    pendingSpokenContentRef.current = null;
-    setPlaybackControlValue(null);
-
-    if (!activePlayback) return;
-
-    await updateAiSpeechState({
-      sessionId: activePlayback.sessionId,
-      action: "cancel",
-      playbackId: activePlayback.playbackId,
-      contentType: activePlayback.contentType,
-      playbackStatus: "cancelled",
-      playbackErrorCode: "client_unmount",
-    }).catch(() => undefined);
   }
 
   async function logAiSpeechPlayback(input: {
@@ -2051,6 +2074,9 @@ function SessionPageClient() {
     micsResumedAt: string | null;
     playbackStatus: PlaybackStatus;
     playbackErrorCode: string | null;
+    speechEngine: string | null;
+    speechFallbackReason: string | null;
+    audioGenerationDurationMs: number | null;
     preparedAudioUsed: boolean;
   }) {
     await updateAiSpeechState({
@@ -2066,9 +2092,10 @@ function SessionPageClient() {
       playbackEndedAt: input.playbackEndedAt,
       micsResumedAt: input.micsResumedAt,
       playbackStatus: input.playbackStatus,
-      speechEngine: "browser-speechSynthesis",
+      speechEngine: input.speechEngine,
+      speechFallbackReason: input.speechFallbackReason,
       preparedAudioUsed: input.preparedAudioUsed,
-      audioGenerationDurationMs: null,
+      audioGenerationDurationMs: input.audioGenerationDurationMs,
       playbackErrorCode: input.playbackErrorCode,
     }).catch((error) => {
       console.warn("[ai speech playback log failed]", error);
@@ -5139,6 +5166,7 @@ async function updateAiSpeechState(input: {
   playbackEndedAt?: string | null;
   micsResumedAt?: string | null;
   speechEngine?: string | null;
+  speechFallbackReason?: string | null;
   preparedAudioUsed?: boolean;
   audioGenerationDurationMs?: number | null;
   playbackErrorCode?: string | null;
@@ -5159,11 +5187,85 @@ function sleep(ms: number) {
   });
 }
 
-function playBrowserSpeech(
-  text: string,
+async function prepareRealtimeSpeech(sessionId: string, text: string, signal: AbortSignal) {
+  const started = performance.now();
+  try {
+    const response = await fetch("/api/ai/realtime-speech", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId, text }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      return {
+        audio: null,
+        durationMs: Math.round(performance.now() - started),
+        errorCode: typeof result?.error === "string" ? result.error : "realtime_speech_failed",
+      };
+    }
+    const audio = await response.blob();
+    return { audio, durationMs: Math.round(performance.now() - started), errorCode: null };
+  } catch {
+    return {
+      audio: null,
+      durationMs: Math.round(performance.now() - started),
+      errorCode: "realtime_speech_request_failed",
+    };
+  }
+}
+
+function playRealtimeSpeech(
+  audio: Blob,
+  signal: AbortSignal,
   onStart: (startedAt: string) => void,
 ) {
-  return new Promise<BrowserSpeechResult>((resolve, reject) => {
+  return new Promise<SpeechPlaybackResult>((resolve) => {
+    signal.throwIfAborted();
+    const url = URL.createObjectURL(audio);
+    const player = new Audio(url);
+    let startedAt: string | null = null;
+    let settled = false;
+
+    function finish(status: SpeechPlaybackResult["status"], errorCode: string | null) {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(startTimeout);
+      window.clearTimeout(playbackTimeout);
+      signal.removeEventListener("abort", abort);
+      player.pause();
+      player.removeAttribute("src");
+      player.load();
+      URL.revokeObjectURL(url);
+      resolve({ startedAt, endedAt: new Date().toISOString(), status, errorCode });
+    }
+
+    function abort() {
+      finish("cancelled", "realtime_speech_cancelled");
+    }
+
+    const startTimeout = window.setTimeout(() => finish("failed", "speech_start_timeout"), AI_SPEECH_START_TIMEOUT_MS);
+    const playbackTimeout = window.setTimeout(() => finish("failed", "speech_safety_timeout"), AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS);
+    signal.addEventListener("abort", abort, { once: true });
+    player.onplaying = () => {
+      if (settled || startedAt) return;
+      window.clearTimeout(startTimeout);
+      startedAt = new Date().toISOString();
+      onStart(startedAt);
+    };
+    player.onended = () => finish("completed", null);
+    player.onerror = () => finish("failed", "realtime_speech_playback_failed");
+    void player.play().catch(() => finish("failed", "realtime_speech_playback_failed"));
+  });
+}
+
+function playBrowserSpeech(
+  text: string,
+  signal: AbortSignal,
+  onStart: (startedAt: string) => void,
+) {
+  return new Promise<SpeechPlaybackResult>((resolve, reject) => {
+    signal.throwIfAborted();
     if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
       reject(new Error("browser_speech_unavailable"));
       return;
@@ -5189,13 +5291,23 @@ function playBrowserSpeech(
     utterance.rate = 0.88;
     utterance.pitch = 1;
     utterance.volume = 1;
-    const finish = (result: BrowserSpeechResult) => {
+    const finish = (result: SpeechPlaybackResult) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timeoutId);
       window.clearTimeout(startTimeoutId);
+      signal.removeEventListener("abort", abort);
       resolve(result);
     };
+    function abort() {
+      finish({
+        startedAt,
+        endedAt: new Date().toISOString(),
+        status: "cancelled",
+        errorCode: "client_unmount",
+      });
+      window.speechSynthesis.cancel();
+    }
     utterance.onstart = () => {
       window.clearTimeout(startTimeoutId);
       startedAt = new Date().toISOString();
@@ -5238,6 +5350,7 @@ function playBrowserSpeech(
         errorCode: "speech_start_timeout",
       });
     }, AI_SPEECH_START_TIMEOUT_MS);
+    signal.addEventListener("abort", abort, { once: true });
     window.setTimeout(() => {
       if (settled) return;
       window.speechSynthesis.speak(utterance);

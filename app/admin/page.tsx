@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useState } from "react";
+import { ConversationLog, createConversationEntries } from "../session/session-ui";
 
 type SessionSummary = {
   id: string;
@@ -190,19 +191,12 @@ export default function AdminPage() {
                 </div>
               </Panel>
 
-              <Panel title="発話ログ">
-                <div className="space-y-2">
-                  {detail.utterances.map((utterance) => (
-                    <LogRow
-                      key={utterance.id}
-                      time={utterance.created_at}
-                      label={utterance.speaker === "elder" ? "本人" : "介護者"}
-                      body={utterance.text}
-                    />
-                  ))}
-                  {detail.utterances.length === 0 ? <EmptyLine /> : null}
-                </div>
-              </Panel>
+              <ConversationLog
+                key={detail.session.id}
+                entries={createConversationEntries(detail.utterances, [])}
+                totalCount={detail.utterances.length}
+                emptyText="発話ログはありません"
+              />
 
               <Panel title="ACPスロット状態">
                 <div className="grid gap-3 xl:grid-cols-2">
@@ -268,26 +262,6 @@ function Metric(props: { value: number; label: string }) {
   return (
     <span className="rounded-md bg-stone-100 px-2 py-1 text-stone-700">
       {props.value} {props.label}
-    </span>
-  );
-}
-
-function LogRow(props: { time: string; label: string; body: string }) {
-  return (
-    <article className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2">
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge>{props.label}</Badge>
-        <span className="text-[12px] font-bold text-stone-500">{formatDateTime(props.time)}</span>
-      </div>
-      <p className="mt-2 whitespace-pre-wrap text-[15px] leading-relaxed">{props.body}</p>
-    </article>
-  );
-}
-
-function Badge(props: { children: ReactNode }) {
-  return (
-    <span className="rounded-full border border-stone-300 bg-white px-2.5 py-1 text-[12px] font-black text-stone-700">
-      {props.children}
     </span>
   );
 }
