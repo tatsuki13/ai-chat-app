@@ -522,13 +522,13 @@ export function RemoteMicStatus(props: {
 function MicStatusRow(props: { label: string; status: RemoteMicRoleStatusLike }) {
   const ready = props.status.ready;
   const captureState = props.status.captureState ?? "idle";
-  const value = ready
-    ? captureState === "suppressed"
-      ? "AI音声中ミュート"
-      : "接続済み"
-    : props.status.status === "connected"
-      ? "接続確認中"
-      : "未接続";
+  const value = props.status.status === "connected" && props.status.realtimeConnected && captureState === "suppressed" && props.status.muted === true
+    ? "AI音声中・一時停止"
+    : ready
+      ? "接続完了"
+      : props.status.status === "connected"
+        ? captureState === "error" ? "接続エラー" : props.status.realtimeConnected ? "接続確認中" : "マイク接続待ち"
+        : "未接続";
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-md border border-stone-200 bg-stone-50 px-3 py-2">

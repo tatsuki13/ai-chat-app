@@ -1,10 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import "./microphone.css";
+import { getMicPresentation } from "./mic-presentation";
+import { acquireMicStream, assertMicAttemptActive, isRealtimeTransportReady, waitForRealtimeTransportReady } from "../../lib/remote-mic/connection-readiness";
 import type { RemoteMicRealtimeEvent } from "../../lib/remote-mic/control-events";
 
 type RemoteMicRole = "elder" | "caregiver";
-type MicState = "idle" | "requesting" | "streaming";
+type MicState = "idle" | "requesting" | "streaming" | "stopping";
 type MicPhase =
   | "disconnected"
   | "connecting"
@@ -80,6 +83,7 @@ type RealtimeTranscriptSaveResponse = {
 
 const CLIENT_VERSION = "remote-mic-client-2026-09-04-openai-realtime";
 const SESSION_CHECK_TIMEOUT_MS = 8_000;
+const REALTIME_CONNECT_TIMEOUT_MS = 20_000;
 const HEARTBEAT_MS = 15_000;
 const AI_SPEECH_STATE_POLL_MS = 1_000;
 const PARTIAL_BROADCAST_INTERVAL_MS = 75;
@@ -96,6 +100,8 @@ export default function RemoteMicClient(props: {
   const [fixedRole, setFixedRole] = useState<RemoteMicRole | null>(null);
   const [micState, setMicState] = useState<MicState>("idle");
   const [micPrepared, setMicPrepared] = useState(false);
+  const [connectionReady, setConnectionReady] = useState(false);
+  const [connectionStage, setConnectionStage] = useState<"idle" | "permission" | "audio" | "pc">("idle");
   const [secureContext, setSecureContext] = useState(false);
   const [mediaSupported, setMediaSupported] = useState(false);
   const [webrtcSupported, setWebrtcSupported] = useState(false);
@@ -122,6 +128,11 @@ export default function RemoteMicClient(props: {
   const levelStopRef = useRef<(() => void) | null>(null);
   const recordingActiveRef = useRef(false);
   const startInFlightRef = useRef(false);
+  const connectionAttemptRef = useRef<AbortController | null>(null);
+  const connectionReadyRef = useRef(false);
+  const sessionLookupRef = useRef(0);
+  const initializedSessionRef = useRef("");
+  const micStateWritesRef = useRef<Promise<void>>(Promise.resolve());
   const remoteMicRef = useRef<RemoteMicSession | null>(null);
   const fixedRoleRef = useRef<RemoteMicRole | null>(null);
   const micStateRef = useRef<MicState>("idle");
@@ -164,11 +175,24 @@ export default function RemoteMicClient(props: {
   const activeAiSpeechPlaybackIdRef = useRef<string | null>(null);
 
   const roleLabel = useMemo(() => {
-    if (remoteMic?.role === "elder") return "本人用マイク";
-    if (remoteMic?.role === "caregiver") return "介護者用マイク";
+    const role = remoteMic?.role ?? fixedRole ?? props.initialRole;
+    if (role === "elder") return "本人用マイク";
+    if (role === "caregiver") return "介護者用マイク";
     return "スマートフォンマイク";
-  }, [remoteMic?.role]);
-  const canStart = micState === "idle";
+  }, [remoteMic?.role, fixedRole, props.initialRole]);
+  const presentation = getMicPresentation({
+    micState,
+    micPhase,
+    micPrepared,
+    transportConnected: connectionReady,
+    connectionStage,
+    permissionDenied: permissionLabel === "拒否",
+    hasError: Boolean(error),
+    environmentIssue: openUrlLabel !== "確認中" && (!secureContext || !mediaSupported || !webrtcSupported || Boolean(helpText)),
+    checkingEnvironment: openUrlLabel === "確認中",
+    hasSession: Boolean(remoteMic),
+    dialogueStarted: Boolean(remoteMic?.dialogueStartedAt),
+  });
 
   useEffect(() => {
     remoteMicRef.current = remoteMic;
@@ -244,20 +268,25 @@ export default function RemoteMicClient(props: {
   useEffect(() => {
     if (!micPrepared || !remoteMic || micState !== "idle") return;
     if (startInFlightRef.current || recordingActiveRef.current) return;
+    if (manuallyStoppedRef.current || fullyStoppedRef.current || sessionEndedRef.current || micPhase === "error") return;
 
     void start(remoteMic);
-  }, [micPrepared, remoteMic?.sessionId, remoteMic?.role, micState]);
+  }, [micPrepared, remoteMic?.sessionId, remoteMic?.role, micState, micPhase]);
 
   useEffect(() => {
     if (!remoteMic || micState !== "streaming") return;
 
+    let disposed = false;
     const timerId = window.setInterval(() => {
       if (!fixedRole) return;
 
       void fetchCurrentSession(fixedRole)
         .then(async (data) => {
+          if (disposed || micStateRef.current !== "streaming") return;
           if (!data.active || data.active.endedAt) {
             await returnToWaitingForNextSession();
+            remoteMicRef.current = null;
+            initializedSessionRef.current = "";
             setRemoteMic(null);
             setServerLabel("PC待機中");
             return;
@@ -265,32 +294,28 @@ export default function RemoteMicClient(props: {
 
           if (data.active.sessionId !== remoteMic.sessionId) {
             await returnToWaitingForNextSession();
-            setRemoteMic({
-              sessionId: data.active.sessionId,
-              participantCode: data.active.participantCode,
-              dialogueStartedAt: data.active.dialogueStartedAt,
-              role: data.role,
-            });
+            remoteMicRef.current = null;
+            setRemoteMic(null);
+            await loadActiveSession(fixedRole);
             setServerLabel("新しいセッションへ接続します");
             return;
           }
 
-          setRemoteMic((current) =>
-            current
-              ? {
-                  ...current,
-                  participantCode: data.active?.participantCode ?? null,
-                  dialogueStartedAt: data.active?.dialogueStartedAt ?? null,
-                }
-              : current,
-          );
+          setRemoteMic((current) => current?.sessionId === data.active?.sessionId
+            ? { ...current, participantCode: data.active.participantCode, dialogueStartedAt: data.active.dialogueStartedAt }
+            : current);
+          if (!connectionReadyRef.current && !reconnectInFlightRef.current) await restoreTransportReadiness();
         })
         .catch(() => {
-          setServerLabel("通信が不安定です");
+          if (disposed || micStateRef.current !== "streaming") return;
+          setConnectionReadyValue(false);
+          setConnectionLabel("PCの接続を確認中");
+          setServerLabel("PCとの通信が不安定です");
         });
     }, HEARTBEAT_MS);
 
     return () => {
+      disposed = true;
       window.clearInterval(timerId);
     };
   }, [fixedRole, remoteMic, micState]);
@@ -375,6 +400,46 @@ export default function RemoteMicClient(props: {
       window.clearInterval(timerId);
     };
   }, [remoteMic?.sessionId, micState]);
+
+  function setConnectionReadyValue(ready: boolean) {
+    connectionReadyRef.current = ready;
+    setConnectionReady(ready);
+  }
+
+  function setMicStateValue(nextState: MicState) {
+    micStateRef.current = nextState;
+    setMicState(nextState);
+  }
+
+  function beginConnectionAttempt() {
+    connectionAttemptRef.current?.abort();
+    const controller = new AbortController();
+    connectionAttemptRef.current = controller;
+    fullyStoppedRef.current = false;
+    manuallyStoppedRef.current = false;
+    sessionEndedRef.current = false;
+    setConnectionReadyValue(false);
+    return controller;
+  }
+
+  function ownsAttempt(controller: AbortController) {
+    return connectionAttemptRef.current === controller;
+  }
+
+  function assertCurrentAttempt(controller: AbortController, target?: RemoteMicSession) {
+    assertMicAttemptActive(controller.signal);
+    if (!ownsAttempt(controller) || (target && (
+      remoteMicRef.current?.sessionId !== target.sessionId || remoteMicRef.current.role !== target.role
+    ))) throw new DOMException("接続を中止しました。", "AbortError");
+  }
+
+  function cancelConnectionAttempt() {
+    connectionAttemptRef.current?.abort();
+    connectionAttemptRef.current = null;
+    startInFlightRef.current = false;
+    setConnectionReadyValue(false);
+    setConnectionStage("idle");
+  }
 
   function setMicPhaseValue(nextPhase: MicPhase) {
     micPhaseRef.current = nextPhase;
@@ -627,6 +692,7 @@ export default function RemoteMicClient(props: {
     const targetRemoteMic = remoteMicRef.current;
     if (!targetRemoteMic) return;
 
+    setConnectionReadyValue(false);
     reconnectInFlightRef.current = true;
     const attempt = reconnectAttemptRef.current + 1;
     reconnectAttemptRef.current = attempt;
@@ -634,6 +700,11 @@ export default function RemoteMicClient(props: {
 
     if (attempt > RECONNECT_BACKOFF_MS.length) {
       reconnectInFlightRef.current = false;
+      recordingActiveRef.current = false;
+      connectionGenerationRef.current += 1;
+      void closeRealtimeTransport(false);
+      setMicStateValue("idle");
+      setConnectionStage("idle");
       setMicPhaseValue("error");
       setConnectionLabel("手動確認が必要です");
       setError("Realtime接続を復旧できませんでした。スマートフォンの通信状態を確認してください。");
@@ -687,76 +758,37 @@ export default function RemoteMicClient(props: {
   }
 
   async function runReconnect(targetRemoteMic: RemoteMicSession, reason: ReconnectReason) {
+    if (!shouldAttemptReconnect()) return;
+    const controller = beginConnectionAttempt();
     try {
       connectionGenerationRef.current += 1;
       await closeRealtimeTransport(false);
-      await openRealtimeConnection(targetRemoteMic, {
-        reconnecting: true,
-        reuseLiveStream: true,
-      });
-      const phase: "listening" | "suppressed" =
-        captureBlockedRef.current ? "suppressed" : "listening";
-      await setCaptureGain(phase === "suppressed" ? 0 : 1);
-      recordingActiveRef.current = true;
-      reconnectAttemptRef.current = 0;
-      setMicState("streaming");
-      setConnectionLabel("接続済み");
-      setServerLabel(phase === "suppressed" ? "AI音声中のため一時ミュート" : "文字起こし中");
-      await updateFixedMicState(
-        {
-          muted: phase === "suppressed",
-          realtimeConnected: true,
-          captureState: phase,
-          reconnectAttempt: null,
-          reconnectReason: null,
-        },
-        targetRemoteMic,
-      );
+      assertCurrentAttempt(controller);
+      await openRealtimeConnection(targetRemoteMic, { reconnecting: true, reuseLiveStream: true }, controller);
+      const phase = await confirmConnectionReady(targetRemoteMic, controller);
       void publishRemoteMicRealtimeEvent({
-        type: "mic.reconnected",
-        sessionId: targetRemoteMic.sessionId,
-        role: targetRemoteMic.role,
-        streamId: streamIdRef.current,
-        captureState: phase,
+        type: "mic.reconnected", sessionId: targetRemoteMic.sessionId, role: targetRemoteMic.role,
+        streamId: streamIdRef.current, captureState: phase,
       }).catch(() => undefined);
     } catch (error) {
-      console.warn("[remote-mic reconnect failed]", {
-        sessionId: targetRemoteMic.sessionId,
-        role: targetRemoteMic.role,
-        reason,
-        attempt: reconnectAttemptRef.current,
-        error,
-      });
+      if (!ownsAttempt(controller)) return;
+      setConnectionReadyValue(false);
+      connectionGenerationRef.current += 1;
+      await closeRealtimeTransport(false);
+      if (!ownsAttempt(controller)) return;
       reconnectInFlightRef.current = false;
       if (isPermissionError(error)) {
         setPermissionLabel("拒否");
         setMicPhaseValue("error");
         setConnectionLabel("権限確認が必要です");
         setError(error instanceof Error ? error.message : "マイク権限を確認してください。");
-        void updateFixedMicState(
-          {
-            muted: true,
-            realtimeConnected: false,
-            captureState: "error",
-            reconnectAttempt: reconnectAttemptRef.current,
-            reconnectReason: reason,
-          },
-          targetRemoteMic,
-        ).catch(() => undefined);
-        void publishRemoteMicRealtimeEvent({
-          type: "mic.reconnect_failed",
-          sessionId: targetRemoteMic.sessionId,
-          role: targetRemoteMic.role,
-          attempts: reconnectAttemptRef.current,
-          reason,
-        }).catch(() => undefined);
+        void updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "error" }, targetRemoteMic).catch(() => undefined);
         return;
       }
       void reconnectRealtime(reason);
       return;
     }
-
-    reconnectInFlightRef.current = false;
+    if (ownsAttempt(controller)) reconnectInFlightRef.current = false;
   }
 
   function handlePeerConnectionStateChange(state: RTCPeerConnectionState) {
@@ -765,7 +797,9 @@ export default function RemoteMicClient(props: {
         window.clearTimeout(peerDisconnectedTimerRef.current);
         peerDisconnectedTimerRef.current = null;
       }
-      setConnectionLabel("接続済み");
+      if (recordingActiveRef.current && !startInFlightRef.current && !reconnectInFlightRef.current) {
+        void restoreTransportReadiness();
+      }
       return;
     }
 
@@ -782,7 +816,9 @@ export default function RemoteMicClient(props: {
     }
 
     if (state === "disconnected") {
+      setConnectionReadyValue(false);
       setConnectionLabel("通信確認中");
+      void updateFixedMicState({ realtimeConnected: false }).catch(() => undefined);
       if (peerDisconnectedTimerRef.current !== null) return;
       peerDisconnectedTimerRef.current = window.setTimeout(() => {
         peerDisconnectedTimerRef.current = null;
@@ -826,10 +862,21 @@ export default function RemoteMicClient(props: {
       peerDisconnectedTimerRef.current = null;
     }
 
-    dataChannelRef.current?.close();
+    const channel = dataChannelRef.current;
+    const peer = peerConnectionRef.current;
     dataChannelRef.current = null;
-    peerConnectionRef.current?.close();
     peerConnectionRef.current = null;
+    if (channel) {
+      channel.onopen = null;
+      channel.onclose = null;
+      channel.onerror = null;
+      channel.onmessage = null;
+      channel.close();
+    }
+    if (peer) {
+      peer.onconnectionstatechange = null;
+      peer.close();
+    }
 
     if (!stopTracks) return;
 
@@ -878,12 +925,17 @@ export default function RemoteMicClient(props: {
       return null;
     }
 
+    const lookup = ++sessionLookupRef.current;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS);
 
     try {
       const data = await fetchCurrentSession(role, controller.signal);
+      if (lookup !== sessionLookupRef.current) return null;
       if (!data.active) {
+        if (remoteMicRef.current) await returnToWaitingForNextSession();
+        remoteMicRef.current = null;
+        initializedSessionRef.current = "";
         setRemoteMic(null);
         setServerLabel("PC待機中");
         return null;
@@ -895,11 +947,23 @@ export default function RemoteMicClient(props: {
         dialogueStartedAt: data.active.dialogueStartedAt,
         role: data.role,
       };
+      if (remoteMicRef.current && (remoteMicRef.current.sessionId !== nextRemoteMic.sessionId || remoteMicRef.current.role !== role)) {
+        await returnToWaitingForNextSession();
+      }
+      if (lookup !== sessionLookupRef.current) return null;
+      remoteMicRef.current = nextRemoteMic;
+      const sessionKey = `${nextRemoteMic.sessionId}:${role}`;
+      if (initializedSessionRef.current !== sessionKey) {
+        await updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "idle" }, nextRemoteMic);
+        if (lookup !== sessionLookupRef.current) return null;
+        initializedSessionRef.current = sessionKey;
+      }
       setRemoteMic(nextRemoteMic);
-      if (!options.quiet) setError("");
+      if (!options.quiet && micPhaseRef.current !== "error") setError("");
       setServerLabel("接続準備完了");
       return nextRemoteMic;
     } catch (loadError) {
+      if (lookup !== sessionLookupRef.current) return null;
       setServerLabel("未接続");
       if (!options.quiet) {
         setError(
@@ -919,96 +983,105 @@ export default function RemoteMicClient(props: {
   async function openRealtimeConnection(
     targetRemoteMic: RemoteMicSession,
     options: { reconnecting: boolean; reuseLiveStream: boolean },
+    controller: AbortController,
   ) {
-    const realtimeSession = await createRealtimeSession(targetRemoteMic);
-    realtimeModelRef.current = realtimeSession.model;
-    const stream = await getOrCreateMediaStream(options.reuseLiveStream);
-    const outgoingStream = await getOrCreateOutgoingAudioStream(stream);
-    await setCaptureGain(captureBlockedRef.current || options.reconnecting ? 0 : 1);
-    const connectionStreamId = `${targetRemoteMic.role}:${Date.now()}:${crypto.randomUUID()}`;
-    const connectionGeneration = connectionGenerationRef.current + 1;
-    connectionGenerationRef.current = connectionGeneration;
-    streamIdRef.current = connectionStreamId;
-    captureEpochRef.current += 1;
-    const connectionCaptureEpoch = captureEpochRef.current;
+    const stream = await getOrCreateMediaStream(options.reuseLiveStream, controller.signal);
+    assertCurrentAttempt(controller, targetRemoteMic);
+    const outgoingStream = await getOrCreateOutgoingAudioStream(stream, controller.signal);
+    assertCurrentAttempt(controller, targetRemoteMic);
+    if (!await setCaptureGain(0)) throw new Error("マイクの音声経路を準備できませんでした。");
+    setConnectionStage("audio");
+    const timeout = window.setTimeout(() => controller.abort(new DOMException("音声接続がタイムアウトしました。接続し直してください。", "TimeoutError")), REALTIME_CONNECT_TIMEOUT_MS);
+    try {
+      const realtimeSession = await createRealtimeSession(targetRemoteMic, controller.signal);
+      assertCurrentAttempt(controller, targetRemoteMic);
+      realtimeModelRef.current = realtimeSession.model;
+      const connectionStreamId = `${targetRemoteMic.role}:${Date.now()}:${crypto.randomUUID()}`;
+      const connectionGeneration = connectionGenerationRef.current + 1;
+      connectionGenerationRef.current = connectionGeneration;
+      streamIdRef.current = connectionStreamId;
+      captureEpochRef.current += 1;
+      const connectionCaptureEpoch = captureEpochRef.current;
 
-    if (!levelStopRef.current) {
-      try {
-        levelStopRef.current = startLevelMeter(stream, (nextLevel) => {
-          setLevel(nextLevel);
+      if (!levelStopRef.current) {
+        try {
+          levelStopRef.current = startLevelMeter(stream, (nextLevel) => {
+            setLevel(nextLevel);
+          });
+        } catch {
+          levelStopRef.current = null;
+          setLevel(0);
+        }
+      }
+
+      const peerConnection = new RTCPeerConnection();
+      peerConnectionRef.current = peerConnection;
+      const dataChannel = peerConnection.createDataChannel("oai-events");
+      dataChannelRef.current = dataChannel;
+      dataChannel.onmessage = (event) => {
+        handleRealtimeEvent({
+          session: targetRemoteMic,
+          streamId: connectionStreamId,
+          captureEpoch: connectionCaptureEpoch,
+          generation: connectionGeneration,
+          data: event.data,
         });
-      } catch {
-        levelStopRef.current = null;
-        setLevel(0);
-      }
-    }
-
-    const peerConnection = new RTCPeerConnection();
-    peerConnectionRef.current = peerConnection;
-    const dataChannel = peerConnection.createDataChannel("oai-events");
-    dataChannelRef.current = dataChannel;
-    dataChannel.onopen = () => {
-      if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-      setConnectionLabel("接続済み");
-      setServerLabel(captureBlockedRef.current ? "AI音声中のため一時ミュート" : "文字起こし中");
-    };
-    dataChannel.onmessage = (event) => {
-      handleRealtimeEvent({
-        session: targetRemoteMic,
-        streamId: connectionStreamId,
-        captureEpoch: connectionCaptureEpoch,
-        generation: connectionGeneration,
-        data: event.data,
-      });
-    };
-    dataChannel.onerror = (event) => {
-      if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-      console.warn("[remote-mic realtime data channel error]", event);
-      setConnectionLabel("データ接続エラー");
-      void reconnectRealtime("data_channel_error");
-    };
-    dataChannel.onclose = () => {
-      if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-      if (!fullyStoppedRef.current && !sessionEndedRef.current) {
-        void reconnectRealtime("data_channel_closed");
-      }
-    };
-    peerConnection.onconnectionstatechange = () => {
-      if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-      handlePeerConnectionStateChange(peerConnection.connectionState);
-    };
-
-    for (const track of stream.getAudioTracks()) {
-      track.onended = () => {
-        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-        void reconnectRealtime("track_ended");
       };
-    }
+      dataChannel.onerror = (event) => {
+        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
+        console.warn("[remote-mic realtime data channel error]", event);
+        setConnectionLabel("データ接続エラー");
+        void reconnectRealtime("data_channel_error");
+      };
+      dataChannel.onclose = () => {
+        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
+        if (!fullyStoppedRef.current && !sessionEndedRef.current) {
+          void reconnectRealtime("data_channel_closed");
+        }
+      };
+      peerConnection.onconnectionstatechange = () => {
+        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
+        handlePeerConnectionStateChange(peerConnection.connectionState);
+      };
 
-    const outgoingTrack = outgoingTrackRef.current;
-    if (!outgoingTrack || outgoingTrack.readyState !== "live") {
-      throw new Error("送信用のマイク音声経路を作成できませんでした。");
-    }
-    peerConnection.addTrack(outgoingTrack, outgoingStream);
+      for (const track of stream.getAudioTracks()) {
+        track.onended = () => {
+          if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
+          void reconnectRealtime("track_ended");
+        };
+      }
 
-    const offer = await peerConnection.createOffer();
-    await peerConnection.setLocalDescription(offer);
-    if (!offer.sdp) {
-      throw new Error("Realtime接続のofferを作成できませんでした。");
-    }
+      const outgoingTrack = outgoingTrackRef.current;
+      if (!outgoingTrack || outgoingTrack.readyState !== "live") {
+        throw new Error("送信用のマイク音声経路を作成できませんでした。");
+      }
+      peerConnection.addTrack(outgoingTrack, outgoingStream);
 
-    const answerSdp = await createRealtimeCall(realtimeSession.clientSecret, offer.sdp);
-    await peerConnection.setRemoteDescription({
-      type: "answer",
-      sdp: answerSdp,
-    });
+      const offer = await peerConnection.createOffer();
+      await peerConnection.setLocalDescription(offer);
+      if (!offer.sdp) {
+        throw new Error("Realtime接続のofferを作成できませんでした。");
+      }
 
-    if (!options.reconnecting) {
-      captureBlockedRef.current = isAiSpeechBlockingCapture();
+      const answerSdp = await createRealtimeCall(realtimeSession.clientSecret, offer.sdp, controller.signal);
+      await peerConnection.setRemoteDescription({
+        type: "answer",
+        sdp: answerSdp,
+      });
+
+      await waitForRealtimeTransportReady(peerConnection, dataChannel, {
+        signal: controller.signal,
+        timeoutMs: REALTIME_CONNECT_TIMEOUT_MS,
+        isCurrent: () => ownsAttempt(controller) && isCurrentConnection(connectionGeneration, connectionStreamId),
+      });
+      assertCurrentAttempt(controller, targetRemoteMic);
+    } finally {
+      window.clearTimeout(timeout);
     }
   }
 
-  async function getOrCreateMediaStream(reuseLiveStream: boolean) {
+  async function getOrCreateMediaStream(reuseLiveStream: boolean, signal: AbortSignal) {
+    assertMicAttemptActive(signal);
     const existing = originalMicStreamRef.current;
     const existingTracks = existing?.getAudioTracks() ?? [];
     if (
@@ -1022,19 +1095,24 @@ export default function RemoteMicClient(props: {
 
     await closeAudioCapture();
 
-    const stream = await navigator.mediaDevices.getUserMedia({
+    assertMicAttemptActive(signal);
+    setConnectionStage("permission");
+    const stream = await acquireMicStream(() => navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
         noiseSuppression: true,
         autoGainControl: true,
       },
       video: false,
-    });
+    }), signal);
+    assertMicAttemptActive(signal);
     originalMicStreamRef.current = stream;
+    setPermissionLabel("許可済み");
     return stream;
   }
 
-  async function getOrCreateOutgoingAudioStream(micStream: MediaStream) {
+  async function getOrCreateOutgoingAudioStream(micStream: MediaStream, signal: AbortSignal) {
+    assertMicAttemptActive(signal);
     const existingDestination = destinationNodeRef.current;
     const existingTrack = outgoingTrackRef.current;
     const existingContext = audioContextRef.current;
@@ -1046,10 +1124,13 @@ export default function RemoteMicClient(props: {
       if (existingContext.state === "suspended") {
         await existingContext.resume().catch(() => undefined);
       }
+      assertMicAttemptActive(signal);
+      if (existingContext?.state !== "running") throw new Error("音声入力を開始できません。もう一度マイクを接続してください。");
       return existingDestination.stream;
     }
 
     await closeAudioGraph();
+    assertMicAttemptActive(signal);
 
     const AudioContextClass = getAudioContextClass();
     if (!AudioContextClass) {
@@ -1061,10 +1142,15 @@ export default function RemoteMicClient(props: {
       await audioContext.resume().catch(() => undefined);
     }
 
+    if (signal.aborted || audioContext.state !== "running") {
+      await audioContext.close().catch(() => undefined);
+      assertMicAttemptActive(signal);
+      throw new Error("音声入力を開始できません。もう一度マイクを接続してください。");
+    }
     const sourceNode = audioContext.createMediaStreamSource(micStream);
     const gainNode = audioContext.createGain();
     const destinationNode = audioContext.createMediaStreamDestination();
-    gainNode.gain.setValueAtTime(captureBlockedRef.current ? 0 : 1, audioContext.currentTime);
+    gainNode.gain.setValueAtTime(0, audioContext.currentTime);
     sourceNode.connect(gainNode);
     gainNode.connect(destinationNode);
 
@@ -1088,12 +1174,13 @@ export default function RemoteMicClient(props: {
   async function closeAudioCapture() {
     levelStopRef.current?.();
     levelStopRef.current = null;
-    await closeAudioGraph();
-    originalMicStreamRef.current?.getTracks().forEach((track) => {
+    const stream = originalMicStreamRef.current;
+    originalMicStreamRef.current = null;
+    stream?.getTracks().forEach((track) => {
       track.onended = null;
       track.stop();
     });
-    originalMicStreamRef.current = null;
+    await closeAudioGraph();
   }
 
   async function closeAudioGraph() {
@@ -1111,90 +1198,109 @@ export default function RemoteMicClient(props: {
     sourceNodeRef.current = null;
     captureGainNodeRef.current = null;
     destinationNodeRef.current = null;
-    await audioContextRef.current?.close().catch(() => undefined);
+    const context = audioContextRef.current;
     audioContextRef.current = null;
+    await context?.close().catch(() => undefined);
   }
 
-  async function start(targetRemoteMic = remoteMicRef.current) {
-    if (!targetRemoteMic) return;
-    if (startInFlightRef.current || recordingActiveRef.current || micStateRef.current !== "idle") {
-      return;
-    }
-    manuallyStoppedRef.current = false;
-    fullyStoppedRef.current = false;
-    sessionEndedRef.current = false;
-    startInFlightRef.current = true;
-    setError("");
-    setPermissionLabel("確認中");
-    setConnectionLabel("接続中");
-    setMicState("requesting");
-    setMicPhaseValue("connecting");
-
-    try {
-      if (!isHttpsTsNetUrl(window.location.href)) {
-        throw new Error(
-          "スマホマイクは https:// で始まる .ts.net のTailscale Serve URLから開いてください。",
-        );
+  async function confirmConnectionReady(target: RemoteMicSession, controller: AbortController) {
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      assertCurrentAttempt(controller, target);
+      const peer = peerConnectionRef.current;
+      const channel = dataChannelRef.current;
+      const stream = originalMicStreamRef.current;
+      if (!peer || !channel || !isRealtimeTransportReady(peer, channel) ||
+          !stream?.getAudioTracks().some((track) => track.readyState === "live")) {
+        throw new Error("音声接続が切れました。接続し直してください。");
       }
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("このブラウザではマイクを利用できません。");
+      const blocked = captureBlockedRef.current;
+      const phase = blocked ? "suppressed" : "listening";
+      if (!await setCaptureGain(blocked ? 0 : 1)) {
+        throw new Error("マイクの音声入力を開始できませんでした。");
       }
-      if (typeof RTCPeerConnection === "undefined") {
-        throw new Error(
-          "このブラウザではRealtime接続を利用できません。ChromeまたはSafariで開いてください。",
-        );
+      assertCurrentAttempt(controller, target);
+      setConnectionStage("pc");
+      await updateFixedMicState({
+        muted: blocked,
+        realtimeConnected: true,
+        captureState: phase,
+        reconnectAttempt: null,
+        reconnectReason: null,
+      }, target);
+      assertCurrentAttempt(controller, target);
+      if (!isRealtimeTransportReady(peer, channel) ||
+          !stream.getAudioTracks().some((track) => track.readyState === "live") ||
+          outgoingTrackRef.current?.readyState !== "live" || audioContextRef.current?.state !== "running") {
+        throw new Error("音声接続が切れました。接続し直してください。");
       }
-
-      await openRealtimeConnection(targetRemoteMic, {
-        reconnecting: false,
-        reuseLiveStream: micPreparedRef.current,
-      });
+      if (blocked !== captureBlockedRef.current) continue;
 
       recordingActiveRef.current = true;
       reconnectAttemptRef.current = 0;
       setPermissionLabel("許可済み");
-      setMicState("streaming");
-      setServerLabel(
-        captureBlockedRef.current
-          ? "AI音声中のため一時ミュート"
-          : "文字起こし中",
-      );
-      setMicPhaseValue(captureBlockedRef.current ? "suppressed" : "listening");
-      await updateFixedMicState(
-        {
-          muted: captureBlockedRef.current,
-          realtimeConnected: true,
-          captureState: captureBlockedRef.current ? "suppressed" : "listening",
-          reconnectAttempt: null,
-          reconnectReason: null,
-        },
-        targetRemoteMic,
-      );
-    } catch (startError) {
-      if (isPermissionError(startError)) {
-        setPermissionLabel("拒否");
-        micPreparedRef.current = false;
-        setMicPrepared(false);
+      setConnectionLabel("接続済み");
+      setConnectionReadyValue(true);
+      setConnectionStage("idle");
+      setMicPhaseValue(phase);
+      setMicStateValue("streaming");
+      setError("");
+      setServerLabel(blocked ? "AI音声中のため一時ミュート" : "文字起こし中");
+      return phase;
+    }
+    throw new Error("マイクの一時停止状態を確認できませんでした。接続し直してください。");
+  }
+
+  async function restoreTransportReadiness() {
+    const current = remoteMicRef.current;
+    const controller = connectionAttemptRef.current;
+    const peer = peerConnectionRef.current;
+    const channel = dataChannelRef.current;
+    if (!current || !controller || !peer || !channel || !isRealtimeTransportReady(peer, channel)) return;
+    try {
+      await confirmConnectionReady(current, controller);
+    } catch {
+      if (ownsAttempt(controller) && !controller.signal.aborted) void reconnectRealtime("peer_failed");
+    }
+  }
+
+  async function start(targetRemoteMic = remoteMicRef.current) {
+    if (!targetRemoteMic || startInFlightRef.current || recordingActiveRef.current || micStateRef.current !== "idle") return;
+    const controller = beginConnectionAttempt();
+    startInFlightRef.current = true;
+    setError("");
+    setConnectionStage(micPreparedRef.current ? "audio" : "permission");
+    setConnectionLabel("接続中");
+    setMicStateValue("requesting");
+    setMicPhaseValue("connecting");
+
+    try {
+      if (!isHttpsTsNetUrl(window.location.href)) {
+        throw new Error("スマホマイクは https:// で始まる .ts.net のTailscale Serve URLから開いてください。");
       }
-      setError(
-        startError instanceof Error
-          ? startError.message
-          : "マイクを開始できませんでした。",
-      );
+      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+        throw new Error("このブラウザでは音声接続を利用できません。ChromeまたはSafariで開いてください。");
+      }
+      await openRealtimeConnection(targetRemoteMic, {
+        reconnecting: false,
+        reuseLiveStream: micPreparedRef.current,
+      }, controller);
+      await confirmConnectionReady(targetRemoteMic, controller);
+    } catch (error) {
+      if (!ownsAttempt(controller)) return;
+      setConnectionReadyValue(false);
+      setError(error instanceof Error ? error.message : "マイクを接続できませんでした。");
+      if (isPermissionError(error)) setPermissionLabel("拒否");
       await stopRealtimeConnection();
-      await updateFixedMicState(
-        {
-          muted: true,
-          realtimeConnected: false,
-          captureState: isPermissionError(startError) ? "error" : "idle",
-        },
-        targetRemoteMic,
-      ).catch(() => undefined);
-      setMicState("idle");
-      setMicPhaseValue(isPermissionError(startError) ? "error" : "disconnected");
+      if (!ownsAttempt(controller)) return;
+      micPreparedRef.current = false;
+      setMicPrepared(false);
+      setConnectionStage("idle");
+      setMicStateValue("idle");
+      setMicPhaseValue("error");
       setConnectionLabel("未接続");
+      await updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "error" }, targetRemoteMic).catch(() => undefined);
     } finally {
-      startInFlightRef.current = false;
+      if (ownsAttempt(controller)) startInFlightRef.current = false;
     }
   }
 
@@ -1553,59 +1659,60 @@ export default function RemoteMicClient(props: {
 
   async function prepareMicrophone() {
     if (micPreparedRef.current || startInFlightRef.current) return;
-
+    const controller = beginConnectionAttempt();
     startInFlightRef.current = true;
     setError("");
     setPermissionLabel("確認中");
+    setConnectionStage("permission");
     setConnectionLabel("待機準備中");
-    setMicState("requesting");
+    setMicStateValue("requesting");
     setMicPhaseValue("connecting");
-
     try {
       if (!isHttpsTsNetUrl(window.location.href)) {
-        throw new Error(
-          "スマホマイクは https:// で始まる .ts.net のTailscale Serve URLから開いてください。",
-        );
+        throw new Error("スマホマイクは https:// で始まる .ts.net のTailscale Serve URLから開いてください。");
       }
-      if (!navigator.mediaDevices?.getUserMedia) {
-        throw new Error("このブラウザではマイクを利用できません。");
+      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+        throw new Error("このブラウザでは音声接続を利用できません。ChromeまたはSafariで開いてください。");
       }
-      if (typeof RTCPeerConnection === "undefined") {
-        throw new Error(
-          "このブラウザではRealtime接続を利用できません。ChromeまたはSafariで開いてください。",
-        );
-      }
-
-      const stream = await getOrCreateMediaStream(false);
-      await getOrCreateOutgoingAudioStream(stream);
+      const stream = await getOrCreateMediaStream(false, controller.signal);
+      assertCurrentAttempt(controller);
+      await getOrCreateOutgoingAudioStream(stream, controller.signal);
+      assertCurrentAttempt(controller);
+      if (!await setCaptureGain(0)) throw new Error("マイクの音声経路を準備できませんでした。");
+      assertCurrentAttempt(controller);
+      levelStopRef.current = startLevelMeter(stream, setLevel);
       micPreparedRef.current = true;
       setMicPrepared(true);
       setPermissionLabel("許可済み");
       setConnectionLabel("待機中");
+      setConnectionStage("idle");
       setServerLabel(remoteMicRef.current ? "接続準備完了" : "PC待機中");
       setMicPhaseValue("disconnected");
-      setMicState("idle");
-    } catch (prepareError) {
-      if (isPermissionError(prepareError)) {
-        setPermissionLabel("拒否");
-      }
-      setError(
-        prepareError instanceof Error
-          ? prepareError.message
-          : "マイクを準備できませんでした。",
-      );
+      setMicStateValue("idle");
+    } catch (error) {
+      if (!ownsAttempt(controller)) return;
+      if (isPermissionError(error)) setPermissionLabel("拒否");
+      setError(error instanceof Error ? error.message : "マイクを準備できませんでした。");
       await closeAudioCapture();
+      if (!ownsAttempt(controller)) return;
       micPreparedRef.current = false;
       setMicPrepared(false);
-      setMicState("idle");
+      setConnectionStage("idle");
+      setMicStateValue("idle");
       setMicPhaseValue("error");
       setConnectionLabel("未接続");
     } finally {
-      startInFlightRef.current = false;
+      if (ownsAttempt(controller)) startInFlightRef.current = false;
     }
   }
 
+  async function retryMicrophone() {
+    await stop();
+    if (micStateRef.current === "idle") await prepareMicrophone();
+  }
+
   async function returnToWaitingForNextSession() {
+    cancelConnectionAttempt();
     recordingActiveRef.current = false;
     reconnectInFlightRef.current = false;
     sessionEndedRef.current = false;
@@ -1620,13 +1727,15 @@ export default function RemoteMicClient(props: {
     captureBlockedRef.current = false;
     activeAiSpeechPlaybackIdRef.current = null;
     setLevel(0);
-    setMicState("idle");
+    setMicStateValue("idle");
     setMicPhaseValue(micPreparedRef.current ? "disconnected" : "stopped");
     setConnectionLabel(micPreparedRef.current ? "待機中" : "未接続");
     setAiSpeechLabel("通常受付");
   }
 
   async function stop(notifyServer = true) {
+    cancelConnectionAttempt();
+    setMicStateValue("stopping");
     manuallyStoppedRef.current = true;
     fullyStoppedRef.current = true;
     clearAiSpeechReleaseTimer();
@@ -1634,11 +1743,12 @@ export default function RemoteMicClient(props: {
     await stopRealtimeConnection();
     setConnectionLabel("未接続");
     setLevel(0);
-    setMicState("idle");
+    setMicStateValue("idle");
     setMicPhaseValue("stopped");
     micPreparedRef.current = false;
     setMicPrepared(false);
 
+    setServerLabel("停止中");
     if (notifyServer) {
       await updateFixedMicState({
         muted: true,
@@ -1647,7 +1757,6 @@ export default function RemoteMicClient(props: {
         reconnectAttempt: null,
         reconnectReason: null,
       }).catch(() => undefined);
-      setServerLabel("停止中");
     }
   }
 
@@ -1674,32 +1783,30 @@ export default function RemoteMicClient(props: {
   ) {
     if (!targetRemoteMic) return;
 
-    const response = await fetch("/api/remote-mic/fixed/mute", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        sessionId: targetRemoteMic.sessionId,
-        role: targetRemoteMic.role,
-        ...state,
-      }),
+    const generation = connectionGenerationRef.current;
+    const write = micStateWritesRef.current.catch(() => undefined).then(async () => {
+      if (state.realtimeConnected === true && (
+        fullyStoppedRef.current || sessionEndedRef.current || generation !== connectionGenerationRef.current ||
+        remoteMicRef.current?.sessionId !== targetRemoteMic.sessionId || remoteMicRef.current.role !== targetRemoteMic.role
+      )) return;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS);
+      try {
+        const response = await fetch("/api/remote-mic/fixed/mute", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({ sessionId: targetRemoteMic.sessionId, role: targetRemoteMic.role, ...state }),
+        });
+        if (!response.ok) throw new Error(`マイク状態をPCに通知できませんでした。(${response.status})`);
+        const data = await response.json() as { dialogueStartedAt: string | null };
+        setRemoteMic((current) => current?.sessionId === targetRemoteMic.sessionId && current.role === targetRemoteMic.role
+          ? { ...current, dialogueStartedAt: data.dialogueStartedAt } : current);
+      } finally {
+        window.clearTimeout(timer);
+      }
     });
-
-    if (!response.ok) {
-      throw new Error(`マイク状態を更新できませんでした。(${response.status})`);
-    }
-
-    const data = (await response.json()) as {
-      dialogueStartedAt: string | null;
-      roleState: unknown;
-    };
-    setRemoteMic((current) =>
-      current
-        ? {
-            ...current,
-            dialogueStartedAt: data.dialogueStartedAt,
-          }
-        : current,
-    );
+    micStateWritesRef.current = write;
+    await write;
   }
 
   async function publishRemoteMicRealtimeEvent(event: RemoteMicRealtimeEvent) {
@@ -1711,123 +1818,96 @@ export default function RemoteMicClient(props: {
   }
 
   return (
-    <main className="min-h-screen bg-[#f7f4ec] px-4 py-5 text-stone-950">
-      <section className="mx-auto max-w-md rounded-md border border-stone-300 bg-white p-4 shadow-sm">
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="text-[11px] font-black uppercase tracking-[0.08em] text-stone-500">
-              Fixed Smartphone Mic
-            </div>
-            <h1 className="mt-1 text-[20px] font-black">{roleLabel}</h1>
-            <p className="mt-1 text-[12px] font-bold text-stone-600">
-              OpenAI Realtimeへ音声を送信します。
-            </p>
-          </div>
-          <div
-            className={`rounded-full px-2.5 py-1 text-[11px] font-black ${
-              micState === "streaming"
-                ? "bg-emerald-100 text-emerald-900"
-                : "bg-stone-100 text-stone-600"
-            }`}
-          >
-            {micState === "streaming" ? "接続中" : micState === "requesting" ? "確認中" : "停止中"}
-          </div>
-        </div>
+    <main className="mic-page">
+      <section className="mic-card" aria-labelledby="mic-page-title">
+        <header className="mic-header">
+          <p className="mic-eyebrow">対話の音声入力</p>
+          <h1 id="mic-page-title">{roleLabel}</h1>
+          <p className="mic-participant">参加者ID：{remoteMic?.participantCode || "PCの接続を待っています"}</p>
+        </header>
 
-        <div className="mt-4 space-y-2">
-          <StatusRow label="役割" value={fixedRole ? getRemoteMicRoleLabel(fixedRole) : "未設定"} />
-          <StatusRow label="参加者ID" value={remoteMic?.participantCode || "PC待機中"} />
-          <StatusRow label="セッション" value={remoteMic?.sessionId || "未接続"} />
-          <StatusRow label="接続URL" value={openUrlLabel} />
-          <StatusRow label="ブラウザ" value={browserLabel} />
-          <StatusRow label="HTTPS" value={secureContext ? "OK" : "NG"} />
-          <StatusRow label="マイクAPI" value={mediaSupported ? "利用可能" : "利用不可"} />
-          <StatusRow label="WebRTC" value={webrtcSupported ? "利用可能" : "利用不可"} />
-          <StatusRow label="文字起こし方式" value="OpenAI Realtime" />
-          <StatusRow label="マイク許可" value={permissionLabel} />
-          <StatusRow label="接続状態" value={connectionLabel} />
-          <StatusRow label="マイク状態" value={getMicPhaseLabel(micPhase)} />
-          <StatusRow label="サーバー" value={serverLabel} />
-          <StatusRow label="AI音声" value={aiSpeechLabel} />
-        </div>
-
-        <div className="mt-4">
-          <div className="mb-1 flex items-center justify-between text-[11px] font-bold text-stone-500">
-            <span>入力レベル</span>
-            <span>{Math.round(level * 100)}%</span>
+        <section className="mic-status" data-tone={presentation.tone} aria-labelledby="mic-status-title">
+          <div className="mic-status-icon" aria-hidden="true">
+            <svg viewBox="0 0 48 48" width="48" height="48" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="17" y="5" width="14" height="25" rx="7" />
+              <path d="M11 23v1a13 13 0 0 0 26 0v-1M24 37v7M17 44h14" />
+            </svg>
           </div>
-          <LevelBar value={level} />
-        </div>
-
-        {helpText ? (
-          <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-bold leading-relaxed text-amber-900">
-            {helpText}
+          <div role="status" aria-live="polite" aria-atomic="true">
+            <h2 id="mic-status-title">{presentation.title}</h2>
+            <p>{presentation.detail}</p>
           </div>
-        ) : null}
-
-        {httpsUrl ? (
-          <a
-            href={httpsUrl}
-            className="mt-3 block rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-center text-[12px] font-black text-emerald-900"
-          >
-            HTTPS URLで開く
-          </a>
-        ) : null}
-
-        {error ? (
-          <div className="mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-[12px] font-bold leading-relaxed text-red-800">
-            {error}
-          </div>
-        ) : null}
+        </section>
 
         <button
           type="button"
-          onClick={() => void loadActiveSession(fixedRole)}
-          className="mt-4 min-h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-[13px] font-black text-stone-700 active:scale-[0.99]"
-        >
-          接続状態を再取得
-        </button>
-
-        <button
-          type="button"
+          className={`mic-primary${presentation.isStopping ? " mic-primary-stop" : ""}`}
+          disabled={presentation.actionDisabled}
+          aria-busy={micState === "requesting" || micState === "stopping"}
           onClick={() => {
-            const url = new URL(window.location.href);
-            url.searchParams.set("v", String(Date.now()));
-            window.location.replace(url.toString());
+            if (presentation.action === "retry") {
+              void retryMicrophone();
+              return;
+            }
+            if (presentation.isStopping) {
+              void muteMicrophone();
+              return;
+            }
+            if (!micPrepared) {
+              void prepareMicrophone();
+              return;
+            }
+            if (remoteMic) {
+              void start(remoteMic);
+              return;
+            }
+            void loadActiveSession(fixedRole);
           }}
-          className="mt-2 min-h-10 w-full rounded-md border border-stone-300 bg-white px-3 text-[13px] font-black text-stone-700 active:scale-[0.99]"
         >
-          画面を更新
+          {presentation.actionLabel}
         </button>
 
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            disabled={!canStart}
-            onClick={() => {
-              if (!micPrepared) {
-                void prepareMicrophone();
-                return;
-              }
-              if (remoteMic) {
-                void start(remoteMic);
-                return;
-              }
-              void loadActiveSession(fixedRole);
-            }}
-            className="min-h-12 rounded-md bg-stone-950 px-3 text-[14px] font-black text-white active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400"
-          >
-            {micPrepared ? "再接続" : "マイクを準備"}
-          </button>
-          <button
-            type="button"
-            disabled={micState !== "streaming" && micState !== "requesting"}
-            onClick={() => void muteMicrophone()}
-            className="min-h-12 rounded-md border border-stone-300 bg-white px-3 text-[14px] font-black text-stone-700 active:scale-[0.99] disabled:bg-stone-100 disabled:text-stone-400"
-          >
-            停止
-          </button>
-        </div>
+        <section className="mic-level" aria-label="音声入力レベル">
+          <div className="mic-level-label"><span>声の大きさ</span><span aria-hidden="true">{Math.round(level * 100)}%</span></div>
+          <LevelBar value={level} />
+          <p>{micPhase === "suppressed" ? "AIの読み上げ中は、音声入力を一時停止します。" : micPrepared || micState === "streaming" ? "メーターは、このスマートフォンが拾っている声の大きさです。" : "マイクを許可すると、声に合わせてメーターが動きます。"}</p>
+        </section>
+
+        {helpText ? <div className="mic-help"><h2>接続環境の確認</h2><p>{helpText}</p></div> : null}
+        {httpsUrl ? <a href={httpsUrl} className="mic-https-link">スマートフォン用の接続先を開く</a> : null}
+
+        <details className="mic-details">
+          <summary><span>接続の詳細</span><span className="mic-details-chevron" aria-hidden="true">⌄</span></summary>
+          <div className="mic-details-content">
+            <p className="mic-details-description">接続できないときの確認に使います。</p>
+            {error ? <p className="mic-error" role="alert">{error}</p> : null}
+            <StatusRow label="役割" value={fixedRole ? getRemoteMicRoleLabel(fixedRole) : "未設定"} />
+            <StatusRow label="参加者ID" value={remoteMic?.participantCode || "PC待機中"} />
+            <StatusRow label="セッション" value={remoteMic?.sessionId || "未接続"} />
+            <StatusRow label="接続URL" value={openUrlLabel} />
+            <StatusRow label="ブラウザ" value={browserLabel} />
+            <StatusRow label="HTTPS" value={openUrlLabel.startsWith("https://") ? "OK" : "NG"} />
+            <StatusRow label="マイクAPI" value={mediaSupported ? "利用可能" : "利用不可"} />
+            <StatusRow label="WebRTC" value={webrtcSupported ? "利用可能" : "利用不可"} />
+            <StatusRow label="文字起こし方式" value="OpenAI Realtime" />
+            <StatusRow label="マイク許可" value={permissionLabel} />
+            <StatusRow label="接続状態" value={connectionLabel} />
+            <StatusRow label="マイク状態" value={getMicPhaseLabel(micPhase)} />
+            <StatusRow label="サーバー" value={serverLabel} />
+            <StatusRow label="AI音声" value={aiSpeechLabel} />
+            <button type="button" className="mic-secondary" onClick={() => void loadActiveSession(fixedRole)}>接続状態を確認し直す</button>
+            <button
+              type="button"
+              className="mic-secondary"
+              onClick={() => {
+                const url = new URL(window.location.href);
+                url.searchParams.set("v", String(Date.now()));
+                window.location.replace(url.toString());
+              }}
+            >画面を更新</button>
+          </div>
+        </details>
+        <p className="mic-privacy">接続中の音声は、文字起こしのためOpenAIに送信されます。</p>
       </section>
     </main>
   );
@@ -2004,8 +2084,9 @@ async function fetchAiSpeechState(sessionId: string) {
   return response.json() as Promise<AiSpeechStateResponse>;
 }
 
-async function createRealtimeSession(remoteMic: RemoteMicSession) {
+async function createRealtimeSession(remoteMic: RemoteMicSession, signal: AbortSignal) {
   const response = await fetch("/api/remote-mic/realtime/session", {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -2025,11 +2106,12 @@ async function createRealtimeSession(remoteMic: RemoteMicSession) {
   }>;
 }
 
-async function createRealtimeCall(clientSecret: string, sdp: string) {
+async function createRealtimeCall(clientSecret: string, sdp: string, signal: AbortSignal) {
   const formData = new FormData();
   formData.append("sdp", sdp);
 
   const response = await fetch("https://api.openai.com/v1/realtime/calls", {
+    signal,
     method: "POST",
     headers: {
       Authorization: `Bearer ${clientSecret}`,
@@ -2055,21 +2137,18 @@ function getTranscriptId(event: RealtimeEvent) {
 
 function StatusRow(props: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-md border border-stone-200 bg-stone-50 px-3 py-2">
-      <span className="text-[12px] font-bold text-stone-500">{props.label}</span>
-      <span className="min-w-0 truncate text-right text-[13px] font-black text-stone-900">
-        {props.value}
-      </span>
+    <div className="mic-detail-row">
+      <span>{props.label}</span>
+      <span>{props.value}</span>
     </div>
   );
 }
 
 function LevelBar(props: { value: number }) {
-  const width = `${Math.round(Math.min(1, Math.max(0, props.value)) * 100)}%`;
-
+  const normalized = Math.min(1, Math.max(0, props.value));
   return (
-    <div className="h-2 overflow-hidden rounded-full bg-stone-100">
-      <div className="h-full bg-emerald-600" style={{ width }} />
+    <div className="mic-level-track" role="meter" aria-label="声の大きさ" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(normalized * 100)}>
+      <div className="mic-level-fill" style={{ width: `${Math.round(normalized * 100)}%` }} />
     </div>
   );
 }

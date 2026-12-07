@@ -10,6 +10,8 @@
     "lint": "tsc --noEmit --incremental false",
     "test:japanese-api": "node scripts/test-japanese-api.mjs",
     "test:timer": "node scripts/test-dialogue-timer.mjs",
+    "test:mic-connection": "node scripts/test-mic-connection.mjs",
+    "test:mic-ui": "node scripts/test-mic-presentation.mjs",
     "test:anonymization": "node scripts/test-anonymize-acp-text.mjs"
   },
   "dependencies": {

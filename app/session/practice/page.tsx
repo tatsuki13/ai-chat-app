@@ -1052,7 +1052,7 @@ function normalizeRoleStatus(
   const ready = Boolean(
     heartbeatFresh &&
     status?.realtimeConnected &&
-    (status.captureState === "listening" || status.captureState === "suppressed"),
+    status.captureState === "listening" && status.muted === false,
   );
 
   return {
