@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import "./book-navigation.css";
+import "./book-colors.css";
+import { normalizeQuestionHints } from "../../lib/question-hints";
+
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 export type SessionSpeaker = "elder" | "caregiver";
 export type SessionSpeakerWithUnknown = SessionSpeaker | "unknown";
@@ -10,6 +14,7 @@ export type PromptPanelState = {
   title: string;
   body: string;
   tone: PromptTone;
+  hints?: string[];
 };
 
 export type LiveTranscriptLike = {
@@ -68,41 +73,66 @@ export function SessionShell(props: {
   conversationPanel: ReactNode;
   inputPanel?: ReactNode;
   rightPanel?: ReactNode;
+  onNextTopic?: () => Promise<void>;
+  nextTopicDisabled?: boolean;
 }) {
+  const [turningPage, setTurningPage] = useState(false);
+  const turningPageRef = useRef(false);
+
+  async function turnPage() {
+    if (!props.onNextTopic || props.nextTopicDisabled || turningPageRef.current) return;
+    turningPageRef.current = true;
+    setTurningPage(true);
+    try {
+      const duration = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 650;
+      await Promise.all([
+        props.onNextTopic(),
+        new Promise<void>((resolve) => window.setTimeout(resolve, duration)),
+      ]);
+    } finally {
+      turningPageRef.current = false;
+      setTurningPage(false);
+    }
+  }
+
   return (
-    <main className="min-h-dvh bg-[#f7f8f4] text-stone-950">
-      <section className="mx-auto w-full max-w-[1120px] px-4 py-4">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
-          <div className="min-w-0 space-y-3">
-            {props.topDetails}
-            {props.header}
-          </div>
+    <main className="book-desk min-h-dvh text-stone-900">
+      <div className="mx-auto w-full max-w-[1480px] px-4 py-5 sm:px-8 lg:py-8">
+        <div className="book-toolbar mb-6 space-y-3">
+          {props.topDetails}
+          {props.header}
         </div>
-
-        <div className="relative mt-3">
-          {props.sidePanel ? (
-            <div className="mb-4 lg:absolute lg:left-[-332px] lg:top-0 lg:mb-0 lg:w-[316px]">
-              {props.sidePanel}
+        <div className="book-binding">
+        <div className={`book-spread${turningPage ? " book-spread-turning" : ""}`}>
+          <section aria-label="話題のページ" className="book-page book-page-left">
+            <div className="book-prompt">{props.promptPanel}</div>
+            {props.sidePanel ? <div className="book-timer mt-6">{props.sidePanel}</div> : null}
+            <div className="book-actions mt-5">{props.actionPanel}</div>
+            <div className="book-proposal-slot" aria-hidden={props.transitionPanel ? undefined : true}>
+              {props.transitionPanel}
             </div>
-          ) : null}
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px] lg:items-start">
-            {props.promptPanel}
-            {props.actionPanel}
-          </div>
+          </section>
+          <section aria-label="会話のページ" className={`book-page book-page-right${props.onNextTopic ? " book-page-with-turn" : ""}`}>
+            <div className="book-conversation">{props.conversationPanel}</div>
+            {props.inputPanel ? <div className="book-input mt-4">{props.inputPanel}</div> : null}
+            {props.onNextTopic ? (
+              <button
+                type="button"
+                className="book-page-turn"
+                aria-label="ページをめくって次の話題へ"
+                aria-busy={turningPage}
+                disabled={props.nextTopicDisabled || turningPage}
+                onClick={() => void turnPage()}
+              >
+                <span>{turningPage ? "移動中…" : "次の話題へ"}</span>
+                <span aria-hidden="true" className="book-page-fold" />
+              </button>
+            ) : null}
+          </section>
         </div>
-
-        {props.transitionPanel ? (
-          <div className="mt-3">{props.transitionPanel}</div>
-        ) : null}
-
-        <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
-          <div className="min-w-0 space-y-3">
-            {props.conversationPanel}
-            {props.inputPanel}
-          </div>
-          {props.rightPanel ? <div className="space-y-3">{props.rightPanel}</div> : null}
         </div>
-      </section>
+        {props.rightPanel ? <aside aria-label="接続とセッションの状況" className="mt-5 grid gap-3 lg:grid-cols-2">{props.rightPanel}</aside> : null}
+      </div>
     </main>
   );
 }
@@ -113,50 +143,84 @@ export function PromptPanel(props: {
   topicIndex: number;
   topicCount: number;
   aiSpeechActive: boolean;
+  topicAccessory?: ReactNode;
 }) {
-  if (!props.prompt) {
-    return (
-      <div className="flex min-h-[296px] flex-col justify-center overflow-hidden rounded-md border border-stone-200 bg-white px-4 py-4 lg:h-[316px]">
-        <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
-          話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
-        </div>
-        <p className="mt-3 text-[18px] font-black leading-relaxed text-stone-700">
-          「AIに質問してもらう」を押すと、ここにAIが読み上げる文が表示されます。「次の話題へ」では次のテーマへ移ります。
-        </p>
-      </div>
-    );
-  }
-
   const toneClass =
-    props.prompt.tone === "error"
+    props.prompt?.tone === "error"
       ? "border-red-300 bg-red-50"
-      : props.prompt.tone === "end"
+      : props.prompt?.tone === "end"
         ? "border-amber-300 bg-amber-50"
-        : props.prompt.tone === "switch"
-          ? "border-emerald-600 bg-emerald-50"
-          : props.prompt.tone === "status"
-            ? "border-stone-300 bg-white"
-            : "border-sky-300 bg-sky-50";
+        : "border-emerald-200 bg-white";
+
+  // Opening prompts put optional examples after a blank line. Keep the
+  // complete wording visible, with the conversation starter emphasized.
+  const exampleStart = props.prompt?.tone === "switch"
+    ? props.prompt.body.indexOf("\n\n")
+    : -1;
+  const mainText = props.prompt
+    ? exampleStart >= 0
+      ? props.prompt.body.slice(0, exampleStart)
+      : props.prompt.body
+    : "「問いかけをもらう」を押すと、ここにAIが読み上げる文が表示されます。「次の話題へ」では次のテーマへ移ります。";
+  const examples = props.prompt && exampleStart >= 0
+    ? props.prompt.body.slice(exampleStart + 2)
+    : null;
+  const introductionSeparator = props.prompt?.tone === "switch"
+    ? "\n"
+    : props.prompt?.tone === "question" ? "\n\n" : null;
+  const introductionEnd = introductionSeparator ? mainText.indexOf(introductionSeparator) : -1;
+  const introduction = introductionEnd >= 0 ? mainText.slice(0, introductionEnd) : null;
+  const questionText = introductionEnd >= 0
+    ? mainText.slice(introductionEnd + introductionSeparator!.length)
+    : mainText;
+  const isQuestion = props.prompt?.tone === "question" || props.prompt?.tone === "switch";
+  const questionHints = props.prompt?.tone === "question"
+    ? normalizeQuestionHints(props.prompt.hints)
+    : [];
 
   return (
-    <div className={`flex min-h-[296px] flex-col overflow-hidden rounded-md border px-4 py-4 lg:h-[316px] ${toneClass}`}>
-      <div className="space-y-1.5">
-        <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
-          話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
+    <section aria-label="テーマと問いかけ" data-tone={props.prompt?.tone} className={`min-w-0 rounded-md border ${toneClass}`}>
+      <header className="flex items-center justify-between gap-4 rounded-t-md border-b border-emerald-200 bg-emerald-50 px-5 py-3">
+        <div className="book-theme-copy min-w-0 flex-1">
+        <p className="text-[13px] font-bold text-emerald-800">
+          テーマ {props.topicIndex} / {props.topicCount}
+        </p>
+        <h2 className="mt-1 break-words text-[20px] font-bold leading-relaxed text-emerald-950">
+          {props.topicTitle}
+        </h2>
         </div>
-        <div className="text-[13px] font-black text-stone-700">
-          {props.prompt.title}
-        </div>
+        {props.topicAccessory ? <div className="book-theme-accessory shrink-0">{props.topicAccessory}</div> : null}
+      </header>
+      <div className="book-prompt-content px-5 py-5">
+        {props.prompt && !isQuestion ? (
+          <p className="mb-2 text-[13px] font-medium text-stone-600">
+            {props.prompt.title}
+          </p>
+        ) : null}
+        {isQuestion ? <p className="book-question-label">問いかけ</p> : null}
+        {introduction ? <p className="book-introduction">{introduction}</p> : null}
+        <p className="book-question whitespace-pre-wrap break-words text-[22px] font-bold leading-relaxed text-stone-950">
+          {questionText}
+        </p>
+        {examples || questionHints.length > 0 ? (
+          <aside aria-label="話すヒント" className="book-notes">
+            <h3 className="book-notes-heading">話すヒント</h3>
+            {examples ? (
+              <p className="whitespace-pre-wrap break-words">{examples}</p>
+            ) : (
+              <ul className="space-y-1">
+                {questionHints.map((hint) => <li key={hint} className="break-words">{hint}</li>)}
+              </ul>
+            )}
+          </aside>
+        ) : null}
         {props.aiSpeechActive ? (
-          <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
+          <p className="mt-4 text-[13px] leading-relaxed text-stone-600">
             AI音声の再生中はスマートフォンの音声入力を一時停止しています
-          </div>
+          </p>
         ) : null}
       </div>
-      <p className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-[22px] font-black leading-relaxed text-stone-950">
-        {props.prompt.body}
-      </p>
-    </div>
+    </section>
   );
 }
 
@@ -184,7 +248,7 @@ export function ConversationLog(props: {
 
       <div
         ref={props.logScrollRef}
-        className="mt-2 h-[580px] overflow-y-auto rounded-md border border-dashed border-stone-300 bg-white px-3 py-3 lg:h-[660px]"
+        className="book-log mt-2 overflow-y-auto px-1 py-4"
       >
         {props.loading && props.entries.length === 0 ? (
           <EmptyState text={props.loadingText ?? props.emptyText} />
@@ -416,14 +480,14 @@ export function SpeechBubble(props: {
       <article
         className={`max-w-[88%] rounded-md border px-3 py-1.5 shadow-sm ${
           isSpeakerB
-            ? "border-sky-700 bg-sky-700 text-white"
+            ? "border-sky-200 bg-sky-50 text-stone-950"
             : "border-stone-200 bg-[#fffdf7] text-stone-950"
         }`}
       >
         <div className="mb-0.5 flex items-center justify-between gap-3">
           <div
             className={`text-[10px] font-black ${
-              isSpeakerB ? "text-sky-100" : "text-emerald-700"
+              isSpeakerB ? "text-sky-800" : "text-emerald-700"
             }`}
           >
             {speakerLabel(normalizedSpeaker)}
@@ -447,7 +511,7 @@ export function SpeechBubble(props: {
         </p>
         <time
           className={`mt-1 block text-[10px] font-bold ${
-            isSpeakerB ? "text-sky-100" : "text-stone-400"
+            isSpeakerB ? "text-sky-800" : "text-stone-600"
           }`}
         >
           {formatDateTime(props.utterance.created_at)}
@@ -460,10 +524,27 @@ export function SpeechBubble(props: {
 export function ActionButton(props: {
   label: string;
   tone?: "emerald" | "blue" | "amber" | "stone";
+  variant?: "book";
   busy: boolean;
   disabled: boolean;
   onClick: () => void;
 }) {
+  if (props.variant === "book") {
+    return (
+      <div className="book-question-action">
+        <button
+          type="button"
+          className="book-question-button"
+          disabled={props.disabled || props.busy}
+          aria-busy={props.busy}
+          onClick={props.onClick}
+        >
+          {props.busy ? "問いかけを考えています…" : props.label}
+        </button>
+      </div>
+    );
+  }
+
   const tone = props.tone ?? "stone";
   const toneClass =
     tone === "emerald"

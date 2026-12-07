@@ -4,6 +4,7 @@ import { resolveDiscussionTopic, toJsonValue } from "../acp-mvp";
 import { getDialogueOpenAIModel } from "../ai/client";
 import { logAIIntervention } from "../ai/intervention-log";
 import { prisma } from "../prisma";
+import { normalizeQuestionHints } from "../question-hints";
 import { generateQuestionAndUpdateSlotsForTopic } from "./slot-processing";
 
 const AI_QUESTION_ACTION_TYPE = "AI_QUESTION_REQUEST";
@@ -241,6 +242,7 @@ export async function generateAiQuestionForTopic(input: {
       result.transition_phrase,
       result.question,
     );
+    const questionHints = normalizeQuestionHints(result.hints);
 
     await logAIIntervention({
       sessionId: input.sessionId,
@@ -256,6 +258,7 @@ export async function generateAiQuestionForTopic(input: {
         currentTopicTitle: input.currentTopicTitle ?? topic.title,
         transitionPhrase: result.transition_phrase,
         question: result.question,
+        hints: questionHints,
         targetSlot: result.target_slot,
         targetMainSlotId: result.targetMainSlotId,
         targetSubSlotId: result.targetSubSlotId,
@@ -286,6 +289,7 @@ export async function generateAiQuestionForTopic(input: {
         suggestion_type: "next_question",
         content: presentedQuestionText,
         question: result.question,
+        hints: questionHints,
         transition_phrase: result.transition_phrase,
         target_slot: result.target_slot,
         targetMainSlotId: result.targetMainSlotId,

@@ -30,6 +30,7 @@ import {
   type RemoteMicRealtimeEvent,
 } from "../../lib/remote-mic/control-events";
 import {
+  SessionShell,
   ActionButton as SharedActionButton,
   PromptPanel as SharedPromptPanel,
   RemoteMicConversationBubble as SharedRemoteMicConversationBubble,
@@ -39,7 +40,7 @@ import {
 type Speaker = "caregiver" | "elder";
 type SpeakerRole = Speaker;
 type SpeakerWithUnknown = Speaker | "unknown";
-type ButtonType = "next_question" | "switch_topic" | "check_end" | "update_slots";
+type ButtonType = "next_question" | "switch_topic" | "update_slots";
 type PromptTone = "question" | "switch" | "end" | "status" | "error";
 type TopicTimerStartSource = "text" | "local_voice" | "remote_voice";
 type SpeechPhase =
@@ -251,6 +252,7 @@ type PromptPanelState = {
   title: string;
   body: string;
   tone: PromptTone;
+  hints?: string[];
 };
 
 type TranscribeUtteranceResponse = {
@@ -2147,7 +2149,6 @@ function SessionPageClient() {
         return;
       }
 
-      setPromptPanel(getPendingPrompt("next_question"));
       setStatusText("質問生成中");
       console.info("[ai question generation started]", {
         requestId,
@@ -2243,6 +2244,8 @@ function SessionPageClient() {
             basedOnUtteranceId: null,
             action: "advance_topic",
           });
+          setStatusText("保存済み");
+          return;
         }
         setPromptPanel(
           createQuestionPromptPanel(
@@ -2466,26 +2469,6 @@ function SessionPageClient() {
       );
       if (updateResult.slot_control) {
         setDeveloperSlotControl(updateResult.slot_control);
-      }
-
-      if (buttonType === "check_end") {
-        const action = decideConversationAction({
-          intent: "check_end",
-          currentTopicIndex,
-          slotControl: updateResult.slot_control ?? developerSlotControl,
-        });
-
-        if (action.type === "complete_session") {
-          showEndConfirmation(action.reason);
-          return;
-        }
-
-        setPromptPanel({
-          title: "全体終了確認",
-          body: action.reason,
-          tone: "end",
-        });
-        return;
       }
 
       if (buttonType === "update_slots") {
@@ -2929,7 +2912,6 @@ function SessionPageClient() {
     if (!session || busyAction || completionState !== "active") return;
 
     const proposal = transitionProposal;
-    const proposalReason = proposal?.reason;
     setTransitionProposal(null);
 
     if (
@@ -2957,11 +2939,7 @@ function SessionPageClient() {
     }
 
     if (isLastTopic) {
-      if (proposalReason === "ready_to_end") {
-        await completeSession();
-      } else {
-        await handleAction("check_end");
-      }
+      await completeSession();
       return;
     }
 
@@ -2987,7 +2965,7 @@ function SessionPageClient() {
       topicIndex: currentTopicIndex,
     });
     setPromptPanel({
-      title: "全体終了確認",
+      title: "対話の終了",
       body: reason || "今日の話し合いを終了できる状態です。",
       tone: "end",
     });
@@ -3112,10 +3090,11 @@ async function completeSession() {
   }
 
   return (
-    <main className="min-h-dvh bg-[#f7f8f4] text-stone-950">
-      <section className="mx-auto w-full max-w-[1120px] px-4 py-4">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
-          <div className="min-w-0 space-y-3">
+    <SessionShell
+      onNextTopic={!isLastTopic ? () => handleAction("switch_topic") : undefined}
+      nextTopicDisabled={!session || Boolean(busyAction) || completionState !== "active"}
+      topDetails={
+        <>
             <details className="group rounded-md border border-stone-200 bg-white shadow-sm">
               <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 [&::-webkit-details-marker]:hidden">
                 <div className="min-w-0">
@@ -3135,6 +3114,10 @@ async function completeSession() {
               </div>
             </details>
 
+        </>
+      }
+      header={
+        <>
             <header className="flex flex-wrap items-end justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-[12px] font-bold text-stone-500">
@@ -3195,11 +3178,12 @@ async function completeSession() {
                 </button>
               </div>
             </header>
-          </div>
-        </div>
-
-        <div className="relative mt-3">
-          <div className="mb-4 lg:absolute lg:left-[-332px] lg:top-0 lg:mb-0 lg:w-[316px]">
+        </>
+      }
+      promptPanel={
+        <>
+            <SharedPromptPanel
+              topicAccessory={
             <TopicTimer
               topicIndex={currentTopicIndex + 1}
               topicCount={DISCUSSION_TOPICS.length}
@@ -3208,36 +3192,24 @@ async function completeSession() {
               progress={topicProgress}
               pausedReason={timerPausedReason}
             />
-          </div>
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px] lg:items-start">
-            <SharedPromptPanel
+              }
               prompt={promptPanel}
               topicTitle={currentTopic.title}
               topicIndex={currentTopicIndex + 1}
               topicCount={DISCUSSION_TOPICS.length}
               aiSpeechActive={aiSpeechActive}
             />
+        </>
+      }
+      actionPanel={
+        <>
             <div className="grid grid-cols-1 gap-2">
               <SharedActionButton
-                label={"AI\u8cea\u554f\u751f\u6210"}
-                tone="blue"
+                label="問いかけをもらう"
+                variant="book"
                 busy={busyAction === "next_question"}
                 disabled={!session || Boolean(busyAction)}
                 onClick={() => handleAction("next_question")}
-              />
-              <SharedActionButton
-                label={"\u6b21\u306e\u8a71\u984c\u3078"}
-                tone="emerald"
-                busy={busyAction === "switch_topic"}
-                disabled={!session || Boolean(busyAction)}
-                onClick={() => handleAction("switch_topic")}
-              />
-              <SharedActionButton
-                label={"\u5168\u4f53\u7d42\u4e86\u78ba\u8a8d"}
-                tone="amber"
-                busy={busyAction === "check_end"}
-                disabled={!session || Boolean(busyAction)}
-                onClick={() => handleAction("check_end")}
               />
               {retryableSpokenContent ? (
                 <SharedActionButton
@@ -3249,10 +3221,10 @@ async function completeSession() {
                 />
               ) : null}
             </div>
-          </div>
-        </div>
-
-        {transitionProposal ? (
+        </>
+      }
+      transitionPanel={
+        transitionProposal ? (
           <div className="mt-3">
             <TopicTransitionProposalCard
               isLastTopic={isLastTopic}
@@ -3264,10 +3236,10 @@ async function completeSession() {
               onDismiss={dismissTransitionProposal}
             />
           </div>
-        ) : null}
-
-        <div className="mt-3 grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
-          <div className="min-w-0 space-y-3">
+        ) : null
+      }
+      conversationPanel={
+        <>
             <section>
               <div className="flex items-center justify-between">
                 <h2 className="text-[14px] font-black leading-tight">
@@ -3280,7 +3252,7 @@ async function completeSession() {
 
               <div
                 ref={logScrollRef}
-                className="mt-2 h-[580px] overflow-y-auto rounded-md border border-dashed border-stone-300 bg-white px-3 py-3 lg:h-[660px]"
+                className="book-log mt-2 overflow-y-auto px-1 py-4"
               >
                 {busyAction === "start" && visibleConversationEntries.length === 0 ? (
                   <EmptyState text="セッションを準備しています" />
@@ -3306,7 +3278,10 @@ async function completeSession() {
                 )}
               </div>
             </section>
-
+        </>
+      }
+      inputPanel={
+        <>
             <form onSubmit={handleSubmit}>
               {audioInputError ? (
                 <p className="mb-2 rounded-md border border-red-100 bg-red-50 px-3 py-2 text-[12px] font-bold text-red-700">
@@ -3381,10 +3356,10 @@ async function completeSession() {
                 </button>
               </div>
             </form>
-
-          </div>
-
-          <div className="space-y-3">
+        </>
+      }
+      rightPanel={
+        <>
             <RemoteMicStartPanel
               dialogueStarted={dialogueStarted}
               starting={busyAction === "dialogue_start" || remoteMicConnecting}
@@ -3418,11 +3393,9 @@ async function completeSession() {
                 void handleAction("update_slots");
               }}
             />
-
-          </div>
-        </div>
-      </section>
-    </main>
+        </>
+      }
+    />
   );
 }
 
@@ -4293,17 +4266,17 @@ function TopicTransitionProposalCard(props: {
   const isReadyToEnd = props.reason === "ready_to_end";
 
   return (
-    <section className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 shadow-sm">
+    <section className="book-proposal-card rounded-md border border-amber-200 bg-amber-50 px-4 py-3 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <div className="text-[12px] font-black text-amber-800">
             AIからの提案
           </div>
-          <p className="mt-1 text-[15px] font-black leading-relaxed text-stone-950">
+          <p className="mt-1 text-[15px] font-normal leading-relaxed text-stone-950">
             {isReadyToEnd
               ? "話し合いを終了しますか、それとも話し合いを続けますか？"
               : props.isLastTopic
-              ? "このテーマの話を続けますか、それとも全体終了確認へ進みますか？"
+              ? "このテーマの話を続けますか、それとも話し合いを終了しますか？"
               : "このテーマの話を続けますか、それとも次の話題へ移りますか？"}
           </p>
           <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-bold text-stone-600">
@@ -4327,7 +4300,7 @@ function TopicTransitionProposalCard(props: {
             {isReadyToEnd
               ? "話し合いを終了する"
               : props.isLastTopic
-              ? "全体終了確認へ進む"
+              ? "話し合いを終了する"
               : "次の話題へ進む"}
           </button>
           <button
@@ -4418,7 +4391,7 @@ function PromptPanel(props: {
       <div className="flex min-h-[296px] flex-col rounded-md border border-dashed border-stone-300 bg-white px-4 py-4 lg:h-[316px]">
         <div className="text-[12px] font-black text-stone-500">AIからの質問</div>
         <p className="mt-2 text-[17px] font-black leading-relaxed text-stone-500">
-          下の「AI質問生成」を押すと、ここに介護者が読み上げられる文が表示されます。「次の話題へ」では次テーマの話題提供に移ります。
+          下の「問いかけをもらう」を押すと、ここに介護者が読み上げられる文が表示されます。「次の話題へ」では次テーマの話題提供に移ります。
         </p>
       </div>
     );
@@ -4465,8 +4438,8 @@ function TopicTimer(props: {
   progress: number;
   pausedReason: string | null;
 }) {
-  const timerColor = props.pausedReason ? "#78716c" : "#047857";
-  const progressDegrees = Math.round(props.progress * 360);
+  const timerColor = props.pausedReason ? "#8a7c6b" : "#523b2b";
+  const progressPercent = Math.max(0, Math.min(100, props.progress * 100));
   const formattedTotalTime = formatTimerSeconds(
     Math.max(0, props.totalRemainingSeconds),
   );
@@ -4475,52 +4448,39 @@ function TopicTimer(props: {
   );
 
   return (
-    <div className="mx-auto flex h-[296px] w-[296px] shrink-0 flex-col rounded-md border border-stone-200 bg-white p-5 shadow-md lg:mx-0 lg:h-[316px] lg:w-[316px]">
-      <div className="text-center text-[14px] font-black text-emerald-700">
-        残り時間
-      </div>
-      <div className="mt-2 flex min-h-0 flex-1 items-center justify-center">
+    <section aria-label="残り時間" className="topic-clock-panel">
+      <div className="topic-clock">
+        <p className="text-[11px] text-stone-600">このテーマの目安</p>
+        <p className="font-mono text-[30px] font-medium leading-none tabular-nums text-[#475640]">
+          {formattedTopicTime}
+        </p>
         <div
-          className="grid aspect-square h-full max-h-[172px] place-items-center rounded-full"
-          style={{
-            background: `conic-gradient(${timerColor} ${progressDegrees}deg, #d6d3d1 0deg)`,
-          }}
+          role="progressbar"
+          aria-label={`テーマ ${props.topicIndex} / ${props.topicCount} の経過`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(progressPercent)}
+          className="h-1 w-full overflow-hidden rounded-full bg-[#e3dccd]"
         >
-          <div className="grid h-[74%] w-[74%] place-items-center rounded-full bg-white text-center">
-            <div>
-              <div className="text-[11px] font-black leading-none text-stone-500">
-                {props.topicIndex}/{props.topicCount}
-              </div>
-              <div className="mt-1 text-[32px] font-black leading-none text-emerald-800">
-                {formattedTopicTime}
-              </div>
-              <div className="mt-2 text-[11px] font-black leading-none text-stone-500">
-                目安 残り
-              </div>
-            </div>
-          </div>
+          <div className="h-full" style={{ width: `${progressPercent}%`, backgroundColor: timerColor }} />
         </div>
+        <p className="text-[11px] text-stone-600">
+          全体 <span className="font-mono text-[14px] font-semibold tabular-nums text-stone-800">{formattedTotalTime}</span>
+        </p>
       </div>
-      <div className="mt-2 space-y-1 text-[11px] font-bold leading-tight text-stone-600">
-        <div className="flex justify-between gap-2 text-[24px]">
-          <span>対話全体</span>
-          <span className="font-black text-emerald-800">残り {formattedTotalTime}</span>
-        </div>
-        {props.pausedReason ? (
-          <div className="rounded-md border border-amber-200 bg-amber-50 px-2 py-1 text-center text-[10px] font-black text-amber-800">
-            <div>{props.pausedReason}</div>
-            <div>対話タイマーは停止中</div>
-          </div>
-        ) : null}
-      </div>
-    </div>
+      {props.pausedReason ? (
+        <p className="mt-2 text-[12px] leading-relaxed text-amber-900">
+          対話タイマーは停止中
+        </p>
+      ) : null}
+    </section>
   );
 }
 
 function getPendingPrompt(buttonType: ButtonType): PromptPanelState {
   if (buttonType === "next_question") {
     return {
-      title: "AI質問生成",
+      title: "問いかけを考えています",
       body: "現在の話題について、議事録に役立つ追加質問を考えています。",
       tone: "status",
     };
@@ -4530,14 +4490,6 @@ function getPendingPrompt(buttonType: ButtonType): PromptPanelState {
     return {
       title: "次の話題へ",
       body: "現在のテーマを保存し、次の話題へ移動しています。",
-      tone: "status",
-    };
-  }
-
-  if (buttonType === "check_end") {
-    return {
-      title: "全体終了確認",
-      body: "今日の対話を終えてよいか確認しています。",
       tone: "status",
     };
   }
@@ -4579,7 +4531,8 @@ function SpeakerButton(props: {
     <button
       type="button"
       onClick={props.onClick}
-      className={`min-h-12 rounded-md border px-3 py-2 text-[13px] font-black active:scale-[0.99] ${
+      aria-pressed={props.active}
+      className={`book-speaker-button min-h-12 rounded-md border px-3 py-2 text-[13px] font-black active:scale-[0.99] ${
         props.active
           ? "border-emerald-700 bg-emerald-700 text-white"
           : "border-stone-300 bg-white text-stone-700"
@@ -5530,6 +5483,7 @@ function createQuestionPromptPanel(
     title,
     body,
     tone: "question",
+    hints: suggestion.hints,
   };
 }
 
@@ -5677,7 +5631,7 @@ function getTransitionProposalReason(input: {
 }
 
 function decideConversationAction(input: {
-  intent: "advance_topic" | "generate_question" | "check_end" | "minutes";
+  intent: "advance_topic" | "generate_question" | "minutes";
   currentTopicIndex: number;
   slotControl: SlotControlDebugState | null;
 }): ConversationAction {
@@ -5711,7 +5665,7 @@ function decideConversationAction(input: {
     return { type: "complete_session", reason: "6テーマ提示済みで重要なcore不足がありません。" };
   }
 
-  if (input.intent === "check_end" || input.intent === "minutes") {
+  if (input.intent === "minutes") {
     return anyCoreNeedsQuestion
       ? { type: "generate_question", reason: "終了前に確認すべきcore項目があります。" }
       : { type: "complete_session", reason: "終了可能です。" };
@@ -5742,7 +5696,6 @@ function isConversationBlockingBusyAction(
   return (
     busyAction === "next_question" ||
     busyAction === "switch_topic" ||
-    busyAction === "check_end" ||
     busyAction === "dialogue_start"
   );
 }
@@ -5762,7 +5715,6 @@ function getTimerPausedReason(input: {
   if (input.aiSpeechActive) return "AI voice is playing";
   if (input.busyAction === "next_question") return "Preparing AI question";
   if (input.busyAction === "switch_topic") return "Switching topic";
-  if (input.busyAction === "check_end") return "Checking session end";
   if (input.busyAction === "dialogue_start") return "Starting dialogue";
 
   return null;
@@ -5830,6 +5782,7 @@ function formatTimerSeconds(seconds: number) {
 type NextQuestionResponse = {
   suggestion: {
     question: string | null;
+    hints?: string[];
     transition_phrase: string;
     targetMainSlotId?: string;
     targetSubSlotId?: string;

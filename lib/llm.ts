@@ -1,4 +1,5 @@
 import type OpenAI from "openai";
+import { normalizeQuestionHints } from "./question-hints";
 import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
 import {
   createOpenAIClient,
@@ -166,8 +167,11 @@ const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = [
   "transition_phraseはslot evidenceではありません。新しい事実、推測、評価、助言、医療・介護上の解釈、本人が言っていない価値観を追加しないでください。",
   "transition_phraseは質問文にせず、日本語で最大2文、長くしすぎず、毎回同じ定型文を繰り返さないでください。",
   "questionは短く、自然な日本語で、高齢者にも答えやすく、誘導的でなく、1つのことだけを尋ねてください。チェックリストの項目確認のような硬い言い方は避けてください。",
+  "ask_questionの場合、next_action.hintsに、その質問を考えるための短い日本語の手がかりを2〜3個入れてください。各80文字以内の短い句にし、具体的な答えの例、選択肢、追加の質問、助言、本人が述べていない事実や希望は含めないでください。",
+  "hintsは画面だけに表示する補助情報です。質問と同じ対象・範囲に限定し、拒否・未検討・言語化困難などとして再質問しない項目を掘り下げる内容にはしないでください。advance_topicの場合はhintsを空配列にしてください。",
+  "例えば『誰に相談してほしいか』という質問のヒントに『家族や友人など』『長女や医師』のような回答候補を挙げてはいけません。『その人を思い浮かべたきっかけ』『相談する場面』『大切にしてほしい気持ち』のような、中立的な観点だけを示してください。",
   "previous_ai_questionsと同じ質問を繰り返さないでください。declined、explicit_none、not_considered、unable_to_verbalizeとして扱われた項目を再質問しないでください。",
-  '{"slot_updates":[{"mainSlotId":"...","subSlotId":"...","relevantMentionPresent":true,"responsePresent":true,"specificContentPresent":true,"reasonPresent":false,"conditionPresent":false,"examplePresent":false,"ambiguityPresent":false,"conflictPresent":false,"responseMeaning":"preference_expressed | explicit_none | not_considered | unable_to_verbalize | declined | other_response | unknown","evidenceType":"direct_elder_statement | elder_confirmation | caregiver_report_with_elder_confirmation | caregiver_report_only | shared_statement | unknown","evidenceUtteranceIds":["..."],"classificationNote":"optional"}],"unmatchedUtteranceIds":["..."],"next_action":{"type":"ask_question | advance_topic","target_sub_slot_id":"... | null","transition_phrase":"... | null","question":"... | null","reason":"..."}}',
+  '{"slot_updates":[{"mainSlotId":"...","subSlotId":"...","relevantMentionPresent":true,"responsePresent":true,"specificContentPresent":true,"reasonPresent":false,"conditionPresent":false,"examplePresent":false,"ambiguityPresent":false,"conflictPresent":false,"responseMeaning":"preference_expressed | explicit_none | not_considered | unable_to_verbalize | declined | other_response | unknown","evidenceType":"direct_elder_statement | elder_confirmation | caregiver_report_with_elder_confirmation | caregiver_report_only | shared_statement | unknown","evidenceUtteranceIds":["..."],"classificationNote":"optional"}],"unmatchedUtteranceIds":["..."],"next_action":{"type":"ask_question | advance_topic","target_sub_slot_id":"... | null","transition_phrase":"... | null","question":"... | null","hints":["短い手がかり"],"reason":"..."}}',
 ].join("\n");
 
 
@@ -399,6 +403,7 @@ type AiQuestionWithSlotUpdatesResult = {
     target_sub_slot_id?: string | null;
     transition_phrase?: string | null;
     question?: string | null;
+    hints?: unknown;
     reason?: string | null;
   };
   __requestMeta?: JsonRequestMeta;
@@ -1129,6 +1134,7 @@ function normalizeCombinedNextQuestionAction(input: {
 
   return {
     question,
+    hints: normalizeQuestionHints(action.hints),
     transition_phrase: normalizeQuestionTransitionPhrase(action.transition_phrase),
     target_slot: input.currentTopic.slot_name,
     targetMainSlotId: input.currentTopic.id,

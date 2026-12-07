@@ -1,0 +1,85 @@
+/* Contrast-first colors shared by the session and practice book layouts. */
+.book-desk {
+  color: #292524;
+}
+
+.book-desk :is(.text-stone-500, .text-stone-400) {
+  color: #57534e;
+}
+
+.book-desk :is(.text-emerald-700, .text-emerald-800, .text-emerald-900,
+  .text-sky-700, .text-sky-800, .text-sky-900,
+  .text-amber-700, .text-amber-800, .text-amber-900) {
+  color: #523b2b;
+}
+
+.book-desk :is(.bg-emerald-50, .bg-emerald-100, .bg-sky-50, .bg-sky-100,
+  .bg-amber-50, .bg-amber-100) {
+  background-color: #f3eee5;
+}
+
+.book-desk :is(.bg-emerald-600, .bg-emerald-700) {
+  background-color: #523b2b;
+}
+
+.book-desk :is(.border-emerald-100, .border-emerald-200, .border-emerald-300,
+  .border-sky-100, .border-sky-200, .border-sky-300,
+  .border-amber-100, .border-amber-200, .border-amber-300) {
+  border-color: #a99b88;
+}
+
+.book-desk .border-emerald-700 {
+  border-color: #523b2b;
+}
+
+.book-desk .topic-clock > p:nth-child(2) {
+  color: #292524;
+}
+
+.book-desk .topic-clock [role="progressbar"] {
+  background: #d6ccbc;
+}
+
+.book-desk .book-speaker-button[aria-pressed="true"] {
+  border: 2px solid #523b2b;
+  background: #523b2b;
+  color: #fffdf8;
+}
+
+.book-desk .book-speaker-button[aria-pressed="false"] {
+  border: 2px solid #a99b88;
+  background: #fffdf8;
+  color: #292524;
+}
+
+.book-desk .book-proposal-card {
+  border-color: #8a7c6b;
+  background: #f3eee5;
+  box-shadow: none;
+}
+
+.book-desk :is(input, textarea, select) {
+  border-color: #8a7c6b;
+}
+
+.book-desk :is(input, textarea, select):focus {
+  border-color: #523b2b;
+  --tw-ring-color: #e7d5bc;
+}
+
+.book-desk textarea::placeholder,
+.book-desk input::placeholder {
+  color: #8a7c6b;
+  opacity: 1;
+}
+
+.book-desk :is(button, a, input, textarea, select, summary):focus-visible {
+  outline: 3px solid #7c4a21;
+  outline-offset: 3px;
+}
+
+.book-desk :is(button, input, textarea, select):disabled {
+  border-color: #a99b88;
+  background-color: #e8e1d6;
+  color: #57534e;
+}

@@ -690,7 +690,7 @@ function PracticePageClient() {
             </span>
           </summary>
           <div className="whitespace-pre-line border-t border-stone-100 px-4 pb-3 pt-2 text-[13px] font-semibold leading-relaxed text-stone-600">
-            {"これから操作の練習を行います。\n画面に表示された話題について、普段どおりお話しください。\n途中で「AI質問生成」と「次の話題へ」を一度ずつ試します。\nこの練習内容は、本番の記録には含まれません。"}
+            {"これから操作の練習を行います。\n画面に表示された話題について、普段どおりお話しください。\n途中で「問いかけをもらう」と「次の話題へ」を一度ずつ試します。\nこの練習内容は、本番の記録には含まれません。"}
           </div>
         </details>
       }
@@ -741,9 +741,10 @@ function PracticePageClient() {
               !micSessionActive
                 ? "練習用マイク接続を開始"
                 : topicStarted
-                  ? "AI質問生成"
+                  ? "問いかけをもらう"
                   : "練習を開始する"
             }
+            variant={topicStarted ? "book" : undefined}
             tone={topicStarted ? "blue" : "emerald"}
             busy={setupStarting || questionLoading}
             disabled={
@@ -1137,7 +1138,7 @@ function getCurrentInstruction(input: {
   if (input.step === "setup") {
     return "マイク接続が完了したら、表示された話題について普段どおり話してください。";
   }
-  return "少し話したら「AI質問生成」を押してください。";
+  return "少し話したら「問いかけをもらう」を押してください。";
 }
 
 function sleep(ms: number) {

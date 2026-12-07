@@ -599,6 +599,7 @@ export const SLOT_REASON_CODES = [
 
 export type NextQuestionResult = {
   question: string | null;
+  hints?: string[];
   transition_phrase: string;
   target_slot: AcpSlotName | string;
   targetMainSlotId?: string;

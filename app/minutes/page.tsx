@@ -1,5 +1,7 @@
 "use client";
 
+import "./minutes.css";
+import { minutesDesignPreview } from "./design-preview";
 import type { ReactNode } from "react";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -190,6 +192,7 @@ function MinutesPageClient() {
   const searchParams = useSearchParams();
   const sessionId = searchParams.get("sessionId")?.trim() ?? "";
   const view = searchParams.get("view")?.trim() ?? "";
+  const designPreview = process.env.NODE_ENV === "development" && searchParams.get("preview") === "design";
   const [data, setData] = useState<MinutesApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -198,6 +201,11 @@ function MinutesPageClient() {
     let ignore = false;
 
     async function load() {
+      if (designPreview) {
+        setData(minutesDesignPreview);
+        setLoading(false);
+        return;
+      }
       if (!sessionId) {
         setError("sessionId が指定されていません。");
         setLoading(false);
@@ -223,7 +231,7 @@ function MinutesPageClient() {
     return () => {
       ignore = true;
     };
-  }, [sessionId]);
+  }, [sessionId, designPreview]);
 
   const minutesJson = data?.final_minutes?.json;
   const minutes = getACPMinutes(minutesJson);
@@ -279,12 +287,15 @@ function MinutesPageClient() {
 
   return (
     <MinutesShell>
-      <MinutesPrintStyles />
-      <div className="print-hidden mb-4 flex flex-wrap items-center justify-between gap-3">
-        <BackToPreviousPageButton
-          sessionId={sessionId}
-          className="rounded-md border border-stone-300 bg-white px-3 py-2 text-[13px] font-black text-stone-700"
-        />
+      <div className="minutes-toolbar print-hidden mb-5 flex flex-wrap items-center justify-between gap-3">
+        {designPreview ? (
+          <a href="/session" className="minutes-back-link rounded-md border border-slate-500 bg-white px-3 py-3 text-[13px] font-semibold text-slate-800">対話の本へ戻る</a>
+        ) : (
+          <BackToPreviousPageButton
+            sessionId={sessionId}
+            className="rounded-md border border-slate-500 bg-white px-3 py-2 text-[13px] font-semibold text-slate-800"
+          />
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[12px] font-bold text-stone-500">
             印刷画面から「PDFとして保存」を選択できます。
@@ -292,14 +303,15 @@ function MinutesPageClient() {
           <button
             type="button"
             onClick={() => window.print()}
-            className="rounded-md bg-stone-950 px-4 py-2 text-[13px] font-black text-white"
+            className="minutes-print-button rounded-md bg-slate-900 px-4 py-2 text-[13px] font-semibold text-white"
           >
             印刷 / PDFとして保存
           </button>
         </div>
       </div>
 
-      <article className="minutes-document rounded-md border border-stone-200 bg-white px-7 py-8 text-stone-850 shadow-sm print:border-0 print:px-0 print:py-0 print:shadow-none">
+      <article className="minutes-document">
+        {designPreview ? <p className="minutes-preview-notice">デザイン見本 · 架空の対話です。実際の参加者の記録ではありません。</p> : null}
         <MinutesHeader
           session={data.session}
           createdAt={data.final_minutes.created_at}
@@ -310,7 +322,7 @@ function MinutesPageClient() {
         {hasEvidenceOnly ? (
           <MissingNarrativeNotice sessionId={sessionId} />
         ) : (
-          <div className="mt-10 space-y-10">
+          <div className="minutes-chapters mt-10 space-y-10">
             {themeGroups.map((group) => (
               <ThemeGroup key={group.id} group={group} />
             ))}
@@ -325,8 +337,8 @@ function MinutesPageClient() {
 
 function MinutesShell(props: { children: ReactNode }) {
   return (
-    <main className="min-h-dvh bg-[#f7f8f4] px-4 py-6 text-stone-950 print:bg-white print:px-0 print:py-0">
-      <section className="mx-auto w-full max-w-[920px] print:max-w-none">
+    <main className="minutes-shell min-h-dvh px-4 py-6 text-stone-950">
+      <section className="minutes-container mx-auto w-full max-w-[960px]">
         {props.children}
       </section>
     </main>
@@ -347,7 +359,7 @@ function MinutesCompletionLanding(props: {
   participantCode: string | null;
 }) {
   return (
-    <section className="rounded-md border border-emerald-200 bg-white px-5 py-5 shadow-sm">
+    <section className="minutes-landing rounded-md border border-stone-200 bg-white px-5 py-5 shadow-sm">
       <div className="text-[20px] font-black text-stone-950">
         話し合いが終了しました
       </div>
@@ -384,20 +396,14 @@ function MinutesHeader(props: {
   title: string;
 }) {
   return (
-    <header className="border-b border-stone-200 pb-5">
-      <p className="text-[13px] font-black text-emerald-800">ACP 話し合いの記録</p>
-      <h1 className="mt-2 text-[28px] font-black leading-tight text-stone-950">
-        {props.title}
-      </h1>
-      <dl className="mt-4 grid gap-2 text-[13px] font-bold text-stone-600 sm:grid-cols-2">
-        <div>
-          <dt className="text-[11px] font-black text-stone-500">作成日</dt>
-          <dd>{formatDate(props.createdAt)}</dd>
-        </div>
-        <div>
-          <dt className="text-[11px] font-black text-stone-500">参加者ID</dt>
-          <dd>{props.session.participant_code || "-"}</dd>
-        </div>
+    <header className="minutes-header">
+      <p className="minutes-eyebrow">ACP · 話し合いの記録</p>
+      <h1>対話の記録</h1>
+      <p className="minutes-subtitle">{props.title}</p>
+      <dl className="minutes-metadata">
+        <div><dt>対話日</dt><dd>{formatDate(props.session.started_at)}</dd></div>
+        <div><dt>参加者ID</dt><dd>{props.session.participant_code || "-"}</dd></div>
+        <div><dt>記録作成日</dt><dd>{formatDate(props.createdAt)}</dd></div>
       </dl>
     </header>
   );
@@ -405,9 +411,9 @@ function MinutesHeader(props: {
 
 function MinutesOverview(props: { items: string[] }) {
   return (
-    <section className="minutes-subsection mt-6 rounded-md border border-emerald-100 bg-emerald-50 px-5 py-5">
+    <section className="minutes-overview minutes-subsection">
       <h2 className="text-[17px] font-black text-stone-950">
-        今回の対話から見えた本人像
+        対話で大切にされていたこと
       </h2>
       {props.items.length > 0 ? (
         <div className="mt-4 space-y-3">
@@ -433,7 +439,7 @@ function RespectPriorities(props: { items: string[] }) {
   if (props.items.length === 0) return null;
 
   return (
-    <section className="minutes-subsection mt-5 rounded-md border border-stone-200 bg-white px-5 py-5">
+    <section className="minutes-priorities minutes-subsection">
       <h2 className="text-[17px] font-black text-stone-950">
         医療・介護で特に尊重したいこと
       </h2>
@@ -456,10 +462,11 @@ function ThemeGroup(props: { group: ThemeGroupDefinition & { themes: ThemeForDis
   if (visibleThemes.length === 0) return null;
 
   return (
-    <section className="minutes-group border-t-2 border-stone-900 pt-6">
+    <section className="minutes-group">
       <div>
+        <p className="minutes-eyebrow">第 {THEME_GROUPS.findIndex((group) => group.id === props.group.id) + 1} 章</p>
         <h2 className="text-[22px] font-black leading-snug text-stone-950">
-          {props.group.title}
+          {props.group.title.replace(/^[A-C]\. /, "")}
         </h2>
         <p className="mt-1 text-[13px] font-semibold leading-6 text-stone-600">
           {props.group.description}
@@ -480,14 +487,14 @@ function ThemeSection(props: { theme: ThemeForDisplay }) {
   if (!hasContent) return null;
 
   return (
-    <section className="minutes-theme rounded-md border border-stone-200 bg-white px-5 py-5">
+    <section className="minutes-theme">
       <div className="flex items-baseline gap-3">
-        <span className="inline-flex h-7 min-w-7 items-center justify-center rounded-md bg-stone-900 px-2 text-[12px] font-black text-white">
+        <span className="minutes-theme-number">
           {props.theme.number}
         </span>
-        <h2 className="text-[21px] font-black leading-snug text-stone-950">
+        <h3 className="minutes-theme-title">
           {props.theme.title}
-        </h2>
+        </h3>
       </div>
 
       <div className="mt-5 space-y-5">
@@ -575,20 +582,9 @@ function TextSection(props: {
   const values = uniqueStrings(props.values);
   if (values.length === 0) return null;
 
-  const toneClass =
-    props.tone === "attention"
-      ? "border-amber-200 bg-amber-50"
-      : props.tone === "uncertainty"
-        ? "border-sky-100 bg-sky-50"
-        : props.tone === "tension"
-          ? "border-rose-100 bg-rose-50"
-          : props.tone === "condition"
-            ? "border-stone-200 bg-stone-50"
-            : "border-transparent bg-white";
-
   return (
-    <section className={`minutes-subsection rounded-md border px-4 py-4 ${toneClass}`}>
-      <h3 className="text-[15px] font-black leading-snug text-stone-950">{props.title}</h3>
+    <section className={`minutes-text-section minutes-subsection${props.tone ? " minutes-note" : ""}`} data-tone={props.tone}>
+      <h4 className="minutes-text-label">{props.title}</h4>
       <div className="mt-3 space-y-3">
         {values.map((value) => (
           <p key={value} className="whitespace-pre-wrap text-[14px] font-semibold leading-8 text-stone-800">
@@ -617,7 +613,7 @@ function EvidenceSection(props: { evidence: EvidenceRecord[] }) {
           ))}
         </div>
       </details>
-      <div className="hidden print:block mt-3 border-t border-stone-200 pt-2">
+      <div className="minutes-print-evidence hidden print:block mt-3 border-t border-stone-200 pt-2">
         <h4 className="text-[11px] font-black text-stone-600">根拠となった発言</h4>
         <div className="mt-2 space-y-1">
           {evidence.slice(0, 2).map((item, index) => (
@@ -643,7 +639,7 @@ function FollowUpSection(props: { groups: FollowUpThemeGroup[] }) {
   if (props.groups.length === 0) return null;
 
   return (
-    <section className="minutes-subsection mt-10 border-t border-stone-200 pt-6">
+    <section className="minutes-followup minutes-subsection mt-10 border-t border-stone-200 pt-6">
       <h2 className="text-[19px] font-black text-stone-950">
         今後確認する話題
       </h2>
@@ -697,49 +693,9 @@ function EvidenceCard(props: { evidence: EvidenceRecord }) {
 
 function MinutesFooter() {
   return (
-    <footer className="mt-8 border-t border-stone-200 pt-4 text-[12px] font-semibold leading-relaxed text-stone-500">
+    <footer className="minutes-footer mt-8 border-t border-stone-200 pt-4 text-[12px] font-semibold leading-relaxed text-stone-500">
       迷いや未決定事項も含め、この記録だけで本人の意思を断定せず、今後の継続的な話し合いに活用してください。
     </footer>
-  );
-}
-
-function MinutesPrintStyles() {
-  return (
-    <style jsx global>{`
-      @media print {
-        .print-hidden {
-          display: none !important;
-        }
-
-        @page {
-          size: A4;
-          margin: 15mm;
-        }
-
-        .minutes-theme {
-          break-before: auto;
-        }
-
-        .evidence-card {
-          break-inside: avoid;
-        }
-
-        .minutes-subsection {
-          break-inside: auto;
-        }
-
-        h1,
-        h2,
-        h3 {
-          break-after: avoid;
-        }
-
-        body {
-          -webkit-print-color-adjust: exact;
-          print-color-adjust: exact;
-        }
-      }
-    `}</style>
   );
 }
 
@@ -1103,6 +1059,7 @@ function formatDate(value: string) {
   if (Number.isNaN(date.getTime())) return "-";
 
   return date.toLocaleDateString("ja-JP", {
+    timeZone: "Asia/Tokyo",
     year: "numeric",
     month: "2-digit",
     day: "2-digit",

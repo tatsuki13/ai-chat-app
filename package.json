@@ -10,6 +10,7 @@
     "lint": "tsc --noEmit --incremental false",
     "test:japanese-api": "node scripts/test-japanese-api.mjs",
     "test:timer": "node scripts/test-dialogue-timer.mjs",
+    "test:question-hints": "node scripts/test-question-hints.mjs",
     "test:anonymization": "node scripts/test-anonymize-acp-text.mjs"
   },
   "dependencies": {

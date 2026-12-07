@@ -1,0 +1,186 @@
+.book-page-right {
+  position: relative;
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.book-conversation,
+.book-conversation > section {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+.book-page-right .book-log {
+  flex: 1 1 0%;
+  height: 0;
+  min-height: 360px;
+}
+
+.book-page-right .book-input {
+  flex-shrink: 0;
+}
+
+.book-question-action {
+  min-width: 0;
+  justify-self: start;
+}
+
+.book-proposal-slot {
+  height: 280px;
+  flex-shrink: 0;
+  margin-top: 16px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.book-prompt .topic-clock-panel {
+  position: relative;
+}
+
+.book-prompt .topic-clock-panel > p {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+}
+
+.book-proposal-slot:empty {
+  overflow: hidden;
+}
+
+@media (min-width: 1280px) {
+  .book-proposal-slot {
+    height: 220px;
+  }
+}
+
+.book-actions .book-question-button,
+.book-actions .book-question-button:disabled,
+.book-actions .book-question-button:not(:disabled):hover {
+  min-height: 44px;
+  padding: 10px 22px;
+  border: 1px solid #8a7c6b;
+  border-radius: 4px;
+  background: #fffdf8;
+  box-shadow: none;
+  font-family: "Hiragino Mincho ProN", "Yu Mincho", serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.7;
+  text-align: left;
+  text-decoration: none;
+}
+
+.book-actions .book-question-button {
+  color: #523b2b;
+  cursor: pointer;
+}
+
+.book-actions .book-question-button:not(:disabled):hover {
+  color: #523b2b;
+  background: #f3eee5;
+}
+
+.book-actions .book-question-button:disabled {
+  color: #57534e;
+  border-color: #a99b88;
+  background: #e8e1d6;
+  cursor: default;
+}
+
+.book-page.book-page-with-turn {
+  padding-bottom: 76px;
+}
+
+@media (min-width: 1024px) {
+  .book-page-right .book-log {
+    min-height: 480px;
+  }
+}
+
+.book-page-turn {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: 172px;
+  height: 76px;
+  align-items: center;
+  padding: 0 52px 0 12px;
+  border: 0;
+  background: transparent;
+  color: #57534e;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.book-page-fold {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 52px;
+  height: 52px;
+  background: linear-gradient(135deg, #e8e1d6 45%, #a99b88 49%, #fcf8f1 51%, #d6ccbc);
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  transition: width 160ms ease, height 160ms ease;
+  pointer-events: none;
+}
+
+.book-page-turn:not(:disabled):hover .book-page-fold {
+  width: 62px;
+  height: 62px;
+}
+
+.book-page-turn:focus-visible {
+  outline: 2px solid #7c4a21;
+  outline-offset: -5px;
+  border-radius: 5px;
+}
+
+.book-page-turn:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.book-spread {
+  perspective: 1800px;
+}
+
+.book-spread-turning::after {
+  content: "";
+  position: absolute;
+  z-index: 5;
+  inset: 0 0 0 50%;
+  border: 1px solid #a99b88;
+  background: linear-gradient(90deg, #e8dece, #fffdf8 12%, #fcf8f1);
+  box-shadow: -12px 0 28px #503b2722;
+  transform-origin: left center;
+  animation: book-turn-page 650ms ease-in-out forwards;
+  pointer-events: none;
+}
+
+@keyframes book-turn-page {
+  0% { transform: rotateY(0deg); opacity: 0; }
+  12% { opacity: 1; }
+  75% { opacity: 1; }
+  100% { transform: rotateY(-175deg); opacity: 0; }
+}
+
+@media (max-width: 1023px) {
+  .book-spread-turning::after {
+    inset: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .book-spread-turning::after {
+    display: none;
+    animation: none;
+  }
+  .book-page-fold {
+    transition: none;
+  }
+}
