@@ -10,6 +10,7 @@ import { logAIIntervention } from "../../../../lib/ai/intervention-log";
 import { prisma } from "../../../../lib/prisma";
 import { updateSlotsForAllTopics } from "../../../../lib/server/slot-processing";
 import { ConversationWriteError, conversationFingerprint, conversationSnapshotSelect, withConversationLock } from "../../../../lib/server/conversation-write";
+import { keepAiRequestLeaseAlive } from "../../../../lib/server/processing-lease";
 
 export const runtime = "nodejs";
 
@@ -19,6 +20,7 @@ const FINAL_MINUTES_PROCESSING_TIMEOUT_MS = 180_000;
 export async function POST(request: Request) {
   let requestId = "";
   let sessionId = "";
+  let stopRequestLease: (() => void) | undefined;
 
   try {
     const requestedAt = new Date();
@@ -80,6 +82,7 @@ export async function POST(request: Request) {
       );
     }
 
+    stopRequestLease = keepAiRequestLeaseAlive(requestId, FINAL_MINUTES_PROCESSING_TIMEOUT_MS);
     const initialFingerprint = conversationFingerprint(await prisma.sessionUtterance.findMany({
       where: { sessionId }, select: conversationSnapshotSelect,
     }));
@@ -99,7 +102,12 @@ export async function POST(request: Request) {
       sessionId: context.session.id,
       participantCode: context.session.participantCode,
     });
-    const { savedMinutes, session } = await withConversationLock(sessionId, async tx => {
+    const response = await withConversationLock(sessionId, async tx => {
+      const superseded = await tx.aIActionEvent.findFirst({
+        where: { sessionId, actionType: FINAL_MINUTES_ACTION_TYPE, id: { not: requestId }, result: { in: ["processing", "completed"] }, createdAt: { gt: requestedAt } },
+        select: { id: true },
+      });
+      if (superseded) throw new ConversationWriteError("新しい議事録の生成処理に切り替わりました。");
       const currentUtterances = await tx.sessionUtterance.findMany({ where: { sessionId }, select: conversationSnapshotSelect });
       if (conversationFingerprint(currentUtterances) !== fingerprint) {
         throw new ConversationWriteError("議事録の生成中に会話ログが変更されました。最新の内容で再試行してください。");
@@ -111,59 +119,65 @@ export async function POST(request: Request) {
             data: { endedAt: context.session.endedAt ?? new Date() },
           })
         : context.session;
-      return { savedMinutes, session };
-    });
-    const generatedAt = savedMinutes.createdAt;
-    await logAIIntervention({
-      sessionId,
-      type: "FINAL_MINUTES",
-      content: savedMinutes.markdown,
-      topicId: currentTopic ?? null,
-      requestedAt,
-      generatedAt,
-      metadata: {
-        currentTopic,
-        currentTopicTitle,
+      const generatedAt = savedMinutes.createdAt;
+      await logAIIntervention({
+        sessionId,
+        type: "FINAL_MINUTES",
+        content: savedMinutes.markdown,
+        topicId: currentTopic ?? null,
+        requestedAt,
+        generatedAt,
+        metadata: {
+          currentTopic,
+          currentTopicTitle,
+          finalMinuteId: savedMinutes.id,
+          finalizedSession: finalize,
+          participantCode: session.participantCode,
+        },
+      }, tx);
+
+      const response = {
+        requestId,
+        request_status: "completed",
+        session: {
+          id: session.id,
+          participant_code: session.participantCode,
+          condition: session.condition,
+          started_at: session.startedAt.toISOString(),
+          dialogue_started_at: session.dialogueStartedAt?.toISOString() ?? null,
+          ended_at: session.endedAt?.toISOString() ?? null,
+        },
+        slot_states: context.slotStates,
+        sub_slot_states: context.subSlotStates,
+        slot_update_outcome:
+          slotUpdate.updated.length > 0 ? "updated" : "already_current",
+        slot_update_results: slotUpdate.results,
+        final_minutes: {
+          id: savedMinutes.id,
+          markdown: savedMinutes.markdown,
+          json: savedMinutes.json,
+          created_at: savedMinutes.createdAt.toISOString(),
+        },
+      };
+
+      await completeFinalMinutesRequest({
+        requestId,
+        response,
         finalMinuteId: savedMinutes.id,
-        finalizedSession: finalize,
-        participantCode: session.participantCode,
-      },
-    });
-
-    const response = {
-      requestId,
-      request_status: "completed",
-      session: {
-        id: session.id,
-        participant_code: session.participantCode,
-        condition: session.condition,
-        started_at: session.startedAt.toISOString(),
-        dialogue_started_at: session.dialogueStartedAt?.toISOString() ?? null,
-        ended_at: session.endedAt?.toISOString() ?? null,
-      },
-      slot_states: context.slotStates,
-      sub_slot_states: context.subSlotStates,
-      slot_update_outcome:
-        slotUpdate.updated.length > 0 ? "updated" : "already_current",
-      slot_update_results: slotUpdate.results,
-      final_minutes: {
-        id: savedMinutes.id,
-        markdown: savedMinutes.markdown,
-        json: savedMinutes.json,
-        created_at: savedMinutes.createdAt.toISOString(),
-      },
-    };
-
-    await completeFinalMinutesRequest({
-      requestId,
-      response,
-      finalMinuteId: savedMinutes.id,
+      }, tx);
+      return response;
     });
 
     return NextResponse.json(response);
   } catch (error) {
-    if (requestId) {
-      await failFinalMinutesRequest({ requestId, error });
+    if (requestId && sessionId) {
+      // The commit may have succeeded even if its acknowledgement was lost.
+      const completed = await prisma.aIActionEvent.findUnique({ where: { id: requestId } }).catch(() => null);
+      if (completed?.sessionId === sessionId && completed.actionType === FINAL_MINUTES_ACTION_TYPE && completed.result === "completed") {
+        const result = asRecord(asRecord(completed.metadata)?.result);
+        if (result) return NextResponse.json({ ...result, idempotent_replay: true });
+      }
+      await failFinalMinutesRequest({ requestId, sessionId, error });
     }
     console.error("[ai final-minutes failed]", {
       requestId: requestId || null,
@@ -175,6 +189,8 @@ export async function POST(request: Request) {
       { error: error instanceof ConversationWriteError ? error.message : "Failed to generate final minutes" },
       { status: error instanceof ConversationWriteError ? error.status : 500 },
     );
+  } finally {
+    stopRequestLease?.();
   }
 }
 
@@ -241,7 +257,10 @@ async function claimFinalMinutesRequest(input: {
           sessionId: input.sessionId,
           actionType: FINAL_MINUTES_ACTION_TYPE,
           result: "processing",
-          createdAt: { gte: staleBefore },
+          OR: [
+            { createdAt: { gte: staleBefore } },
+            { metadata: { path: ["leaseExpiresAtMs"], gte: input.requestedAt.getTime() } },
+          ],
         },
         orderBy: { createdAt: "asc" },
         select: {
@@ -388,9 +407,9 @@ async function completeFinalMinutesRequest(input: {
   requestId: string;
   response: Record<string, unknown>;
   finalMinuteId: string;
-}) {
+}, db: Prisma.TransactionClient = prisma) {
   const completedAt = new Date();
-  await prisma.aIActionEvent.update({
+  await db.aIActionEvent.update({
     where: { id: input.requestId },
     data: {
       result: "completed",
@@ -408,13 +427,14 @@ async function completeFinalMinutesRequest(input: {
 
 async function failFinalMinutesRequest(input: {
   requestId: string;
+  sessionId: string;
   error: unknown;
 }) {
   const failedAt = new Date();
   const message = input.error instanceof Error ? input.error.message : String(input.error);
   await prisma.aIActionEvent
-    .update({
-      where: { id: input.requestId },
+    .updateMany({
+      where: { id: input.requestId, sessionId: input.sessionId, actionType: FINAL_MINUTES_ACTION_TYPE, result: "processing" },
       data: {
         result: "failed",
         metadata: toPrismaJson({

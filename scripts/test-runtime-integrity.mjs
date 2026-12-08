@@ -107,12 +107,15 @@ function minutesFixture() {
   const live = [row("u1", "最初の発言")], gate = deferred(), saved = [], lockOrder = [];
   const session = { id: "s", participantCode: "test", condition: "mvp", startedAt: new Date(0), dialogueStartedAt: new Date(0), endedAt: null };
   const db = { async $transaction(run) { return run(db); }, async $queryRaw() { lockOrder.push("lock"); return []; },
+    aIActionEvent: { findFirst: async () => null, findUnique: async () => null },
     sessionUtterance: { findMany: async () => { lockOrder.push("read"); return live.map(r => ({ ...r })); } },
     session: { findUnique: async () => session, update: async ({ data }) => Object.assign(session, data) },
   };
   const helper = tsLoader({ "lib/prisma.ts": { prisma: db } })("lib/server/conversation-write.ts");
   let generating = false;
   const g = { ...helper, prisma: db, Date, console: { error() {} },
+    FINAL_MINUTES_ACTION_TYPE: "FINAL_MINUTES_REQUEST", FINAL_MINUTES_PROCESSING_TIMEOUT_MS: 180000,
+    keepAiRequestLeaseAlive: () => () => {},
     NextResponse: { json: (body, init) => Response.json(body, init) }, requiredString: v => typeof v === "string" ? v.trim() : "", optionalString: v => v,
     claimFinalMinutesRequest: async () => ({ status: "claimed" }), updateSlotsForAllTopics: async () => ({ updated: [], results: [] }),
     getSessionContext: async () => ({ session: { ...session, utterances: live.map(r => ({ ...r })) }, utterances: live.map(r => ({ ...r })), slotStates: [], subSlotStates: [] }),

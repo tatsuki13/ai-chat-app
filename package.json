@@ -10,6 +10,7 @@
     "lint": "tsc --noEmit --incremental false",
     "test:japanese-api": "node scripts/test-japanese-api.mjs",
     "test:ai-question": "node scripts/test-ai-question.mjs",
+    "test:ai-processing-consistency": "node scripts/test-ai-processing-consistency.mjs",
     "test:timer": "node scripts/test-dialogue-timer.mjs",
     "test:topic-lifecycle": "node scripts/test-topic-lifecycle.mjs",
     "test:mic-connection": "node scripts/test-mic-connection.mjs",

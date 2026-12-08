@@ -19,24 +19,27 @@ export async function logAIIntervention(input: {
   generatedAt?: Date | null;
   displayedAt?: Date | null;
   metadata?: Record<string, unknown>;
-}) {
+}, db?: Prisma.TransactionClient) {
+  const save = () => (db ?? prisma).aIInterventionLog.create({
+    data: {
+      sessionId: input.sessionId,
+      participantCode: input.participantCode ?? undefined,
+      type: input.type,
+      content: input.content ?? "",
+      topicId: input.topicId ?? undefined,
+      requestedAt: input.requestedAt ?? undefined,
+      generatedAt: input.generatedAt ?? new Date(),
+      displayedAt: input.displayedAt ?? undefined,
+      metadata:
+        input.metadata === undefined
+          ? undefined
+          : (toJsonValue(input.metadata) as Prisma.InputJsonValue),
+    },
+  });
+  // Transaction callers need failures to roll back the related application data.
+  if (db) { await save(); return; }
   try {
-    await prisma.aIInterventionLog.create({
-      data: {
-        sessionId: input.sessionId,
-        participantCode: input.participantCode ?? undefined,
-        type: input.type,
-        content: input.content ?? "",
-        topicId: input.topicId ?? undefined,
-        requestedAt: input.requestedAt ?? undefined,
-        generatedAt: input.generatedAt ?? new Date(),
-        displayedAt: input.displayedAt ?? undefined,
-        metadata:
-          input.metadata === undefined
-            ? undefined
-            : (toJsonValue(input.metadata) as Prisma.InputJsonValue),
-      },
-    });
+    await save();
   } catch (error) {
     console.error("Failed to save AI intervention log", {
       sessionId: input.sessionId,

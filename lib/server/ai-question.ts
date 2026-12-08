@@ -6,6 +6,7 @@ import { getDialogueOpenAIModel } from "../ai/client";
 import { logAIIntervention } from "../ai/intervention-log";
 import { prisma } from "../prisma";
 import { generateQuestionAndUpdateSlotsForTopic } from "./slot-processing";
+import { keepAiRequestLeaseAlive } from "./processing-lease";
 
 const AI_QUESTION_ACTION_TYPE = "AI_QUESTION_REQUEST";
 const AI_QUESTION_PROCESSING_TIMEOUT_MS = 90_000;
@@ -82,6 +83,7 @@ export async function generateAiQuestionForTopic(input: {
     };
   }
 
+  const stopRequestLease = keepAiRequestLeaseAlive(input.requestId, AI_QUESTION_PROCESSING_TIMEOUT_MS);
   try {
     const historyStartedAt = Date.now();
     const aiQuestionHistory = await loadQuestionHistory(
@@ -365,6 +367,8 @@ export async function generateAiQuestionForTopic(input: {
       error: getErrorLogDetails(error),
     });
     throw error;
+  } finally {
+    stopRequestLease();
   }
 }
 
@@ -482,7 +486,10 @@ async function claimAiQuestionRequest(input: {
           currentTopicId: input.topicId,
           actionType: AI_QUESTION_ACTION_TYPE,
           result: "processing",
-          createdAt: { gte: staleBefore },
+          OR: [
+            { createdAt: { gte: staleBefore } },
+            { metadata: { path: ["leaseExpiresAtMs"], gte: input.requestedAt.getTime() } },
+          ],
         },
         orderBy: { createdAt: "asc" },
         select: {
