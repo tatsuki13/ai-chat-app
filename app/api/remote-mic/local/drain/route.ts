@@ -4,6 +4,7 @@ import {
   acknowledgeTranscriptDrain,
   finishTranscriptDrain,
   getTranscriptDrain,
+  renewTranscriptDrain,
   startTranscriptDrain,
 } from "../../../../../lib/remote-mic/transcript-drain-db";
 
@@ -28,6 +29,9 @@ export async function POST(request: Request) {
   if (action === "ready" && isRemoteMicRole(role)) {
     const acknowledged = await acknowledgeTranscriptDrain(sessionId, requestId, role);
     return NextResponse.json({ acknowledged });
+  }
+  if (action === "renew") {
+    return NextResponse.json({ renewed: await renewTranscriptDrain(sessionId, requestId) });
   }
   if (action === "finish") {
     await finishTranscriptDrain(sessionId, requestId);

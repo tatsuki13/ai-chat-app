@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchJsonResponse } from "../../lib/client/fetch-json";
 import "./microphone.css";
 import { getMicPresentation } from "./mic-presentation";
 import { acquireMicStream, assertMicAttemptActive } from "../../lib/remote-mic/connection-readiness";
@@ -71,10 +72,11 @@ type FinalTranscriptSaveResponse = {
   };
 };
 
-const CLIENT_VERSION = "remote-mic-client-2026-12-local-whisper";
+const CLIENT_VERSION = "remote-mic-client-2026-12-local-whisper-recovery";
 const SESSION_CHECK_TIMEOUT_MS = 8_000;
 const LOCAL_CONNECT_TIMEOUT_MS = 20_000;
 const HEARTBEAT_MS = 15_000;
+const ACTIVE_SESSION_POLL_MS = 3_000;
 const AI_SPEECH_STATE_POLL_MS = 1_000;
 const FINAL_SAVE_RETRY_MS = 2000;
 const FINAL_SAVE_TIMEOUT_MS = 5_000;
@@ -152,10 +154,12 @@ export default function RemoteMicClient(props: {
   const pendingFinalByTranscriptRef = useRef<Map<string, PendingFinalTranscript>>(
     new Map(),
   );
+  const finalSaveInFlightRef = useRef(new Set<string>());
   const captureBlockedRef = useRef(false);
   const transcriptDrainRef = useRef<{ sessionId: string; requestId: string; acknowledged: boolean } | null>(null);
   const drainCheckRef = useRef<{ sessionId: string; promise: Promise<void> } | null>(null);
   const stoppedWithPendingRef = useRef<string | null>(null);
+  const stopNotificationTimerRef = useRef<number | null>(null);
   const manuallyStoppedRef = useRef(false);
   const fullyStoppedRef = useRef(false);
   const sessionEndedRef = useRef(false);
@@ -203,12 +207,9 @@ export default function RemoteMicClient(props: {
   }, [remoteMic?.sessionId]);
 
   useEffect(() => {
-    if (!remoteMic || (micState !== "streaming" && !stoppedWithPendingRef.current)) return;
-    const check = () => {
-      if (micStateRef.current === "streaming" || stoppedWithPendingRef.current) {
-        void syncTranscriptDrain(remoteMic).catch(() => undefined);
-      }
-    };
+    if (!remoteMic) return;
+    // Idle and failed connections must also acknowledge when no speech remains.
+    const check = () => { void syncTranscriptDrain(remoteMic).catch(() => undefined); };
     check();
     const timer = window.setInterval(check, AI_SPEECH_STATE_POLL_MS);
     return () => window.clearInterval(timer);
@@ -289,6 +290,7 @@ export default function RemoteMicClient(props: {
 
     let disposed = false;
     let checking = false;
+    let lastReadinessCheckAt = Date.now();
     const timerId = window.setInterval(() => {
       if (!fixedRole || checking) return;
       checking = true;
@@ -316,7 +318,10 @@ export default function RemoteMicClient(props: {
           setRemoteMic((current) => current?.sessionId === data.active?.sessionId
             ? { ...current, participantCode: data.active.participantCode, dialogueStartedAt: data.active.dialogueStartedAt }
             : current);
-          if (!reconnectInFlightRef.current && micPhaseRef.current !== "error") await restoreTransportReadiness();
+          if (Date.now() - lastReadinessCheckAt >= HEARTBEAT_MS && !reconnectInFlightRef.current && micPhaseRef.current !== "error") {
+            lastReadinessCheckAt = Date.now();
+            await restoreTransportReadiness();
+          }
         })
         .catch(() => {
           if (disposed || micStateRef.current !== "streaming") return;
@@ -324,7 +329,7 @@ export default function RemoteMicClient(props: {
           setConnectionLabel("PCの接続を確認中");
           setServerLabel("PCとの通信が不安定です");
         }).finally(() => { checking = false; });
-    }, HEARTBEAT_MS);
+    }, ACTIVE_SESSION_POLL_MS);
 
     return () => {
       disposed = true;
@@ -428,6 +433,7 @@ export default function RemoteMicClient(props: {
   }
 
   function beginConnectionAttempt() {
+    clearStopNotificationTimer();
     connectionAttemptRef.current?.abort();
     const controller = new AbortController();
     connectionAttemptRef.current = controller;
@@ -735,6 +741,8 @@ export default function RemoteMicClient(props: {
         setCaptureDraining(true);
         // Pausing flushes any speech still buffered by the audio processor into the upload queue.
         localCaptureRef.current?.setPaused(true);
+        localQueueRef.current?.resume();
+        retryExhaustedFinalTranscripts(sessionId);
       }
       if (!currentDrain.acknowledged && !hasPendingTranscriptions(sessionId)) {
         currentDrain.acknowledged = await acknowledgeTranscriptDrain(sessionId, drain.requestId, role);
@@ -971,7 +979,7 @@ export default function RemoteMicClient(props: {
       }
       setRemoteMic(nextRemoteMic);
       if (!options.quiet && micPhaseRef.current !== "error") setError("");
-      setServerLabel("接続準備完了");
+      setServerLabel(fullyStoppedRef.current || manuallyStoppedRef.current ? "停止中" : "接続準備完了");
       return nextRemoteMic;
     } catch (loadError) {
       if (lookup !== sessionLookupRef.current) return null;
@@ -1583,6 +1591,8 @@ export default function RemoteMicClient(props: {
   }
 
   async function stop(notifyServer = true) {
+    clearStopNotificationTimer();
+    const target = remoteMicRef.current;
     cancelConnectionAttempt();
     setMicStateValue("stopping");
     manuallyStoppedRef.current = true;
@@ -1598,19 +1608,43 @@ export default function RemoteMicClient(props: {
     setMicPrepared(false);
 
     setServerLabel("停止中");
-    if (notifyServer) {
-      const sessionId = remoteMicRef.current?.sessionId;
-      stoppedWithPendingRef.current = sessionId && hasPendingTranscriptions(sessionId) ? sessionId : null;
-      const pending = stoppedWithPendingRef.current !== null;
+    if (notifyServer && target) {
+      stoppedWithPendingRef.current = hasPendingTranscriptions(target.sessionId) ? target.sessionId : null;
+      await notifyStoppedCapture(target, connectionGenerationRef.current);
+      if (stoppedWithPendingRef.current) void syncTranscriptDrain(target).catch(() => undefined);
+    }
+  }
+
+  function clearStopNotificationTimer() {
+    if (stopNotificationTimerRef.current !== null) {
+      window.clearTimeout(stopNotificationTimerRef.current);
+      stopNotificationTimerRef.current = null;
+    }
+  }
+
+  async function notifyStoppedCapture(target: RemoteMicSession, generation: number) {
+    const isCurrentStop = () => fullyStoppedRef.current &&
+      generation === connectionGenerationRef.current &&
+      remoteMicRef.current?.sessionId === target.sessionId && remoteMicRef.current.role === target.role;
+    if (!isCurrentStop()) return;
+    try {
       await updateFixedMicState({
         muted: true,
         realtimeConnected: false,
-        captureState: pending ? "error" : "idle",
+        captureState: hasPendingTranscriptions(target.sessionId) ? "error" : "idle",
         reconnectAttempt: null,
         reconnectReason: null,
-      }).catch(() => undefined);
-      const current = remoteMicRef.current;
-      if (pending && current) void syncTranscriptDrain(current).catch(() => undefined);
+      }, target);
+      if (isCurrentStop()) setServerLabel("停止中");
+    } catch (error) {
+      if (!isCurrentStop()) return;
+      console.warn("[remote-mic stop notification failed]", { sessionId: target.sessionId, role: target.role, error });
+      setServerLabel("停止済み・PCへの通知を再試行中");
+      clearStopNotificationTimer();
+      stopNotificationTimerRef.current = window.setTimeout(() => {
+        stopNotificationTimerRef.current = null;
+        void notifyStoppedCapture(target, generation);
+      }, FINAL_SAVE_RETRY_MS);
     }
   }
 
@@ -1775,129 +1809,139 @@ export default function RemoteMicClient(props: {
     },
   ) {
     const pending = pendingFinalByTranscriptRef.current.get(finalQueueKey);
-    if (!pending) return;
-    pending.saveAttempts += 1;
-    const current = pending.session;
-    const text = pending.text.trim();
-    if (!text) {
-      pendingFinalByTranscriptRef.current.delete(finalQueueKey);
-      setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
-      return;
-    }
-    if (!current) return;
-
-    let response: Response;
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), FINAL_SAVE_TIMEOUT_MS);
+    if (!pending || finalSaveInFlightRef.current.has(finalQueueKey)) return;
+    finalSaveInFlightRef.current.add(finalQueueKey);
     try {
-      response = await fetch("/api/remote-mic/realtime/transcript", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          sessionId: current.sessionId,
-          role: current.role,
-          streamId: pending.streamId,
-          transcriptId: pending.transcriptId,
-          captureEpoch: pending.captureEpoch,
-          text,
-          eventId: input.eventId,
-          startedAt: pending.startedAt,
-          firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
-          endedAt: pending.endedAt,
-          finalizedAt: pending.finalizedAt ?? input.finalizedAt,
-          model: pending.model,
-          provider: "local-whisper",
-          blockedAtCapture: pending.blockedAtCapture,
-          aiPlaybackIdAtCapture: pending.aiPlaybackIdAtCapture,
-        }),
-      });
-    } catch (error) {
-      console.warn("[remote-mic final transcript save failed]", {
-        transcriptId: pending.transcriptId,
-        status: "network_error",
-        attempts: pending.saveAttempts,
-        error,
-      });
-      if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
-        window.setTimeout(() => {
-          void saveFinalTranscriptWithRetry(finalQueueKey, input);
-        }, FINAL_SAVE_RETRY_MS);
-      } else {
-        setError("確定発話を保存できませんでした。通信状態を確認してください。");
+      pending.saveAttempts += 1;
+      const current = pending.session;
+      const text = pending.text.trim();
+      if (!text) {
+        pendingFinalByTranscriptRef.current.delete(finalQueueKey);
+        setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+        return;
       }
-      return;
-    } finally {
-      window.clearTimeout(timeoutId);
-    }
+      if (!current) return;
 
-    if (!response.ok) {
-      console.warn("[remote-mic final transcript save rejected]", {
-        transcriptId: pending.transcriptId,
-        status: response.status,
-        attempts: pending.saveAttempts,
-      });
-      if (response.status >= 500 || response.status === 429) {
+      let response: Response;
+      let data: FinalTranscriptSaveResponse | null;
+      try {
+        const result = await fetchJsonResponse<FinalTranscriptSaveResponse>("/api/remote-mic/realtime/transcript", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: current.sessionId,
+            role: current.role,
+            streamId: pending.streamId,
+            transcriptId: pending.transcriptId,
+            captureEpoch: pending.captureEpoch,
+            text,
+            eventId: input.eventId,
+            startedAt: pending.startedAt,
+            firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
+            endedAt: pending.endedAt,
+            finalizedAt: pending.finalizedAt ?? input.finalizedAt,
+            model: pending.model,
+            provider: "local-whisper",
+            blockedAtCapture: pending.blockedAtCapture,
+            aiPlaybackIdAtCapture: pending.aiPlaybackIdAtCapture,
+          }),
+        }, FINAL_SAVE_TIMEOUT_MS);
+        response = result.response;
+        data = result.data;
+      } catch (error) {
+        console.warn("[remote-mic final transcript save failed]", {
+          transcriptId: pending.transcriptId,
+          status: "network_error",
+          attempts: pending.saveAttempts,
+          error,
+        });
         if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
-          window.setTimeout(() => { void saveFinalTranscriptWithRetry(finalQueueKey, input); }, FINAL_SAVE_RETRY_MS);
+          window.setTimeout(() => {
+            void saveFinalTranscriptWithRetry(finalQueueKey, input);
+          }, FINAL_SAVE_RETRY_MS);
         } else {
-          setError("確定発話を保存できませんでした。通信が戻ったら接続し直してください。画面は閉じずにお待ちください。");
+          setError("確定発話を保存できませんでした。通信状態を確認してください。");
         }
         return;
       }
-      discardLiveTranscript(current, { streamId: pending.streamId, transcriptId: pending.transcriptId, reason: "save_rejected" });
-      setError("発話を保存できませんでした。セッションと接続状態を確認してください。");
-      pendingFinalByTranscriptRef.current.delete(finalQueueKey);
-      setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
-      return;
-    }
 
-    const data = (await response.json().catch(() => null)) as
-      | FinalTranscriptSaveResponse
-      | null;
-    if (data?.outcome === "skipped") {
-      console.info("[remote-mic final transcript save skipped]", {
-        transcriptId: pending.transcriptId,
-        reason: data.reason ?? null,
-        sourceUtteranceId: data.sourceUtteranceId ?? null,
-      });
-      discardLiveTranscript(current, {
+      if (!response.ok) {
+        console.warn("[remote-mic final transcript save rejected]", {
+          transcriptId: pending.transcriptId,
+          status: response.status,
+          attempts: pending.saveAttempts,
+        });
+        if (response.status >= 500 || response.status === 429) {
+          if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
+            window.setTimeout(() => { void saveFinalTranscriptWithRetry(finalQueueKey, input); }, FINAL_SAVE_RETRY_MS);
+          } else {
+            setError("確定発話を保存できませんでした。通信が戻ったら接続し直してください。画面は閉じずにお待ちください。");
+          }
+          return;
+        }
+        discardLiveTranscript(current, { streamId: pending.streamId, transcriptId: pending.transcriptId, reason: "save_rejected" });
+        setError("発話を保存できませんでした。セッションと接続状態を確認してください。");
+        pendingFinalByTranscriptRef.current.delete(finalQueueKey);
+        setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+        return;
+      }
+
+      if (data?.outcome === "skipped") {
+        console.info("[remote-mic final transcript save skipped]", {
+          transcriptId: pending.transcriptId,
+          reason: data.reason ?? null,
+          sourceUtteranceId: data.sourceUtteranceId ?? null,
+        });
+        discardLiveTranscript(current, {
+          streamId: pending.streamId,
+          transcriptId: pending.transcriptId,
+          reason: data.reason ?? "final_rejected",
+        });
+        pendingFinalByTranscriptRef.current.delete(finalQueueKey);
+        setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+        return;
+      }
+      if (
+        data?.outcome !== "created" &&
+        data?.outcome !== "existing" &&
+        data?.outcome !== "skipped"
+      ) {
+        console.warn("[remote-mic final transcript save invalid response]", {
+          transcriptId: pending.transcriptId,
+          attempts: pending.saveAttempts,
+          data,
+        });
+        if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
+          window.setTimeout(() => {
+            void saveFinalTranscriptWithRetry(finalQueueKey, input);
+          }, FINAL_SAVE_RETRY_MS);
+        } else {
+          setError("発話の保存を確認できませんでした。画面を閉じずに接続状態を確認し、もう一度お試しください。");
+        }
+        return;
+      }
+      broadcastFinalTranscript(current, pending.transcriptId, {
         streamId: pending.streamId,
-        transcriptId: pending.transcriptId,
-        reason: data.reason ?? "final_rejected",
+        captureEpoch: pending.captureEpoch,
+        text,
+        startedAt: pending.startedAt,
+        firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
+        finalizedAt: pending.finalizedAt ?? input.finalizedAt ?? new Date().toISOString(),
+        eventId: input.eventId,
       });
       pendingFinalByTranscriptRef.current.delete(finalQueueKey);
       setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
-      return;
+    } finally {
+      finalSaveInFlightRef.current.delete(finalQueueKey);
     }
-    if (
-      data?.outcome !== "created" &&
-      data?.outcome !== "existing" &&
-      data?.outcome !== "skipped"
-    ) {
-      console.warn("[remote-mic final transcript save invalid response]", {
-        transcriptId: pending.transcriptId,
-        attempts: pending.saveAttempts,
-        data,
-      });
-      if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
-        window.setTimeout(() => {
-          void saveFinalTranscriptWithRetry(finalQueueKey, input);
-        }, FINAL_SAVE_RETRY_MS);
-      }
-      return;
+  }
+
+  function retryExhaustedFinalTranscripts(sessionId: string) {
+    for (const [key, pending] of pendingFinalByTranscriptRef.current) {
+      if (pending.session.sessionId !== sessionId || pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT || finalSaveInFlightRef.current.has(key)) continue;
+      pending.saveAttempts = 0;
+      void saveFinalTranscriptWithRetry(key, { firstPartialAt: pending.firstPartialAt, finalizedAt: pending.finalizedAt });
     }
-    broadcastFinalTranscript(current, pending.transcriptId, {
-      streamId: pending.streamId,
-      captureEpoch: pending.captureEpoch,
-      text,
-      startedAt: pending.startedAt,
-      firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
-      finalizedAt: pending.finalizedAt ?? input.finalizedAt ?? new Date().toISOString(),
-      eventId: input.eventId,
-    });
-    pendingFinalByTranscriptRef.current.delete(finalQueueKey);
-    setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
   }
 
   function flushPendingFinalTranscripts() {

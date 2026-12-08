@@ -1060,7 +1060,8 @@ function normalizeRoleStatus(
   );
 
   return {
-    status: heartbeatFresh ? "connected" : "disconnected",
+    status: heartbeatFresh && status?.realtimeConnected &&
+      (status.captureState === "listening" || status.captureState === "suppressed") ? "connected" : "disconnected",
     ready,
     readyReason: ready ? null : heartbeatFresh ? "realtime_disconnected" : "heartbeat_stale",
     lastHeartbeatAt: status?.lastSeenAt ?? null,

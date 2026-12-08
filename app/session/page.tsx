@@ -12,6 +12,7 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 import { DialogueTimer } from "../../lib/dialogue-timer";
+import { fetchJsonResponse } from "../../lib/client/fetch-json";
 import { getSessionTopicIndex, restoreSessionTimer } from "../../lib/session-topic";
 import { ParticipantIdInput } from "./participant-id-input";
 import {
@@ -519,6 +520,7 @@ function SessionPageClient() {
     elder: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
   });
   const [remoteMicConnecting, setRemoteMicConnecting] = useState(false);
+  const [remoteMicSessionMatches, setRemoteMicSessionMatches] = useState<boolean | null>(null);
   const [developerSlotStates, setDeveloperSlotStates] = useState<SlotState[]>([]);
   const [developerSlotControl, setDeveloperSlotControl] =
     useState<SlotControlDebugState | null>(null);
@@ -731,7 +733,7 @@ function SessionPageClient() {
           setUtterances([]);
           setUtteranceTotal(0);
           resetTopicTiming();
-          setStatusText("保存済み");
+          if (await handleConnectRemoteMics(created)) setStatusText("保存済み");
           setBusyAction(null);
         }
       } catch {
@@ -805,6 +807,30 @@ function SessionPageClient() {
   useEffect(() => {
     settledLiveTranscriptsRef.current.clear();
   }, [session?.id]);
+
+  useEffect(() => {
+    if (!session?.id || session.ended_at) return;
+    const sessionId = session.id;
+    let disposed = false;
+    let checking = false;
+    const refresh = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const status = await fetchFixedRemoteMicStatus(sessionId);
+        if (disposed || sessionRef.current?.id !== sessionId) return;
+        setRemoteMicSessionMatches(status.sessionMatches);
+        setRemoteMicStatuses(status.roles);
+      } catch {
+        if (!disposed && sessionRef.current?.id === sessionId) setRemoteMicSessionMatches(null);
+      } finally {
+        checking = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), REMOTE_MIC_SESSION_SYNC_MS);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [session?.id, session?.ended_at]);
 
   useEffect(() => {
     remoteMicStatusesRef.current = remoteMicStatuses;
@@ -959,6 +985,7 @@ function SessionPageClient() {
     if (!remoteMicrophoneConnected) return;
 
     stopVoiceAudioInput();
+    setAudioInputError("");
   }, [remoteMicrophoneConnected]);
 
   useEffect(() => {
@@ -1222,16 +1249,16 @@ function SessionPageClient() {
 
   async function refreshAudioInputDevices() {
     setAudioInputLoading(true);
-    setAudioInputError("");
 
     try {
-      const devices = await loadAudioInputs();
+      const devices = await loadAudioInputs({ requestPermission: false });
 
       setAudioInputDevices(devices);
       setSelectedAudioDeviceId((current) => current || devices[0]?.deviceId || "");
     } catch (error) {
       console.warn("Failed to load audio inputs", error);
-      setAudioInputError("音声入力デバイスを確認してください。");
+      // Listing devices is optional; report errors only when the user starts PC recording.
+      setAudioInputDevices([]);
     } finally {
       setAudioInputLoading(false);
     }
@@ -1246,20 +1273,31 @@ function SessionPageClient() {
     await startVoiceAudioInput(deviceId);
   }
 
+  function isSmartphoneMicConnected() {
+    return Object.values(remoteMicStatusesRef.current).some((status) => status.status === "connected");
+  }
+
   async function startVoiceAudioInput(deviceId = selectedAudioDeviceId) {
-    if (!voiceInputServiceRef.current) return;
+    const service = voiceInputServiceRef.current;
+    if (!service || isSmartphoneMicConnected()) return;
 
     setAudioInputError("");
 
     try {
-      await voiceInputServiceRef.current.startVoiceInput({
-        deviceId,
-      });
+      await service.startVoiceInput({ deviceId });
+      // A permission prompt can stay open while a smartphone connects.
+      if (isSmartphoneMicConnected() || voiceInputServiceRef.current !== service) {
+        service.stopVoiceInput();
+        return;
+      }
       setAudioInputRunning(true);
+      void refreshAudioInputDevices();
     } catch (error) {
       console.warn("Voice audio input failed", error);
       setAudioInputRunning(false);
-      setAudioInputError("音声入力を確認してください。");
+      if (!isSmartphoneMicConnected()) {
+        setAudioInputError("PCのマイクを使用できません。ブラウザのマイク使用許可と入力デバイスを確認してください。");
+      }
     }
   }
 
@@ -1388,7 +1426,9 @@ function SessionPageClient() {
       setStatusText("保存済み");
     } catch (error) {
       console.warn("Voice audio transcription failed", error);
-      if (sessionRef.current?.id === currentSession.id) setAudioInputError("音声入力を確認してください。");
+      if (sessionRef.current?.id === currentSession.id && !isSmartphoneMicConnected()) {
+        setAudioInputError("PCの音声入力を確認してください。");
+      }
     }
   }
 
@@ -2568,6 +2608,7 @@ function SessionPageClient() {
     setDeveloperSlotError("");
     setAiProcessingStatus("idle");
     setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+    setRemoteMicSessionMatches(null);
     setRemoteMicControlNotice(null);
     resetTopicTiming();
     const opening = createOpeningPrompt(DISCUSSION_TOPICS[0]);
@@ -2592,8 +2633,8 @@ function SessionPageClient() {
       await cancelActiveAiSpeechPlayback();
       window.localStorage.setItem(STORAGE_KEY, created.id);
       applyFreshSession(created);
-      setStatusText("保存済み");
       router.replace("/session");
+      if (await handleConnectRemoteMics(created)) setStatusText("保存済み");
     } catch {
       setStatusText("接続エラー");
       showTemporaryErrorPrompt({
@@ -2606,20 +2647,26 @@ function SessionPageClient() {
     }
   }
 
-  async function handleConnectRemoteMics() {
-    if (!session?.id || session.ended_at) {
+  async function handleConnectRemoteMics(target = sessionRef.current) {
+    if (!target?.id || target.ended_at) {
       setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
-      return;
+      return false;
     }
 
     setRemoteMicConnecting(true);
     setStatusText("マイク接続確認中");
 
     try {
-      const status = await activateFixedRemoteMics(session.id);
+      const status = await activateFixedRemoteMics(target.id);
+      if (sessionRef.current?.id !== target.id) return false;
+      if (!status.sessionMatches) throw new Error("Microphone destination did not match the selected dialogue");
+      setRemoteMicSessionMatches(status.sessionMatches);
       setRemoteMicStatuses(status.roles);
-      setStatusText("マイク接続確認済み");
+      setStatusText("スマホの接続先をこの対話に切り替えました");
+      return true;
     } catch {
+      if (sessionRef.current?.id !== target.id) return false;
+      setRemoteMicSessionMatches(false);
       setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
       setStatusText("接続エラー");
       showTemporaryErrorPrompt({
@@ -2627,6 +2674,7 @@ function SessionPageClient() {
         body: "PC側のセッション、スマホ側のマイクページ、またはデータベース接続を確認してください。",
         tone: "error",
       });
+      return false;
     } finally {
       setRemoteMicConnecting(false);
     }
@@ -2676,6 +2724,7 @@ function SessionPageClient() {
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
 
       const activated = await activateFixedRemoteMics(workingSession.id);
+      setRemoteMicSessionMatches(activated.sessionMatches);
       setRemoteMicStatuses(activated.roles);
 
       const ready = await waitForFixedRemoteMicsReady(workingSession.id);
@@ -2785,6 +2834,7 @@ function SessionPageClient() {
       await cancelActiveAiSpeechPlayback();
       window.localStorage.setItem(STORAGE_KEY, updatedSession.id);
       applyFreshSession(updatedSession);
+      await handleConnectRemoteMics(updatedSession);
       setIsEditingId(false);
       setIdDraft("");
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
@@ -3227,6 +3277,11 @@ async function completeSession() {
                     </button>
                   </div>
                 </div>
+                {idDraft.trim() && idDraft.trim() !== session?.participant_code ? (
+                  <p className="mt-1 text-[12px] font-bold text-amber-900">
+                    入力中の参加者IDは未確定です。「対話を開始」で保存先が切り替わります。
+                  </p>
+                ) : null}
                 {idError ? (
                   <p className="mt-1 text-[12px] font-bold text-red-700">
                     {idError}
@@ -3360,7 +3415,7 @@ async function completeSession() {
             </section>
 
             <form onSubmit={handleSubmit}>
-              {audioInputError ? (
+              {audioInputError && !remoteMicrophoneConnected ? (
                 <p className="mb-2 rounded-md border border-red-100 bg-red-50 px-3 py-2 text-[12px] font-bold text-red-700">
                   {audioInputError}
                 </p>
@@ -3438,6 +3493,10 @@ async function completeSession() {
 
           <div className="space-y-3">
             <RemoteMicStartPanel
+              sessionMatches={remoteMicSessionMatches}
+              participantCode={participantCode}
+              connectDisabled={!session || Boolean(busyAction) || remoteMicConnecting || Boolean(session.ended_at)}
+              onConnect={() => void handleConnectRemoteMics()}
               dialogueStarted={dialogueStarted}
               starting={busyAction === "dialogue_start" || remoteMicConnecting}
               reading={aiSpeechActive}
@@ -3491,6 +3550,10 @@ function SessionPageLoading() {
 }
 
 function RemoteMicStartPanel(props: {
+  sessionMatches: boolean | null;
+  participantCode: string;
+  connectDisabled: boolean;
+  onConnect: () => void;
   dialogueStarted: boolean;
   starting: boolean;
   reading: boolean;
@@ -3518,6 +3581,17 @@ function RemoteMicStartPanel(props: {
       <div className="mt-1 text-[14px] font-black leading-tight text-stone-950">
         {message}
       </div>
+
+      <p className="mt-2 text-[12px] font-bold text-stone-700">会話ログの保存先：{props.participantCode}</p>
+      {props.sessionMatches === false ? (
+        <p role="alert" className="mt-2 text-[12px] font-bold text-amber-900">
+          スマホの接続先がこの対話と一致していません。接続先を切り替えてください。
+        </p>
+      ) : null}
+      <button type="button" onClick={props.onConnect} disabled={props.connectDisabled}
+        className="mt-2 min-h-9 w-full rounded-md border border-emerald-300 bg-emerald-50 px-3 text-[12px] font-black text-emerald-950 disabled:opacity-50">
+        この対話にマイクを接続
+      </button>
 
       {props.notice ? (
         <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
@@ -3801,7 +3875,7 @@ function remoteMicStatusLabel(status: RemoteMicConnectionStatus) {
 }
 
 async function activateFixedRemoteMics(sessionId: string) {
-  const response = await fetch("/api/remote-mic/fixed/active", {
+  const { response, data } = await fetchJsonResponse<FixedRemoteMicActiveResponse>("/api/remote-mic/fixed/active", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sessionId }),
@@ -3811,14 +3885,14 @@ async function activateFixedRemoteMics(sessionId: string) {
     throw new Error(`Fixed remote microphone activation failed: ${response.status}`);
   }
 
-  const data = (await response.json()) as FixedRemoteMicActiveResponse;
   const now = Date.now();
 
-  if (!data.active) {
+  if (!data?.active || data.active.sessionId !== sessionId) {
     return emptyFixedRemoteMicStatus();
   }
 
   return {
+    sessionMatches: true,
     dialogueStartedAt: data.active.dialogueStartedAt,
     roles: {
       elder: toFixedRemoteMicStatus(data.active.roles.elder, now),
@@ -3828,7 +3902,7 @@ async function activateFixedRemoteMics(sessionId: string) {
 }
 
 async function fetchFixedRemoteMicStatus(sessionId: string) {
-  const response = await fetch(
+  const { response, data } = await fetchJsonResponse<FixedRemoteMicActiveResponse>(
     `/api/remote-mic/fixed/active?sessionId=${encodeURIComponent(sessionId)}`,
     { cache: "no-store" },
   );
@@ -3837,14 +3911,14 @@ async function fetchFixedRemoteMicStatus(sessionId: string) {
     throw new Error(`Fixed remote microphone status failed: ${response.status}`);
   }
 
-  const data = (await response.json()) as FixedRemoteMicActiveResponse;
   const now = Date.now();
 
-  if (!data.active) {
+  if (!data?.active || data.active.sessionId !== sessionId) {
     return emptyFixedRemoteMicStatus();
   }
 
   return {
+    sessionMatches: true,
     dialogueStartedAt: data.active.dialogueStartedAt,
     roles: {
       elder: toFixedRemoteMicStatus(data.active.roles.elder, now),
@@ -3855,12 +3929,14 @@ async function fetchFixedRemoteMicStatus(sessionId: string) {
 
 function emptyFixedRemoteMicStatus() {
   return {
+    sessionMatches: false,
     dialogueStartedAt: null,
     roles: {
       elder: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
       caregiver: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
     },
   } satisfies {
+    sessionMatches: boolean;
     dialogueStartedAt: string | null;
     roles: Record<SpeakerRole, RemoteMicRoleStatus>;
   };
@@ -3871,9 +3947,11 @@ function toFixedRemoteMicStatus(
   now: number,
 ): RemoteMicRoleStatus {
   const lastSeenAt = roleState.lastSeenAt ? new Date(roleState.lastSeenAt).getTime() : null;
-  const connected =
+  const heartbeatFresh =
     lastSeenAt !== null && Number.isFinite(lastSeenAt) && now - lastSeenAt <= 45_000;
-  const readyReason = !connected
+  const connected = heartbeatFresh && roleState.realtimeConnected &&
+    (roleState.captureState === "listening" || roleState.captureState === "suppressed");
+  const readyReason = !heartbeatFresh
     ? "heartbeat_stale"
     : !roleState.realtimeConnected
       ? "realtime_not_connected"
@@ -4874,12 +4952,14 @@ async function fetchSessionDetail(sessionId: string): Promise<{
   utterance_count: number;
   utterances: Utterance[];
 }> {
-  const response = await fetch(`/api/session/${encodeURIComponent(sessionId)}`, {
+  const { response, data } = await fetchJsonResponse<{
+    session: SessionInfo; utterance_count: number; utterances: Utterance[]; error?: string;
+  }>(`/api/session/${encodeURIComponent(sessionId)}`, {
     cache: "no-store",
   });
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
+    const errorBody = data;
     const errorText =
       errorBody && typeof errorBody.error === "string"
         ? errorBody.error
@@ -4888,7 +4968,8 @@ async function fetchSessionDetail(sessionId: string): Promise<{
     throw new ApiError(errorText, response.status);
   }
 
-  return response.json();
+  if (!data) throw new Error("対話データを確認できませんでした。もう一度お試しください。");
+  return data;
 }
 
 async function fetchAdminSessionDetail(
@@ -5328,16 +5409,18 @@ async function requestJson<T = unknown>(
   method: "POST" | "PATCH",
   body: unknown,
 ): Promise<T> {
-  const response = await fetch(url, {
+  const timeoutMs = url.includes("/ai/final-minutes") ? 600000
+    : url.includes("/ai/") && !url.includes("speech-state") ? 180000 : 15000;
+  const { response, data } = await fetchJsonResponse<Record<string, unknown>>(url, {
     method,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
     },
     body: JSON.stringify(body),
-  });
+  }, timeoutMs);
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
+    const errorBody = data;
     const errorText =
       errorBody && typeof errorBody.error === "string"
         ? errorBody.error
@@ -5354,7 +5437,8 @@ async function requestJson<T = unknown>(
     );
   }
 
-  return response.json() as Promise<T>;
+  if (!data) throw new Error("サーバーの応答を確認できませんでした。もう一度お試しください。");
+  return data as T;
 }
 
 function getAiQuestionErrorMessage(error: unknown) {

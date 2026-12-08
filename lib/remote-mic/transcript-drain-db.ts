@@ -3,10 +3,19 @@ import { getFixedRemoteMicActiveSession } from "./active-session-db";
 import type { RemoteMicRole } from "./control-events";
 import { getFixedRemoteMicRoleStates } from "./fixed-role-state-db";
 
+const DRAIN_LEASE_MS = 90000;
+
 export async function getTranscriptDrain(sessionId: string) {
   const drain = await prisma.remoteMicTranscriptDrain.findUnique({ where: { sessionId } });
   if (!drain || drain.expiresAt.getTime() <= Date.now()) return null;
-  return { requestId: drain.requestId, pending: drain.elderPending || drain.caregiverPending };
+  const pending = drain.elderPending || drain.caregiverPending;
+  const roles = pending ? await getFixedRemoteMicRoleStates(sessionId) : null;
+  const unavailableRoles = (["elder", "caregiver"] as const).filter((role) => {
+    if (!(role === "elder" ? drain.elderPending : drain.caregiverPending)) return false;
+    const seenAt = roles?.[role].lastSeenAt;
+    return Boolean(seenAt && Date.now() - Date.parse(seenAt) > 45000);
+  });
+  return { requestId: drain.requestId, pending, unavailableRoles };
 }
 
 export async function startTranscriptDrain(sessionId: string, requestId: string) {
@@ -16,7 +25,7 @@ export async function startTranscriptDrain(sessionId: string, requestId: string)
   const now = new Date();
   const data = {
     requestId,
-    expiresAt: new Date(now.getTime() + 5 * 60_000),
+    expiresAt: new Date(now.getTime() + DRAIN_LEASE_MS),
     elderPending: true,
     caregiverPending: true,
   };
@@ -61,4 +70,13 @@ export async function acknowledgeTranscriptDrain(sessionId: string, requestId: s
 
 export async function finishTranscriptDrain(sessionId: string, requestId: string) {
   await prisma.remoteMicTranscriptDrain.deleteMany({ where: { sessionId, requestId } });
+}
+
+export async function renewTranscriptDrain(sessionId: string, requestId: string) {
+  const now = new Date();
+  const result = await prisma.remoteMicTranscriptDrain.updateMany({
+    where: { sessionId, requestId, expiresAt: { gt: now } },
+    data: { expiresAt: new Date(now.getTime() + DRAIN_LEASE_MS) },
+  });
+  return result.count > 0;
 }

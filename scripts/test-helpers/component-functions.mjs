@@ -8,7 +8,7 @@ export function componentFunctions(path, names, globals) {
   const source = ts.createSourceFile(path, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const found = [];
   function walk(node) {
-    if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) found.push(node.getText(source));
+    if (ts.isFunctionDeclaration(node) && names.includes(node.name?.text)) found.push(node.getText(source).replace(/^export\s+(?:default\s+)?/, ""));
     ts.forEachChild(node, walk);
   }
   walk(source);

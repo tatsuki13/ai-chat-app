@@ -78,26 +78,24 @@ export type SingleMicInputService = {
   isCapturing: () => boolean;
 };
 
-export async function loadAudioInputs() {
-  if (!navigator.mediaDevices?.getUserMedia) {
+export async function loadAudioInputs(options: { requestPermission?: boolean } = {}) {
+  if (!navigator.mediaDevices?.enumerateDevices) {
     throw new Error("audio input is not available in this browser");
   }
 
-  const permissionStream = await navigator.mediaDevices.getUserMedia({
-    audio: true,
-    video: false,
-  });
-
-  for (const track of permissionStream.getTracks()) {
-    track.stop();
+  if (options.requestPermission !== false) {
+    if (!navigator.mediaDevices.getUserMedia) {
+      throw new Error("audio input is not available in this browser");
+    }
+    const permissionStream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: false,
+    });
+    for (const track of permissionStream.getTracks()) track.stop();
   }
 
   const devices = await navigator.mediaDevices.enumerateDevices();
-  const audioInputs = devices.filter((device) => device.kind === "audioinput");
-
-  console.log("audioInputs", audioInputs);
-
-  return audioInputs;
+  return devices.filter((device) => device.kind === "audioinput");
 }
 
 export function readSavedAudioInputConfig(): AudioInputStartOptions | null {
