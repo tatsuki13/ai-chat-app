@@ -479,11 +479,9 @@ function isLikelySameTranscript(normalizedText: string, candidateText: string) {
     return false;
   }
 
-  return (
-    normalizedText === normalizedCandidate ||
-    normalizedText.includes(normalizedCandidate) ||
-    normalizedCandidate.includes(normalizedText)
-  );
+  // A matching fragment can be a quoted answer followed by a clarification or refusal.
+  // Only suppress an identical normalized transcript from the other microphone.
+  return normalizedText === normalizedCandidate;
 }
 
 function normalizeTranscriptForCrosstalk(value: string) {

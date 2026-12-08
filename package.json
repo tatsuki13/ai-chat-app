@@ -12,6 +12,7 @@
     "test:ai-question": "node scripts/test-ai-question.mjs",
     "test:timer": "node scripts/test-dialogue-timer.mjs",
     "test:mic-connection": "node scripts/test-mic-connection.mjs",
+    "test:mic-safety": "node scripts/test-mic-safety.mjs",
     "test:mic-ui": "node scripts/test-mic-presentation.mjs",
     "test:anonymization": "node scripts/test-anonymize-acp-text.mjs",
     "mic:setup": "node scripts/local-whisper.mjs --setup",

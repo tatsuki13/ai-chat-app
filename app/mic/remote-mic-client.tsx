@@ -568,21 +568,30 @@ export default function RemoteMicClient(props: {
       RemoteMicRealtimeEvent,
       { type: "ai_speech_snapshot" | "ai_speech_started" | "ai_speech_ended" }
     >,
+    retryDelayMs = 0,
   ) {
     const playbackId = event.playbackId ?? activeAiSpeechPlaybackIdRef.current;
     if (!playbackId) return;
-    clearAiSpeechReleaseTimer();
     if (
       activeAiSpeechPlaybackIdRef.current &&
       activeAiSpeechPlaybackIdRef.current !== playbackId
     ) {
       return;
     }
+    const generation = connectionGenerationRef.current;
+    const isCurrentRelease = () =>
+      event.revision === latestAiSpeechRevisionRef.current &&
+      generation === connectionGenerationRef.current &&
+      remoteMicRef.current?.sessionId === event.sessionId &&
+      (!activeAiSpeechPlaybackIdRef.current || activeAiSpeechPlaybackIdRef.current === playbackId) &&
+      !manuallyStoppedRef.current && !fullyStoppedRef.current && !sessionEndedRef.current;
+    if (!isCurrentRelease()) return;
+    clearAiSpeechReleaseTimer();
     const releaseAfter = event.releaseAfter ?? null;
     const releaseAt = releaseAfter ? new Date(releaseAfter).getTime() : Date.now();
     const delayMs = Number.isFinite(releaseAt)
-      ? Math.max(0, releaseAt - Date.now())
-      : 0;
+      ? Math.max(retryDelayMs, releaseAt - Date.now())
+      : retryDelayMs;
 
     if (delayMs > 0 && micStateRef.current === "streaming") {
       setMicPhaseValue("resuming");
@@ -591,88 +600,86 @@ export default function RemoteMicClient(props: {
 
     aiSpeechReleaseTimerRef.current = window.setTimeout(() => {
       void (async () => {
-      aiSpeechReleaseTimerRef.current = null;
-      if (event.revision < latestAiSpeechRevisionRef.current) return;
-      if (
-        activeAiSpeechPlaybackIdRef.current &&
-        activeAiSpeechPlaybackIdRef.current !== playbackId
-      ) {
-        return;
-      }
-      if (manuallyStoppedRef.current || fullyStoppedRef.current || sessionEndedRef.current) {
-        return;
-      }
-      const currentState = await fetchAiSpeechState(event.sessionId).catch((error) => {
-        console.warn("[remote-mic ai speech state refresh failed]", {
-          sessionId: event.sessionId,
-          role: fixedRoleRef.current,
-          playbackId,
-          revision: event.revision,
-          error,
+        aiSpeechReleaseTimerRef.current = null;
+        if (!isCurrentRelease()) return;
+        const currentState = await fetchAiSpeechState(event.sessionId).catch((error) => {
+          console.warn("[remote-mic ai speech state refresh failed]", {
+            sessionId: event.sessionId,
+            role: fixedRoleRef.current,
+            playbackId,
+            revision: event.revision,
+            error,
+          });
+          return null;
         });
-        return null;
-      });
-      if (
-        currentState?.state?.active ||
-        currentState?.state?.playbackId !== playbackId ||
-        (typeof currentState?.state?.revision === "number" &&
-          currentState.state.revision !== event.revision)
-      ) {
-        return;
-      }
+        // A newer playback, stop, or session switch may arrive while the request is in flight.
+        if (!isCurrentRelease()) return;
+        if (!currentState?.state) {
+          releaseCaptureAfterAiSpeech(event, AI_SPEECH_STATE_POLL_MS);
+          return;
+        }
+        if (
+          currentState.state.active ||
+          currentState.state.playbackId !== playbackId ||
+          (typeof currentState.state.revision === "number" &&
+            currentState.state.revision !== event.revision)
+        ) {
+          return;
+        }
 
-      if (micPhaseRef.current === "error") return;
-      const gainRestored = await setCaptureGain(1);
-      if (!gainRestored) {
-        console.warn("[remote-mic ai speech resume failed]", {
-          sessionId: event.sessionId,
-          role: fixedRoleRef.current,
-          playbackId,
-          revision: event.revision,
-        });
+        if (micPhaseRef.current === "error") return;
+        const gainRestored = await setCaptureGain(1, isCurrentRelease);
+        if (!isCurrentRelease()) return;
+        if (!gainRestored) {
+          console.warn("[remote-mic ai speech resume failed]", {
+            sessionId: event.sessionId,
+            role: fixedRoleRef.current,
+            playbackId,
+            revision: event.revision,
+          });
+          const current = remoteMicRef.current;
+          if (current) {
+            await updateFixedMicState(
+              {
+                muted: true,
+                realtimeConnected: true,
+                captureState: "error",
+              },
+              current,
+            ).catch(() => undefined);
+          }
+          return;
+        }
+        captureBlockedRef.current = false;
+        activeAiSpeechPlaybackIdRef.current = null;
+        setAiSpeechLabel("通常受付");
+        if (gainRestored && micStateRef.current === "streaming") {
+          setMicPhaseValue("listening");
+          setServerLabel("文字起こし中");
+        }
         const current = remoteMicRef.current;
         if (current) {
           await updateFixedMicState(
             {
-              muted: true,
+              muted: false,
               realtimeConnected: true,
-              captureState: "error",
+              captureState: "listening",
             },
             current,
-          ).catch(() => undefined);
-        }
-        return;
-      }
-      captureBlockedRef.current = false;
-      activeAiSpeechPlaybackIdRef.current = null;
-      setAiSpeechLabel("通常受付");
-      if (gainRestored && micStateRef.current === "streaming") {
-        setMicPhaseValue("listening");
-        setServerLabel("文字起こし中");
-      }
-      const current = remoteMicRef.current;
-      if (current) {
-        await updateFixedMicState(
-          {
-            muted: false,
-            realtimeConnected: true,
-            captureState: "listening",
-          },
-          current,
-        ).catch((error) => {
-          console.warn("[remote-mic fixed mute notification failed]", {
-            sessionId: current.sessionId,
-            role: current.role,
-            muted: false,
-            error,
+          ).catch((error) => {
+            console.warn("[remote-mic fixed mute notification failed]", {
+              sessionId: current.sessionId,
+              role: current.role,
+              muted: false,
+              error,
+            });
           });
-        });
-      }
+        }
       })();
     }, delayMs);
   }
 
-  async function setCaptureGain(value: 0 | 1) {
+  async function setCaptureGain(value: 0 | 1, canApply: () => boolean = () => true) {
     const context = audioContextRef.current;
     const gain = captureGainNodeRef.current;
     if (!context || !gain) {
@@ -692,6 +699,8 @@ export default function RemoteMicClient(props: {
       if (resumedState !== "running") return false;
     }
 
+    // AudioContext.resume() can yield to a newer mute or stop event.
+    if (!canApply()) return false;
     const drain = transcriptDrainRef.current;
     const effectiveValue = drain && drain.sessionId === remoteMicRef.current?.sessionId ? 0 : value;
     localCaptureRef.current?.setPaused(effectiveValue === 0);
