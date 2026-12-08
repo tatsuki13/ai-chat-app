@@ -13,7 +13,11 @@
     "test:timer": "node scripts/test-dialogue-timer.mjs",
     "test:mic-connection": "node scripts/test-mic-connection.mjs",
     "test:mic-ui": "node scripts/test-mic-presentation.mjs",
-    "test:anonymization": "node scripts/test-anonymize-acp-text.mjs"
+    "test:anonymization": "node scripts/test-anonymize-acp-text.mjs",
+    "mic:setup": "node scripts/local-whisper.mjs --setup",
+    "mic:local": "node scripts/local-whisper.mjs",
+    "test:mic-local": "node scripts/test-local-mic.mjs",
+    "test:mic-noise": "node scripts/test-speech-filter.mjs"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.8.0",

@@ -251,6 +251,7 @@ export function RemoteMicConversationBubble(props: {
 export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLike }) {
   const isSpeakerB = props.transcript.role === "caregiver";
   const isPartial = props.transcript.status === "partial";
+  const isWaiting = isPartial && props.transcript.text === "…";
 
   return (
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
@@ -269,7 +270,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
           >
             {speakerLabel(props.transcript.role)}
           </div>
-          {isPartial ? (
+          {isPartial && !isWaiting ? (
             <div
               className={`rounded-md px-2 py-0.5 text-[10px] font-black ${
                 isSpeakerB
@@ -281,7 +282,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
             </div>
           ) : null}
         </div>
-        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">
+        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug" aria-label={isWaiting ? "音声を認識しています" : undefined}>
           {props.transcript.text}
         </p>
         <time

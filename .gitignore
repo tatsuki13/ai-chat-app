@@ -9,3 +9,6 @@ repomix-output.xml
 *.stt
 *.meta
 logs/*.json
+
+# Local speech models, build tools and binaries
+.local-stt/
