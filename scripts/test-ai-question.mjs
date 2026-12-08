@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import ts from "typescript";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
+import { componentFunctions } from "./test-helpers/component-functions.mjs";
 
 process.env.OPENAI_API_KEY = "test-key-no-network";
 const baseLoad = tsLoader();
@@ -206,6 +207,7 @@ test("final-theme approval opens confirmation; only the explicit end-confirmatio
     const session = {id:'s'}, busyAction = null, completionState = 'active', isLastTopic = true;
     const currentTopic = {id:'t'}, nextTopic = null, currentTopicIndex = 5;
     const transitionProposal = state.proposal;
+    const primeRealtimeSpeech = () => {};
     const setTransitionProposal = value => {state.proposal=value};
     const showEndConfirmation = () => {state.confirmations++;state.proposal={reason:'ready_to_end'}};
     const completeSession = async () => {state.completions++};
@@ -304,6 +306,48 @@ test("service logs advance and opening separately, keeps cap-skipped utterances 
   assert.equal(reminder.opening_question.question, topic.openingQuestion);
   assert.equal(reminder.transition_proposal, null);
   assert.equal(empty.logs.length, 0);
+});
+
+test("additional question logs contain only the question even when the model supplies a preface", async () => {
+  const f = serviceFixture(() => action({ transition_phrase: "庭の花を見るのが楽しみなのですね。" }));
+  const result = await f.service({ requestId: "question-only", sessionId: "session-test", currentTopicId: topic.id });
+  assert.equal(f.logs[0].content, result.suggestion.question);
+});
+
+for (const opening of [true, false]) {
+  test(`question generation shows and reads only ${opening ? "the opening reminder" : "the additional question"}`, async () => {
+    const prompts = [], spoken = [];
+    const question = opening ? topic.openingQuestion : "花を見る時間のどのようなところが好きですか？";
+    const g = {
+      crypto: globalThis.crypto, Date, console: { info() {}, warn() {} },
+      sessionRef: { current: { id: "session-test" } }, currentTopic: topic, utterancesRef: { current: [] },
+      clearPromptRestoreTimeout() {}, setBusyAction() {}, setStatusText() {}, setAiProcessingStatus() {}, setDeveloperSlotClassificationDebug() {},
+      withPersistedConversation: async (id, run) => run(), getPendingPrompt: () => ({ title: "準備中" }),
+      setPromptPanel: p => prompts.push(p), getLatestPersistedUtteranceId: () => null,
+      generateNextQuestionNow: async () => opening
+        ? { question_policy: { decision: "opening_question" } }
+        : { suggestion: { question, transition_phrase: topic.introduction } },
+      applyAiQuestionProcessingState() {}, setTransitionProposal() {},
+      playSpokenContent: p => spoken.push(p),
+      showTemporaryErrorPrompt: p => assert.fail(p.body), TranscriptDrainError: class extends Error {},
+    };
+    componentFunctions("app/session/page.tsx", ["runNextQuestionAction", "buildQuestionText", "createQuestionPromptPanel"], g);
+    await g.runNextQuestionAction();
+    assert.equal(prompts.at(-1).body, question);
+    assert.equal(prompts.at(-1).topicIntroduction, undefined);
+    assert.equal(spoken.length, 1);
+    assert.equal(spoken[0].contentType, "question");
+    assert.equal(spoken[0].text, question);
+  });
+}
+
+test("entering a topic still reads its introduction followed by the opening question", () => {
+  const spoken = [];
+  const g = { playSpokenContent: p => spoken.push(p) };
+  componentFunctions("app/session/page.tsx", ["playTopicPrompt"], g);
+  g.playTopicPrompt(topic);
+  assert.equal(spoken[0].contentType, "topic");
+  assert.equal(spoken[0].text, `${topic.introduction}\n\n${topic.openingQuestion}`);
 });
 
 test("technical failure is persisted as error with original request metadata and no NEXT_QUESTION log", async () => {

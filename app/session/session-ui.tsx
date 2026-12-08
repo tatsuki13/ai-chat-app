@@ -111,11 +111,13 @@ export function SessionShell(props: {
 export function PromptPanel(props: {
   prompt: PromptPanelState | null;
   topicTitle: string;
+  topicIntroduction?: string;
   topicIndex: number;
   topicCount: number;
   aiSpeechActive: boolean;
 }) {
-  if (!props.prompt) {
+  const topicIntroduction = props.topicIntroduction ?? props.prompt?.topicIntroduction;
+  if (!props.prompt && !topicIntroduction) {
     return (
       <div className="flex min-h-[296px] flex-col justify-center overflow-hidden rounded-md border border-stone-200 bg-white px-4 py-4 lg:h-[316px]">
         <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
@@ -128,16 +130,22 @@ export function PromptPanel(props: {
     );
   }
 
+  const prompt = props.prompt ?? {
+    title: "AI質問", body: "「AI質問生成」を押すと、ここに質問が表示されます。", tone: "status",
+  };
+
   const toneClass =
-    props.prompt.tone === "error"
-      ? "border-red-300 bg-red-50"
-      : props.prompt.tone === "end"
-        ? "border-amber-300 bg-amber-50"
-        : props.prompt.tone === "switch"
-          ? "border-emerald-600 bg-emerald-50"
-          : props.prompt.tone === "status"
-            ? "border-stone-300 bg-white"
-            : "border-sky-300 bg-sky-50";
+    topicIntroduction
+      ? "border-emerald-600 bg-emerald-50"
+      : prompt.tone === "error"
+        ? "border-red-300 bg-red-50"
+        : prompt.tone === "end"
+          ? "border-amber-300 bg-amber-50"
+          : prompt.tone === "switch"
+            ? "border-emerald-600 bg-emerald-50"
+            : prompt.tone === "status"
+              ? "border-stone-300 bg-white"
+              : "border-sky-300 bg-sky-50";
 
   return (
     <div className={`flex min-h-[296px] flex-col overflow-hidden rounded-md border px-4 py-4 lg:h-[316px] ${toneClass}`}>
@@ -145,30 +153,38 @@ export function PromptPanel(props: {
         <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
           話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
         </div>
-        <div className="text-[13px] font-black text-stone-700">
-          {props.prompt.title}
-        </div>
-        {props.aiSpeechActive ? (
-          <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
-            AI音声の再生中はスマートフォンの音声入力を一時停止しています
-          </div>
+        {!topicIntroduction ? (
+          <div className="text-[13px] font-black text-stone-700">{prompt.title}</div>
         ) : null}
+        <p className="text-[11px] font-bold text-stone-500">読み上げはAIが生成した音声です。</p>
+        <div className="min-h-[22px]">
+          {props.aiSpeechActive ? (
+            <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
+              AI音声の再生中はスマートフォンの音声入力を一時停止しています
+            </div>
+          ) : null}
+        </div>
       </div>
       <div className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap">
-        {props.prompt.topicIntroduction ? (
+        {topicIntroduction ? (
           <div className="mb-4 border-b border-emerald-200 pb-3">
             <div className="text-[12px] font-black text-stone-600">テーマ提示</div>
             <p className="mt-1 text-[18px] font-bold leading-relaxed text-stone-800">
-              {props.prompt.topicIntroduction}
+              {topicIntroduction}
             </p>
           </div>
         ) : null}
-        {props.prompt.topicIntroduction ? (
-          <div className="mb-1 text-[12px] font-black text-stone-600">開始質問</div>
+        {topicIntroduction ? (
+          <div className="mb-1 text-[12px] font-black text-stone-600">AI質問</div>
         ) : null}
-        <p className="text-[22px] font-black leading-relaxed text-stone-950">
-          {props.prompt.body}
-        </p>
+        <div aria-live="polite" aria-atomic="true">
+          {topicIntroduction && (prompt.tone === "error" || prompt.tone === "end") ? (
+            <div className="mb-1 text-[13px] font-bold text-stone-700">{prompt.title}</div>
+          ) : null}
+          <p className="text-[22px] font-black leading-relaxed text-stone-950">
+            {prompt.body}
+          </p>
+        </div>
       </div>
     </div>
   );

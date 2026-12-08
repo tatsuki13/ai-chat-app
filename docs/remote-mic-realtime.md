@@ -28,7 +28,7 @@ Audio data is sent only from the smartphone browser to OpenAI Realtime. The app 
 - `OPENAI_REALTIME_VAD_SILENCE_MS`: optional server VAD silence duration, default `700`.
 - `OPENAI_REALTIME_VAD_THRESHOLD`: optional server VAD threshold, default `0.5`.
 - `OPENAI_TRANSCRIBE_MODEL` / `OPENAI_TRANSCRIBE_PROMPT`: still used by the separate PC built-in microphone transcription path.
-- `NEXT_PUBLIC_BROWSER_SPEECH_ENABLED`: optional browser speech synthesis toggle.
+- PC read-aloud uses the separate [Realtime reader](./realtime-read-aloud.md); the former browser speech toggle has been removed.
 - `NEXT_PUBLIC_AUDIO_TRANSCRIPTION`: optional PC built-in microphone transcription toggle.
 
 ## Runtime Constraints
@@ -46,7 +46,7 @@ The session endpoint creates a transcription session and returns only the short-
 - `conversation.item.input_audio_transcription.completed`
 - `error`
 
-The app does not enable OpenAI audio responses for the smartphone mic path. AI voice playback is handled by browser `speechSynthesis` on the PC.
+The app does not enable OpenAI audio responses for the smartphone mic path. AI voice playback is handled by a separate Realtime text-reader session on the PC; see [Realtime read-aloud](./realtime-read-aloud.md).
 
 ## Partial And Final Handling
 
@@ -66,9 +66,9 @@ Before PC speech playback:
 2. PC stores AI speech state with `action = start`.
 3. The server publishes `ai_speech_started` with `playbackId` and `revision`.
 4. Connected elder and caregiver phones set the existing capture `GainNode` to `0` and ACK `mic.capture_state` with `captureState = suppressed`.
-5. PC starts browser speech only after the target connected phones ACK suppression.
-6. `SpeechSynthesisUtterance.onstart` records actual playback start.
-7. `onend` or `onerror` records actual playback end.
+5. PC requests verified Realtime read-aloud audio only after the target connected phones ACK suppression.
+6. The shared audio player records actual playback start.
+7. Playback completion, failure, or cancellation records actual playback end.
 8. PC stores AI speech state with `action = end` or `action = cancel`.
 9. The server publishes `ai_speech_ended` with a new `revision` and `releaseAfter`.
 10. Phones wait until `releaseAfter`, confirm the current DB AI speech state is inactive, set the same `GainNode` back to `1`, and ACK `mic.capture_state` with `captureState = resumed`.
@@ -138,6 +138,6 @@ It also adds indexes and a unique key on `session_id, speaker, remote_stream_id,
 ## Known Limits
 
 - The SSE fanout is in-memory and local-experiment oriented.
-- Browser `speechSynthesis` timing depends on the PC browser and OS voice engine.
+- Read-aloud requires an internet connection and Realtime model access. It does not use the OS speech engine.
 - There is no per-device authentication beyond the current active session and role checks.
 - Real-world latency and partial timing must be measured on the actual phones and network.

@@ -59,7 +59,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
     dialogueTimerRef: { current: clock }, STORAGE_KEY: "session", PARTICIPANT_ID_DRAFT_STORAGE_KEY: "draft", TIMER_STORAGE_PREFIX: "timer:",
     window: { localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) } },
     router: { replace() {} },
-    primeBrowserSpeech() {}, stopVoiceAudioInput() {}, clearPromptRestoreTimeout() {}, async cancelActiveAiSpeechPlayback() {},
+    primeRealtimeSpeech() {}, stopVoiceAudioInput() {}, clearPromptRestoreTimeout() {}, async cancelActiveAiSpeechPlayback() {},
     createOpeningPrompt: topic => ({ body: (topic ?? DISCUSSION_TOPICS[0]).openingQuestion }),
     emptyFixedRemoteMicStatus: () => ({ roles: {} }),
     publishTimerSnapshot() {},

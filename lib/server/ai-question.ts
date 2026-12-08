@@ -255,10 +255,7 @@ export async function generateAiQuestionForTopic(input: {
       return response;
     }
 
-    const presentedQuestionText = joinQuestionPrompt(
-      result.transition_phrase,
-      result.question,
-    );
+    const presentedQuestionText = result.question?.trim() ?? "";
 
     await logAIIntervention({
       sessionId: input.sessionId,
@@ -771,15 +768,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
-}
-
-function joinQuestionPrompt(transitionPhrase: string, question: string | null) {
-  const normalizedQuestion = question?.trim() ?? "";
-  if (!normalizedQuestion) return "";
-  const normalizedTransition = transitionPhrase.trim();
-  if (!normalizedTransition) return normalizedQuestion;
-
-  return `${normalizedTransition}\n\n${normalizedQuestion}`;
 }
 
 function toPrismaJson(value: Record<string, unknown>) {

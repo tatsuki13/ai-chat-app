@@ -178,7 +178,7 @@ async function logPlaybackIfRequested(input: {
       playbackEndedAt: optionalString(input.body?.playbackEndedAt),
       micsResumedAt: optionalString(input.body?.micsResumedAt),
       speechEngine:
-        optionalString(input.body?.speechEngine) ?? "browser-speechSynthesis",
+        optionalString(input.body?.speechEngine) ?? "openai-realtime",
       preparedAudioUsed: Boolean(input.body?.preparedAudioUsed),
       audioGenerationDurationMs:
         typeof input.body?.audioGenerationDurationMs === "number"

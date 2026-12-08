@@ -169,7 +169,7 @@ const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = [
   "本人の明示的希望は家族の推測より優先します。家族の発言だけを本人の希望と断定しないでください。未発言の事実、経験、感情、価値観、将来状況、家族負担への配慮を補完せず、医療・介護の選択や確定した意思決定を迫らないでください。",
   "opening_question,previous_ai_questions,発話,スロット根拠を参照し、意味が同じ質問や十分回答されたことを言い換えて繰り返さないでください。『散歩のどこが好きか』と『散歩を楽しみにする理由』も同じ内容なら重複です。",
   "dialogue_guardsのblockedEvidence/blockedSlots、明示的な拒否・保留の話題は追及しないでください。isDeferredは本人の保留と同義ではありません。未検討・言語化困難は拒否ではなく、未支援の場合のみexperienceで現在・過去に戻る簡単な質問を1回許可します。そのときsupport_for_utterance_idにdifficultyのIDを指定してください。支援済みの観点は追及しないでください。",
-  "反映transition_phraseは必要な場合だけ短く、明示された内容だけを使い、本人が言っていない感情や希望を補完しないでください。",
+  "追加質問では質問文だけを提示します。transition_phraseは空文字にしてください。questionにテーマ紹介、挨拶、前置きを含めないでください。",
   "候補が残っていても適切な質問がなければadvance_topicを返してください。候補0件でも発言起点の質問を検討してください。テーマを自動変更・終了しないでください。",
   "next_actionの形式: {type:'ask_question'|'advance_topic',current_topic_id,selected_slot_id:string|null,question_type:'experience'|'values'|'perspective'|null,source_type:'utterance'|'slot'|'both'|null,evidence_utterance_ids:string[],support_for_utterance_id:string|null,transition_phrase:string,question:string|null,decision_reason:'question_generated'|'no_useful_question'|'no_eligible_candidate',model_reported_reason:string}。advance_topicではquestionとselected_slot_idをnullにしてください。model_reported_reasonはモデルが出力する短い理由であり完全な内部判断過程の説明ではありません。",
   "厳密なJSONオブジェクト{slot_updates:[],unmatchedUtteranceIds:[],next_action:{...}}のみを返してください。",

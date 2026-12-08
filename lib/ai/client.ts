@@ -13,15 +13,15 @@ export function createOpenAIClient(input: {
 }
 
 export function getDefaultOpenAITimeoutMs() {
-  return Number(process.env.OPENAI_TIMEOUT_MS || 20000);
+  return Number(process.env.OPENAI_TIMEOUT_MS || 60000);
 }
 
 export function getDialogueOpenAIModel() {
-  return process.env.OPENAI_DIALOGUE_MODEL || "gpt-4.1";
+  return process.env.OPENAI_DIALOGUE_MODEL || "gpt-6.1-terra";
 }
 
 export function getMinutesOpenAIModel() {
-  return process.env.OPENAI_MINUTES_MODEL || "gpt-5.6-terra";
+  return process.env.OPENAI_MINUTES_MODEL || "gpt-6.1-terra";
 }
 
 export function getDefaultOpenAIModel() {

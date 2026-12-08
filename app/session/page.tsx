@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
+import { RealtimeSpeechPlayer } from "../../lib/client/realtime-speech";
 import { DialogueTimer } from "../../lib/dialogue-timer";
 import { fetchJsonResponse } from "../../lib/client/fetch-json";
 import { getSessionTopicIndex, restoreSessionTimer } from "../../lib/session-topic";
@@ -64,12 +65,7 @@ type PlaybackStatus =
   | "cancelled"
   | "text_only"
   | "not_started";
-type BrowserSpeechResult = {
-  startedAt: string | null;
-  endedAt: string;
-  status: Extract<PlaybackStatus, "completed" | "failed" | "cancelled">;
-  errorCode: string | null;
-};
+
 type ActivePlaybackControl = {
   playbackId: string;
   contentType: "topic" | "question";
@@ -410,15 +406,10 @@ const PROPOSAL_COOLDOWN_MS = 100 * 1000;
 const TIMER_TICK_MS = 1000;
 const PROMPT_STATUS_RESTORE_DELAY_MS = 2000;
 const PROMPT_ERROR_RESTORE_DELAY_MS = 3000;
-const AI_SPEECH_RELEASE_DELAY_MS = 500;
-const AI_SPEECH_START_TIMEOUT_MS = 5_000;
-const AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS = 45_000;
 const REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS = 8_000;
 const REMOTE_MIC_CONTROL_STATE_POLL_MS = 250;
 const REMOTE_MIC_START_READY_TIMEOUT_MS = 45_000;
 const REMOTE_MIC_START_READY_POLL_MS = 1_000;
-const BROWSER_SPEECH_ENABLED =
-  process.env.NEXT_PUBLIC_BROWSER_SPEECH_ENABLED !== "false";
 const REMOTE_MIC_SESSION_SYNC_MS = 3_000;
 const AUDIO_TRANSCRIPTION_ENABLED =
   process.env.NEXT_PUBLIC_AUDIO_TRANSCRIPTION !== "false";
@@ -568,6 +559,7 @@ function SessionPageClient() {
   } | null>(null);
   const activePlaybackControlRef = useRef<ActivePlaybackControl | null>(null);
   const pendingSpokenContentRef = useRef<SpokenContentRequest | null>(null);
+  const speechPlayerRef = useRef<RealtimeSpeechPlayer | null>(null);
   const nextQuestionInFlightRef = useRef<Promise<void> | null>(null);
   const topicTransitionInFlightRef = useRef<string | null>(null);
   const departedTopicSlotUpdateInFlightRef = useRef<Set<string>>(new Set());
@@ -922,6 +914,7 @@ function SessionPageClient() {
     return () => {
       clearPromptRestoreTimeout();
       void cancelActiveAiSpeechPlayback();
+      void speechPlayerRef.current?.close();
     };
   }, []);
 
@@ -1915,12 +1908,16 @@ function SessionPageClient() {
 
     try {
       const { prepareRevision, suppressed } = await withPersistedConversation(currentSession.id, async () => {
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
+          throw new Error("読み上げは中止されました。");
+        }
         setRemoteMicControlNotice(null);
         const startResponse = await updateAiSpeechState({
           sessionId: currentSession.id,
           action: "start",
           playbackId,
           contentType: input.contentType,
+          expectedEndAt: new Date(Date.now() + 105000).toISOString(),
         });
         speechStateStarted = true;
         const prepareRevision = getAiSpeechStateRevision(startResponse);
@@ -1947,18 +1944,20 @@ function SessionPageClient() {
       }
       mutePreparedAt = new Date().toISOString();
       setPlaybackPhase(playbackId, "ready-to-play", prepareRevision);
-      if (BROWSER_SPEECH_ENABLED) {
-        const speechResult = await playBrowserSpeech(text, (startedAt) => {
-          playbackStartedAt = startedAt;
-          setPlaybackPhase(playbackId, "playing", prepareRevision);
-        });
-        playbackStartedAt = speechResult.startedAt;
-        playbackEndedAt = speechResult.endedAt;
-        playbackStatus = speechResult.status;
-        playbackErrorCode = speechResult.errorCode;
-      } else {
-        playbackStatus = "text_only";
-        playbackErrorCode = "browser_speech_unavailable";
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
+        playbackStatus = "cancelled";
+        return;
+      }
+      const speechResult = await getSpeechPlayer().play({
+        sessionId: currentSession.id, playbackId, text,
+        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision); },
+      });
+      playbackStartedAt = speechResult.startedAt;
+      playbackEndedAt = speechResult.endedAt;
+      playbackStatus = speechResult.status;
+      playbackErrorCode = speechResult.errorCode;
+      if (speechResult.status === "failed") {
+        showTemporaryErrorPrompt({ title: "読み上げに失敗しました", body: speechResult.errorMessage || "もう一度読み上げてください。", tone: "error" });
       }
     } catch (error) {
       playbackStatus = "failed";
@@ -1976,6 +1975,17 @@ function SessionPageClient() {
       });
       setPlaybackPhase(playbackId, "error");
     } finally {
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId) {
+        // Cancellation can arrive before the start request finishes. Release
+        // that late start too; the server ignores releases for newer playback.
+        if (speechStateStarted) {
+          await updateAiSpeechState({
+            sessionId: currentSession.id, action: "cancel", playbackId,
+            contentType: input.contentType,
+          }).catch(() => undefined);
+        }
+        return;
+      }
       playbackEndedAt = playbackEndedAt ?? new Date().toISOString();
 
       if (speechStateStarted) {
@@ -2066,11 +2076,18 @@ function SessionPageClient() {
     }
   }
 
+  function getSpeechPlayer() {
+    if (!speechPlayerRef.current) speechPlayerRef.current = new RealtimeSpeechPlayer();
+    return speechPlayerRef.current;
+  }
+
+  function primeRealtimeSpeech() { getSpeechPlayer().prime(); }
+
   async function handleRetrySpokenContent() {
     const retryInput = retryableSpokenContent;
     if (!retryInput || retryingSpeech || aiSpeechActive) return;
 
-    primeBrowserSpeech();
+    primeRealtimeSpeech();
     setRetryingSpeech(true);
     setRemoteMicControlNotice(null);
     try {
@@ -2090,9 +2107,7 @@ function SessionPageClient() {
 
   async function cancelActiveAiSpeechPlayback() {
     const activePlayback = aiSpeechPlaybackRef.current;
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    speechPlayerRef.current?.cancel();
     aiSpeechPlaybackRef.current = null;
     pendingSpokenContentRef.current = null;
     setPlaybackControlValue(null);
@@ -2137,7 +2152,7 @@ function SessionPageClient() {
       playbackEndedAt: input.playbackEndedAt,
       micsResumedAt: input.micsResumedAt,
       playbackStatus: input.playbackStatus,
-      speechEngine: "browser-speechSynthesis",
+      speechEngine: "openai-realtime",
       preparedAudioUsed: input.preparedAudioUsed,
       audioGenerationDurationMs: null,
       playbackErrorCode: input.playbackErrorCode,
@@ -2157,6 +2172,7 @@ function SessionPageClient() {
 
   async function handleNextQuestionAction() {
     if (!session || busyAction) return;
+    primeRealtimeSpeech();
     if (nextQuestionInFlightRef.current) {
       await nextQuestionInFlightRef.current;
       return;
@@ -2251,9 +2267,12 @@ function SessionPageClient() {
 
       if (data.question_policy?.decision === "opening_question") {
         setTransitionProposal(null);
-        setPromptPanel(createOpeningPrompt(currentTopic));
-        setStatusText("開始質問からお話しください");
-        void playTopicPrompt(currentTopic);
+        setPromptPanel({ title: "AI質問", body: currentTopic.openingQuestion, tone: "question" });
+        setStatusText("AI質問に沿ってお話しください");
+        void playSpokenContent({
+          contentType: "question", topicId: actionTopicId,
+          text: currentTopic.openingQuestion, preparedAudioUsed: false,
+        });
         return;
       }
 
@@ -2446,6 +2465,7 @@ function SessionPageClient() {
   }
   async function handleSwitchTopicAction() {
     if (!session || busyAction) return;
+    primeRealtimeSpeech();
 
     clearPromptRestoreTimeout();
     const previousTopic = currentTopic;
@@ -2700,7 +2720,7 @@ function SessionPageClient() {
       return;
     }
 
-    primeBrowserSpeech();
+    primeRealtimeSpeech();
     stopVoiceAudioInput();
     setBusyAction("dialogue_start");
     setRemoteMicConnecting(true);
@@ -2980,6 +3000,7 @@ function SessionPageClient() {
 
   async function acceptTransitionProposal() {
     if (!session || busyAction || completionState !== "active") return;
+    primeRealtimeSpeech();
 
     const proposal = transitionProposal;
     const proposalReason = proposal?.reason;
@@ -3320,6 +3341,7 @@ async function completeSession() {
             <SharedPromptPanel
               prompt={promptPanel}
               topicTitle={currentTopic.displayTitle}
+              topicIntroduction={currentTopic.introduction}
               topicIndex={currentTopicIndex + 1}
               topicCount={DISCUSSION_TOPICS.length}
               aiSpeechActive={aiSpeechActive}
@@ -4602,7 +4624,7 @@ function getPendingPrompt(buttonType: ButtonType): PromptPanelState {
   if (buttonType === "next_question") {
     return {
       title: "AI質問生成",
-      body: "現在の話題について、議事録に役立つ追加質問を考えています。",
+      body: "AIが質問を考えています…",
       tone: "status",
     };
   }
@@ -5231,6 +5253,7 @@ async function updateAiSpeechState(input: {
   topicId?: string | null;
   requestedAt?: string | null;
   mutePreparedAt?: string | null;
+  expectedEndAt?: string | null;
   playbackStatus?: PlaybackStatus;
   playbackStartedAt?: string | null;
   playbackEndedAt?: string | null;
@@ -5254,110 +5277,6 @@ function sleep(ms: number) {
   return new Promise<void>((resolve) => {
     window.setTimeout(resolve, ms);
   });
-}
-
-function playBrowserSpeech(
-  text: string,
-  onStart: (startedAt: string) => void,
-) {
-  return new Promise<BrowserSpeechResult>((resolve, reject) => {
-    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-      reject(new Error("browser_speech_unavailable"));
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.resume();
-    let settled = false;
-    let startedAt: string | null = null;
-    let timeoutId: number;
-    let startTimeoutId: number;
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const japaneseVoice =
-      voices.find((voice) => voice.lang.toLowerCase().startsWith("ja")) ??
-      voices.find((voice) => /japanese|japan|日本/i.test(voice.name)) ??
-      null;
-
-    if (japaneseVoice) {
-      utterance.voice = japaneseVoice;
-    }
-    utterance.lang = "ja-JP";
-    utterance.rate = 0.88;
-    utterance.pitch = 1;
-    utterance.volume = 1;
-    const finish = (result: BrowserSpeechResult) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeoutId);
-      window.clearTimeout(startTimeoutId);
-      resolve(result);
-    };
-    utterance.onstart = () => {
-      window.clearTimeout(startTimeoutId);
-      startedAt = new Date().toISOString();
-      onStart(startedAt);
-    };
-    utterance.onend = () => {
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "completed",
-        errorCode: null,
-      });
-    };
-    utterance.onerror = (event) => {
-      const errorCode = event.error || "browser_speech_error";
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: errorCode === "canceled" || errorCode === "interrupted"
-          ? "cancelled"
-          : "failed",
-        errorCode,
-      });
-    };
-    timeoutId = window.setTimeout(() => {
-      window.speechSynthesis.cancel();
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "failed",
-        errorCode: "speech_safety_timeout",
-      });
-    }, AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS);
-    startTimeoutId = window.setTimeout(() => {
-      window.speechSynthesis.cancel();
-      finish({
-        startedAt: null,
-        endedAt: new Date().toISOString(),
-        status: "failed",
-        errorCode: "speech_start_timeout",
-      });
-    }, AI_SPEECH_START_TIMEOUT_MS);
-    window.setTimeout(() => {
-      if (settled) return;
-      window.speechSynthesis.speak(utterance);
-      window.speechSynthesis.resume();
-    }, 50);
-  });
-}
-
-function primeBrowserSpeech() {
-  if (!BROWSER_SPEECH_ENABLED) return;
-  if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-    return;
-  }
-
-  try {
-    window.speechSynthesis.resume();
-    const utterance = new SpeechSynthesisUtterance(".");
-    utterance.lang = "ja-JP";
-    utterance.volume = 0;
-    utterance.rate = 1;
-    window.speechSynthesis.speak(utterance);
-  } catch {
-  }
 }
 
 async function discardUnusedSession(sessionId?: string | null) {
@@ -5532,15 +5451,7 @@ function createQuestionPromptPanel(
 function buildQuestionText(
   suggestion: Pick<NextQuestionResponse["suggestion"], "transition_phrase" | "question">,
 ) {
-  return joinPrompt(suggestion.transition_phrase, suggestion.question);
-}
-
-function joinPrompt(transition: string, question: string | null) {
-  if (!question) return "";
-  const normalizedQuestion = question.trim();
-  const normalizedTransition = transition.trim();
-  if (!normalizedTransition) return normalizedQuestion;
-  return `${normalizedTransition}\n\n${normalizedQuestion}`;
+  return suggestion.question?.trim() ?? "";
 }
 
 function formatDateTime(value: string) {
