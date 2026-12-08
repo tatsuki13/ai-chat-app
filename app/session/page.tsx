@@ -5,6 +5,7 @@ import {
   KeyboardEvent,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -15,6 +16,7 @@ import {
   DISCUSSION_TOPIC,
   DISCUSSION_TOPICS,
   type SlotControlDebugState,
+  type QuestionPolicyMetadata,
 } from "../../lib/acp-mvp";
 import {
   createSingleMicInputService,
@@ -34,6 +36,7 @@ import {
   PromptPanel as SharedPromptPanel,
   RemoteMicConversationBubble as SharedRemoteMicConversationBubble,
   createConversationEntries as createSharedConversationEntries,
+  type PromptPanelState,
 } from "./session-ui";
 
 type Speaker = "caregiver" | "elder";
@@ -247,12 +250,6 @@ type SessionCompletionState =
   | "completed"
   | "failed";
 
-type PromptPanelState = {
-  title: string;
-  body: string;
-  tone: PromptTone;
-};
-
 type TranscribeUtteranceResponse = {
   transcript?: string;
   skipped?: boolean;
@@ -335,6 +332,9 @@ type ReplaySessionResponse = {
 type AiQuestionResponse = {
   requestId?: string;
   request_status?: "processing" | "completed" | "failed";
+  question_policy?: QuestionPolicyMetadata;
+  decision_reason?: string;
+  opening_question?: { introduction: string; question: string };
   idempotent_replay?: boolean;
   failed?: boolean;
   error?: string;
@@ -425,7 +425,8 @@ function createOpeningPrompt(
 ): PromptPanelState {
   return {
     title: "最初の話題提供",
-    body: topic.opening_prompt,
+    topicIntroduction: topic.introduction,
+    body: topic.openingQuestion,
     tone: "switch",
   };
 }
@@ -435,7 +436,8 @@ function createTopicTransitionPrompt(
 ): PromptPanelState {
   return {
     title: "次の話題へ",
-    body: topic.opening_prompt,
+    topicIntroduction: topic.introduction,
+    body: topic.openingQuestion,
     tone: "switch",
   };
 }
@@ -460,7 +462,7 @@ function SessionPageClient() {
   const [utteranceTotal, setUtteranceTotal] = useState(0);
   const [speaker, setSpeaker] = useState<Speaker>("elder");
   const [draft, setDraft] = useState("");
-  const [busyAction, setBusyAction] = useState<
+  const [busyAction, setBusyActionState] = useState<
     ButtonType | "start" | "id" | "dialogue_start" | null
   >("start");
   const [promptPanel, setPromptPanel] = useState<PromptPanelState | null>(
@@ -491,10 +493,10 @@ function SessionPageClient() {
     boolean[]
   >(() => DISCUSSION_TOPICS.map(() => false));
   const [overallEndPromptShown, setOverallEndPromptShown] = useState(false);
-  const [transitionProposal, setTransitionProposal] =
+  const [transitionProposal, setTransitionProposalState] =
     useState<TopicTransitionProposal | null>(null);
   const [proposalCooldownUntil, setProposalCooldownUntil] = useState(0);
-  const [completionState, setCompletionState] =
+  const [completionState, setCompletionStateValue] =
     useState<SessionCompletionState>("active");
   const [finalMinutes, setFinalMinutes] = useState<StoredFinalMinutes | null>(null);
   const [completionError, setCompletionError] = useState("");
@@ -996,7 +998,9 @@ function SessionPageClient() {
     return () => window.cancelAnimationFrame(frame);
   }, [latestVisibleConversationKey]);
 
-  useEffect(() => {
+  const conversationTimerRunningRef = useRef(false);
+  useLayoutEffect(() => {
+    conversationTimerRunningRef.current = isConversationTimerRunning;
     dialogueTimerRef.current!.setRunning(isConversationTimerRunning);
     publishTimerSnapshot();
   }, [isConversationTimerRunning, session?.id, timerGeneration]);
@@ -1013,7 +1017,7 @@ function SessionPageClient() {
       save();
     };
     const resume = () => {
-      dialogueTimerRef.current!.setRunning(isConversationTimerRunning);
+      dialogueTimerRef.current!.setRunning(conversationTimerRunningRef.current);
       save();
     };
     const timerId = window.setInterval(save, TIMER_TICK_MS);
@@ -1030,7 +1034,7 @@ function SessionPageClient() {
       document.removeEventListener("visibilitychange", saveWhenHidden);
       pauseAndSave();
     };
-  }, [session?.id, isConversationTimerRunning]);
+  }, [session?.id]);
 
   useEffect(() => {
     if (!session || !topicTimerStarted) return;
@@ -1604,6 +1608,7 @@ function SessionPageClient() {
     }
   }
   function setPlaybackControlValue(next: ActivePlaybackControl | null) {
+    if (next && next.phase !== "idle") pauseDialogueTimer();
     activePlaybackControlRef.current = next;
     setActivePlaybackControl(next);
   }
@@ -2079,7 +2084,7 @@ function SessionPageClient() {
     return playSpokenContent({
       contentType: "topic",
       topicId: topic.id,
-      text: topic.opening_prompt,
+      text: `${topic.introduction}\n\n${topic.openingQuestion}`,
       preparedAudioUsed: false,
     });
   }
@@ -2177,6 +2182,14 @@ function SessionPageClient() {
         throw new Error(data.error ?? "ai_question_request_failed");
       }
 
+      if (data.question_policy?.decision === "opening_question") {
+        setTransitionProposal(null);
+        setPromptPanel(createOpeningPrompt(currentTopic));
+        setStatusText("開始質問からお話しください");
+        void playTopicPrompt(currentTopic);
+        return;
+      }
+
       if (data.suggestion?.question) {
         const fullQuestionText = buildQuestionText(data.suggestion);
         setPromptPanel(
@@ -2225,6 +2238,7 @@ function SessionPageClient() {
               no_relevant_followup: true,
             },
             "追加質問なし",
+            additionalQuestionNotice(data.decision_reason, isLastTopic),
           ),
         );
         setStatusText("保存済み");
@@ -2912,7 +2926,7 @@ function SessionPageClient() {
       proposal.topicId === currentTopic.id
     ) {
       if (isLastTopic) {
-        await completeSession();
+        showEndConfirmation("今日の話し合いを終了しますか？ 続けることもできます。");
         return;
       }
 
@@ -2924,7 +2938,7 @@ function SessionPageClient() {
         fromTopicIndex: currentTopicIndex,
         toTopic: nextTopic,
         reason: "ai_proposal",
-        updateDepartedTopicSlots: false,
+        updateDepartedTopicSlots: true,
       });
       return;
     }
@@ -3001,6 +3015,30 @@ async function completeSession() {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  // Stop at the event boundary. Waiting for a React effect would count time
+  // spent preparing/rendering the paused UI as active dialogue.
+  function pauseDialogueTimer() {
+    dialogueTimerRef.current!.setRunning(false);
+    // Reconcile even if a pause and resume are batched into the same render.
+    setTimerGeneration((current) => current + 1);
+    publishTimerSnapshot();
+  }
+
+  function setBusyAction(next: typeof busyAction) {
+    if (isConversationBlockingBusyAction(next)) pauseDialogueTimer();
+    setBusyActionState(next);
+  }
+
+  function setTransitionProposal(next: TopicTransitionProposal | null) {
+    if (next) pauseDialogueTimer();
+    setTransitionProposalState(next);
+  }
+
+  function setCompletionState(next: SessionCompletionState) {
+    if (next !== "active") pauseDialogueTimer();
+    setCompletionStateValue(next);
   }
 
   function publishTimerSnapshot(sessionId = sessionRef.current?.id) {
@@ -3185,7 +3223,7 @@ async function completeSession() {
           <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px] lg:items-start">
             <SharedPromptPanel
               prompt={promptPanel}
-              topicTitle={currentTopic.title}
+              topicTitle={currentTopic.displayTitle}
               topicIndex={currentTopicIndex + 1}
               topicCount={DISCUSSION_TOPICS.length}
               aiSpeechActive={aiSpeechActive}
@@ -4381,57 +4419,6 @@ function SessionCompletionPanel(props: {
   );
 }
 
-function PromptPanel(props: {
-  prompt: PromptPanelState | null;
-  topicTitle: string;
-  topicIndex: number;
-  topicCount: number;
-  aiSpeechActive: boolean;
-}) {
-  if (!props.prompt) {
-    return (
-      <div className="flex min-h-[296px] flex-col rounded-md border border-dashed border-stone-300 bg-white px-4 py-4 lg:h-[316px]">
-        <div className="text-[12px] font-black text-stone-500">AIからの質問</div>
-        <p className="mt-2 text-[17px] font-black leading-relaxed text-stone-500">
-          下の「AI質問生成」を押すと、ここに介護者が読み上げられる文が表示されます。「次の話題へ」では次テーマの話題提供に移ります。
-        </p>
-      </div>
-    );
-  }
-
-  const toneClass =
-    props.prompt.tone === "error"
-      ? "border-red-300 bg-red-50"
-      : props.prompt.tone === "end"
-        ? "border-amber-300 bg-amber-50"
-        : props.prompt.tone === "switch"
-          ? "border-emerald-600 bg-emerald-50"
-        : props.prompt.tone === "status"
-          ? "border-stone-300 bg-white"
-          : "border-sky-300 bg-sky-50";
-
-  return (
-    <div className={`flex min-h-[296px] flex-col overflow-hidden rounded-md border px-4 py-4 lg:h-[316px] ${toneClass}`}>
-      <div className="space-y-1.5">
-        <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
-          話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
-        </div>
-        <div className="text-[13px] font-black text-stone-700">
-          {props.prompt.title}
-        </div>
-        {props.aiSpeechActive ? (
-          <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
-            AI音声の再生中はスマホ音声入力を一時停止しています
-          </div>
-        ) : null}
-      </div>
-      <p className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-[22px] font-black leading-relaxed text-stone-950">
-        {props.prompt.body}
-      </p>
-    </div>
-  );
-}
-
 function TopicTimer(props: {
   topicIndex: number;
   topicCount: number;
@@ -5400,6 +5387,15 @@ function toUserFacingError(error: string) {
   return error;
 }
 
+function additionalQuestionNotice(reason: string | undefined, isLastTopic: boolean) {
+  const prefix = reason === "question_limit_reached"
+    ? "この話題でのAI追加質問は回数の上限に達しました。"
+    : reason === "no_eligible_candidate"
+      ? "今の対話に合わせた追加質問を提示できませんでした。"
+      : "今の対話から、適切な追加質問は見つかりませんでした。";
+  return `${prefix}\nこの話題について、ほかにお話ししたいことはありますか？ ${isLastTopic ? "なければ終了確認に進むこともできます。" : "なければ次の話題に進むこともできます。"}`;
+}
+
 function createQuestionPromptPanel(
   suggestion: NextQuestionResponse["suggestion"],
   title: string,
@@ -5410,7 +5406,7 @@ function createQuestionPromptPanel(
   if (suggestion.no_relevant_followup || !body) {
     return {
       title: "追加質問なし",
-      body: "現在の話題について、議事録作成に必要な内容はおおむね確認できています。必要であれば話を続けるか、次の話題へ進んでください。",
+      body: bodyOverride ?? additionalQuestionNotice(undefined, false),
       tone: "status",
     };
   }
