@@ -42,6 +42,10 @@ export class LocalTranscriptionQueue {
     void this.drain();
   }
 
+  hasPending(sessionId: string) {
+    return this.jobs.some((job) => job.sessionId === sessionId);
+  }
+
   dispose() {
     this.disposed = true;
     this.controller?.abort();

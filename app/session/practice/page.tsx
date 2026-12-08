@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  createLiveTranscriptKey,
+  trackLiveTranscriptEvent,
   type LiveTranscriptEvent,
   type RemoteMicRealtimeEvent,
   type RemoteMicRole,
@@ -134,6 +134,7 @@ function PracticePageClient() {
   const [cleanupError, setCleanupError] = useState("");
 
   const sessionRef = useRef<PracticeSession | null>(null);
+  const settledLiveTranscriptsRef = useRef(new Set<string>());
   const remoteMicStatusesRef = useRef<Record<Speaker, RemoteMicRoleStatus>>(
     emptyRemoteMicStatuses(),
   );
@@ -457,6 +458,7 @@ function PracticePageClient() {
     sessionRef.current = null;
     setUtterances([]);
     setLiveTranscripts({});
+    settledLiveTranscriptsRef.current.clear();
     setRemoteMicStatuses(emptyRemoteMicStatuses());
     setSpokenTopicIds({});
     setQuestionShownTopicIds({});
@@ -485,7 +487,8 @@ function PracticePageClient() {
     }
 
     if (event.type === "transcript.discarded") {
-      const key = createLiveTranscriptKey(event);
+      const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+      if (!key) return;
       setLiveTranscripts((current) => {
         const next = { ...current };
         delete next[key];
@@ -513,7 +516,8 @@ function PracticePageClient() {
   }
 
   function applyLiveTranscriptEvent(event: LiveTranscriptEvent) {
-    const key = createLiveTranscriptKey(event);
+    const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+    if (!key) return;
     const transcript: LiveTranscript = {
       key,
       sessionId: event.sessionId,

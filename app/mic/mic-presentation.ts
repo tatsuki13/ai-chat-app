@@ -10,6 +10,7 @@ export type MicPageState = {
   checkingEnvironment: boolean;
   hasSession: boolean;
   dialogueStarted: boolean;
+  captureDraining?: boolean;
 };
 
 export function getMicPresentation(state: MicPageState) {
@@ -56,6 +57,9 @@ export function getMicPresentation(state: MicPageState) {
     };
   }
   if (state.micState === "streaming" && state.transportConnected) {
+    if (state.captureDraining) {
+      return { ...base, title: "音声入力は一時停止中", detail: "PCで直前の発話を確認しています。音声入力は自動で再開します。", tone: "paused" };
+    }
     if (["suppressing", "suppressed", "resuming"].includes(state.micPhase)) {
       return { ...base, title: "接続完了・音声入力は一時停止中", detail: "AIの読み上げが終わると、音声入力は自動で再開します。", tone: "paused" };
     }

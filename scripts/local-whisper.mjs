@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, renameSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { availableParallelism } from "node:os";
+import { availableParallelism, constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { config } from "dotenv";
 
@@ -60,5 +60,7 @@ if (process.argv.includes("--setup")) {
     "--language", "ja", "--threads", String(Math.min(4, availableParallelism()))], { cwd: source, stdio: "inherit" });
   child.on("error", (error) => { console.error(error.message); process.exitCode = 1; });
   for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => child.kill(signal));
-  child.on("exit", (code) => { process.exitCode = code ?? 0; });
+  child.on("exit", (code, signal) => {
+    process.exitCode = code ?? (signal ? 128 + constants.signals[signal] : 1);
+  });
 }

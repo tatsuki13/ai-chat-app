@@ -206,7 +206,7 @@ test("saved local finals retain provider, role and capture timing, and duplicate
   assert.ok(rows.every(row => row.asrProvider === "local-whisper" && row.asrModel === "small" && row.startMs === 0 && row.endMs === 1000));
 });
 
-const { waitForPendingTranscriptions } = load("lib/remote-mic/wait-for-transcripts.ts");
+const { waitForPendingTranscriptions, withTranscriptDrain, acknowledgeTranscriptDrain } = load("lib/remote-mic/wait-for-transcripts.ts");
 test("question/topic/minutes boundary waits for both speakers' finals and refreshes persisted text", async () => {
   let pending = 2, refreshed = 0;
   await waitForPendingTranscriptions({ pendingCount: () => pending, isCurrent: () => true,
@@ -218,6 +218,77 @@ test("unresolved speech and session changes block downstream AI processing", asy
     refresh: async () => {}, timeoutMs: 0 }), /文字起こし/);
   await assert.rejects(waitForPendingTranscriptions({ pendingCount: () => 0, isCurrent: () => false,
     refresh: async () => assert.fail("must not refresh the next session") }), /切り替わり/);
+});
+
+test("a discarded or finalized event closes the waiting bubble even when a partial arrives later", () => {
+  const { trackLiveTranscriptEvent } = load("lib/remote-mic/control-events.ts");
+  const settled = new Set();
+  const clip = { sessionId: "session-1", role: "elder", streamId: "stream", transcriptId: "clip" };
+  assert.ok(trackLiveTranscriptEvent(settled, { ...clip, type: "transcript.discarded" }));
+  assert.equal(trackLiveTranscriptEvent(settled, { ...clip, type: "transcript.partial" }), null);
+  assert.ok(trackLiveTranscriptEvent(settled, { ...clip, type: "transcript.final" }));
+  assert.equal(trackLiveTranscriptEvent(settled, { ...clip, type: "transcript.partial" }), null);
+  assert.ok(trackLiveTranscriptEvent(settled, { ...clip, type: "transcript.partial", sessionId: "session-2" }));
+});
+
+test("PC waits for both phones without live events and releases the pause only after the operation", async () => {
+  let row = null;
+  let polled = false;
+  let failOperation = false;
+  const store = {
+    async findUnique() { polled = true; return row; },
+    async createMany({ data }) { if (row) return { count: 0 }; row = { ...data }; return { count: 1 }; },
+    async updateMany({ where, data }) {
+      if (!row || row.sessionId !== where.sessionId || (where.requestId && row.requestId !== where.requestId) ||
+          (where.expiresAt?.lte && row.expiresAt > where.expiresAt.lte)) return { count: 0 };
+      row = { ...row, ...data };
+      return { count: 1 };
+    },
+    async deleteMany({ where }) {
+      if (row?.sessionId === where.sessionId && row.requestId === where.requestId) row = null;
+    },
+  };
+  const routeLoad = tsLoader({
+    "lib/prisma.ts": { prisma: { remoteMicTranscriptDrain: store } },
+    "lib/remote-mic/active-session-db.ts": { getFixedRemoteMicActiveSession: async () => ({ sessionId: "session-1" }) },
+    "lib/remote-mic/fixed-role-state-db.ts": { getFixedRemoteMicRoleStates: async () => ({
+      elder: { captureState: "listening", realtimeConnected: true },
+      caregiver: { captureState: "error", realtimeConnected: false },
+    }) },
+  });
+  const { GET, POST } = routeLoad("app/api/remote-mic/local/drain/route.ts");
+  const original = globalThis.fetch;
+  globalThis.fetch = (url, init) => (init?.method === "POST" ? POST : GET)(new Request(`http://localhost${url}`, init));
+  let entered = false;
+  try {
+    const start = () => withTranscriptDrain({ sessionId: "session-1", isCurrent: () => true, onPending() {}, async run() {
+      assert.ok(row);
+      assert.equal(row.elderPending || row.caregiverPending, false);
+      entered = true;
+      if (failOperation) throw new Error("operation failed");
+      return "done";
+    } });
+    const operation = start();
+    await until(() => polled && row);
+    const { requestId } = row;
+    await assert.rejects(start(), /別の操作/);
+    assert.equal(row.requestId, requestId);
+    assert.equal(await acknowledgeTranscriptDrain("session-1", requestId, "elder"), true);
+    assert.equal(await acknowledgeTranscriptDrain("session-1", "stale", "caregiver"), false);
+    assert.equal(entered, false);
+    assert.equal(await acknowledgeTranscriptDrain("session-1", requestId, "caregiver"), true);
+    assert.equal(await operation, "done");
+    assert.equal(row, null);
+
+    failOperation = true;
+    const failing = start();
+    const rejected = assert.rejects(failing, /operation failed/);
+    await until(() => row);
+    await acknowledgeTranscriptDrain("session-1", row.requestId, "elder");
+    await acknowledgeTranscriptDrain("session-1", row.requestId, "caregiver");
+    await rejected;
+    assert.equal(row, null);
+  } finally { globalThis.fetch = original; }
 });
 
 

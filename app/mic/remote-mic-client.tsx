@@ -7,6 +7,7 @@ import { acquireMicStream, assertMicAttemptActive } from "../../lib/remote-mic/c
 import { LocalAudioCapture, createMicId, encodePcmWav } from "../../lib/remote-mic/local-audio";
 import { LocalTranscriptionQueue, type LocalTranscriptionJob, type LocalTranscriptionResult } from "../../lib/remote-mic/local-transcription-queue";
 import type { RemoteMicRealtimeEvent } from "../../lib/remote-mic/control-events";
+import { acknowledgeTranscriptDrain, readTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 
 type RemoteMicRole = "elder" | "caregiver";
 type MicState = "idle" | "requesting" | "streaming" | "stopping";
@@ -114,6 +115,7 @@ export default function RemoteMicClient(props: {
   const localQueueRef = useRef<LocalTranscriptionQueue | null>(null);
   const [pendingAudioCount, setPendingAudioCount] = useState(0);
   const [pendingFinalCount, setPendingFinalCount] = useState(0);
+  const [captureDraining, setCaptureDraining] = useState(false);
   const levelStopRef = useRef<(() => void) | null>(null);
   const recordingActiveRef = useRef(false);
   const startInFlightRef = useRef(false);
@@ -151,6 +153,9 @@ export default function RemoteMicClient(props: {
     new Map(),
   );
   const captureBlockedRef = useRef(false);
+  const transcriptDrainRef = useRef<{ sessionId: string; requestId: string; acknowledged: boolean } | null>(null);
+  const drainCheckRef = useRef<{ sessionId: string; promise: Promise<void> } | null>(null);
+  const stoppedWithPendingRef = useRef<string | null>(null);
   const manuallyStoppedRef = useRef(false);
   const fullyStoppedRef = useRef(false);
   const sessionEndedRef = useRef(false);
@@ -181,6 +186,7 @@ export default function RemoteMicClient(props: {
     checkingEnvironment: openUrlLabel === "確認中",
     hasSession: Boolean(remoteMic),
     dialogueStarted: Boolean(remoteMic?.dialogueStartedAt),
+    captureDraining,
   });
 
   useEffect(() => {
@@ -191,8 +197,22 @@ export default function RemoteMicClient(props: {
     latestAiSpeechRevisionRef.current = 0;
     activeAiSpeechPlaybackIdRef.current = null;
     captureBlockedRef.current = false;
+    transcriptDrainRef.current = null;
+    setCaptureDraining(false);
     clearAiSpeechReleaseTimer();
   }, [remoteMic?.sessionId]);
+
+  useEffect(() => {
+    if (!remoteMic || (micState !== "streaming" && !stoppedWithPendingRef.current)) return;
+    const check = () => {
+      if (micStateRef.current === "streaming" || stoppedWithPendingRef.current) {
+        void syncTranscriptDrain(remoteMic).catch(() => undefined);
+      }
+    };
+    check();
+    const timer = window.setInterval(check, AI_SPEECH_STATE_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [remoteMic?.sessionId, remoteMic?.role, micState]);
 
   useEffect(() => {
     fixedRoleRef.current = fixedRole;
@@ -496,9 +516,6 @@ export default function RemoteMicClient(props: {
     clearAiSpeechReleaseTimer();
     activeAiSpeechPlaybackIdRef.current = event.playbackId;
     captureBlockedRef.current = true;
-    discardLiveTranscripts("ai_speech_started");
-    clearTranscriptState();
-
     const gainSuppressed = await setCaptureGain(0);
     if (!gainSuppressed) {
       console.warn("[remote-mic ai speech suppress failed]", {
@@ -675,9 +692,56 @@ export default function RemoteMicClient(props: {
       if (resumedState !== "running") return false;
     }
 
-    localCaptureRef.current?.setPaused(value === 0);
-    gain.gain.setValueAtTime(value, context.currentTime);
+    const drain = transcriptDrainRef.current;
+    const effectiveValue = drain && drain.sessionId === remoteMicRef.current?.sessionId ? 0 : value;
+    localCaptureRef.current?.setPaused(effectiveValue === 0);
+    gain.gain.setValueAtTime(effectiveValue, context.currentTime);
     return true;
+  }
+
+  function hasPendingTranscriptions(sessionId: string) {
+    return Boolean(localQueueRef.current?.hasPending(sessionId)) ||
+      Array.from(pendingFinalByTranscriptRef.current.values()).some((job) => job.session.sessionId === sessionId);
+  }
+
+  function syncTranscriptDrain(target: RemoteMicSession): Promise<void> {
+    if (drainCheckRef.current?.sessionId === target.sessionId) return drainCheckRef.current.promise;
+    const promise = checkTranscriptDrain(target).finally(() => {
+      if (drainCheckRef.current?.promise === promise) drainCheckRef.current = null;
+    });
+    drainCheckRef.current = { sessionId: target.sessionId, promise };
+    return promise;
+  }
+
+  async function checkTranscriptDrain(target: RemoteMicSession) {
+    const { sessionId, role } = target;
+    const drain = await readTranscriptDrain(sessionId);
+    if (remoteMicRef.current?.sessionId !== sessionId || remoteMicRef.current.role !== role) return;
+
+    if (drain) {
+      let currentDrain = transcriptDrainRef.current;
+      if (currentDrain?.requestId !== drain.requestId) {
+        currentDrain = { sessionId, requestId: drain.requestId, acknowledged: false };
+        transcriptDrainRef.current = currentDrain;
+        setCaptureDraining(true);
+        // Pausing flushes any speech still buffered by the audio processor into the upload queue.
+        localCaptureRef.current?.setPaused(true);
+      }
+      if (!currentDrain.acknowledged && !hasPendingTranscriptions(sessionId)) {
+        currentDrain.acknowledged = await acknowledgeTranscriptDrain(sessionId, drain.requestId, role);
+      }
+    } else if (transcriptDrainRef.current?.sessionId === sessionId) {
+      transcriptDrainRef.current = null;
+      setCaptureDraining(false);
+      if (micStateRef.current === "streaming" && micPhaseRef.current === "listening" && !isAiSpeechBlockingCapture()) {
+        await setCaptureGain(1);
+      }
+    }
+
+    if (stoppedWithPendingRef.current === sessionId && micStateRef.current === "idle" && !hasPendingTranscriptions(sessionId)) {
+      await updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "idle" }, target);
+      stoppedWithPendingRef.current = null;
+    }
   }
 
   async function reconnectLocalCapture(reason: ReconnectReason) {
@@ -1117,10 +1181,6 @@ export default function RemoteMicClient(props: {
       }
       const blocked = captureBlockedRef.current;
       const phase = blocked ? "suppressed" : "listening";
-      if (!await setCaptureGain(blocked ? 0 : 1)) {
-        throw new Error("マイクの音声入力を開始できませんでした。");
-      }
-      assertCurrentAttempt(controller, target);
       setConnectionStage("pc");
       await updateFixedMicState({
         muted: blocked,
@@ -1129,6 +1189,14 @@ export default function RemoteMicClient(props: {
         reconnectAttempt: null,
         reconnectReason: null,
       }, target);
+      assertCurrentAttempt(controller, target);
+      await drainCheckRef.current?.promise.catch(() => undefined);
+      assertCurrentAttempt(controller, target);
+      await syncTranscriptDrain(target);
+      assertCurrentAttempt(controller, target);
+      if (!await setCaptureGain(captureBlockedRef.current ? 0 : 1)) {
+        throw new Error("マイクの音声入力を開始できませんでした。");
+      }
       assertCurrentAttempt(controller, target);
       if (!isLocalTransportReady() ||
           !stream.getAudioTracks().some((track) => track.readyState === "live") ||
@@ -1522,13 +1590,18 @@ export default function RemoteMicClient(props: {
 
     setServerLabel("停止中");
     if (notifyServer) {
+      const sessionId = remoteMicRef.current?.sessionId;
+      stoppedWithPendingRef.current = sessionId && hasPendingTranscriptions(sessionId) ? sessionId : null;
+      const pending = stoppedWithPendingRef.current !== null;
       await updateFixedMicState({
         muted: true,
         realtimeConnected: false,
-        captureState: "idle",
+        captureState: pending ? "error" : "idle",
         reconnectAttempt: null,
         reconnectReason: null,
       }).catch(() => undefined);
+      const current = remoteMicRef.current;
+      if (pending && current) void syncTranscriptDrain(current).catch(() => undefined);
     }
   }
 

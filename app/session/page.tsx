@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { waitForPendingTranscriptions } from "../../lib/remote-mic/wait-for-transcripts";
+import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 import { DialogueTimer } from "../../lib/dialogue-timer";
 import { ParticipantIdInput } from "./participant-id-input";
 import {
@@ -30,6 +30,7 @@ import {
 } from "./audio-input-service";
 import {
   createLiveTranscriptKey,
+  trackLiveTranscriptEvent,
   type LiveTranscriptEvent,
   type RemoteMicRealtimeEvent,
 } from "../../lib/remote-mic/control-events";
@@ -543,7 +544,7 @@ function SessionPageClient() {
   const promptRestoreTimeoutRef = useRef<number | null>(null);
   const sessionRef = useRef<SessionInfo | null>(null);
   const utterancesRef = useRef<Utterance[]>([]);
-  const liveTranscriptsRef = useRef<Record<string, LiveTranscript>>({});
+  const settledLiveTranscriptsRef = useRef(new Set<string>());
   const remoteMicStatusesRef = useRef<Record<SpeakerRole, RemoteMicRoleStatus>>({
     elder: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
     caregiver: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
@@ -800,8 +801,8 @@ function SessionPageClient() {
   }, [utterances]);
 
   useEffect(() => {
-    liveTranscriptsRef.current = liveTranscripts;
-  }, [liveTranscripts]);
+    settledLiveTranscriptsRef.current.clear();
+  }, [session?.id]);
 
   useEffect(() => {
     remoteMicStatusesRef.current = remoteMicStatuses;
@@ -1427,6 +1428,7 @@ function SessionPageClient() {
         .filter((sourceGroupId): sourceGroupId is string => Boolean(sourceGroupId)),
     );
     if (persistedRemoteKeys.size === 0 && persistedSourceGroupIds.size === 0) return;
+    for (const key of persistedRemoteKeys) settledLiveTranscriptsRef.current.add(key);
 
     setLiveTranscripts((current) => {
       let changed = false;
@@ -1656,7 +1658,8 @@ function SessionPageClient() {
     if (event.sessionId !== sessionRef.current?.id) return;
     if (!event.streamId || !event.transcriptId || !event.text.trim()) return;
 
-    const key = createLiveTranscriptKey(event);
+    const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+    if (!key) return;
     setLiveTranscripts((current) => {
       const existing = current[key];
       if (existing?.status === "final" && event.type === "transcript.partial") {
@@ -1687,7 +1690,8 @@ function SessionPageClient() {
     event: Extract<RemoteMicRealtimeEvent, { type: "transcript.discarded" }>,
   ) {
     if (event.sessionId !== sessionRef.current?.id) return;
-    const key = createLiveTranscriptKey(event);
+    const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+    if (!key) return;
 
     setLiveTranscripts((current) => {
       if (!current[key] || current[key].status === "final") return current;
@@ -1807,16 +1811,17 @@ function SessionPageClient() {
 
     return { ...detail, utterances: persistedUtterances };
   }
-  async function preparePersistedConversation(sessionId: string) {
+  async function withPersistedConversation<T>(sessionId: string, run: () => Promise<T>) {
     await commitLocalPendingUtterances();
-    const pendingCount = () => Object.values(liveTranscriptsRef.current).filter(
-      (item) => item.sessionId === sessionId && item.status === "partial",
-    ).length;
-    if (pendingCount()) setStatusText("文字起こしの確定を待っています");
-    await waitForPendingTranscriptions({
-      pendingCount,
+    return withTranscriptDrain({
+      sessionId,
       isCurrent: () => sessionRef.current?.id === sessionId,
-      refresh: () => refreshPersistedConversation(sessionId),
+      onPending: () => setStatusText("文字起こしの確定を待っています"),
+      run: async () => {
+        await refreshPersistedConversation(sessionId);
+        if (sessionRef.current?.id !== sessionId) throw new TranscriptDrainError("対話セッションが切り替わりました。");
+        return run();
+      },
     });
   }
 
@@ -1869,25 +1874,25 @@ function SessionPageClient() {
     });
 
     try {
-      await preparePersistedConversation(currentSession.id);
-      setRemoteMicControlNotice(null);
-      const startResponse = await updateAiSpeechState({
-        sessionId: currentSession.id,
-        action: "start",
-        playbackId,
-        contentType: input.contentType,
-      });
-      speechStateStarted = true;
-      const prepareRevision = getAiSpeechStateRevision(startResponse);
-      if (prepareRevision === null) {
-        throw new Error("remote_mic_prepare_revision_missing");
-      }
-      setPlaybackPhase(playbackId, "preparing-mute", prepareRevision);
-      ackTargetRoles = getConnectedRemoteMicRoles();
-      const suppressed = await waitForRemoteMicCaptureState({
-        sessionId: currentSession.id,
-        captureState: "suppressed",
-        targetRoles: ackTargetRoles,
+      const { prepareRevision, suppressed } = await withPersistedConversation(currentSession.id, async () => {
+        setRemoteMicControlNotice(null);
+        const startResponse = await updateAiSpeechState({
+          sessionId: currentSession.id,
+          action: "start",
+          playbackId,
+          contentType: input.contentType,
+        });
+        speechStateStarted = true;
+        const prepareRevision = getAiSpeechStateRevision(startResponse);
+        if (prepareRevision === null) throw new Error("remote_mic_prepare_revision_missing");
+        setPlaybackPhase(playbackId, "preparing-mute", prepareRevision);
+        ackTargetRoles = getConnectedRemoteMicRoles();
+        const suppressed = await waitForRemoteMicCaptureState({
+          sessionId: currentSession.id,
+          captureState: "suppressed",
+          targetRoles: ackTargetRoles,
+        });
+        return { prepareRevision, suppressed };
       });
       if (suppressed.ok === false) {
         playbackStatus = "not_started";
@@ -1917,6 +1922,9 @@ function SessionPageClient() {
       }
     } catch (error) {
       playbackStatus = "failed";
+      if (error instanceof TranscriptDrainError) {
+        showTemporaryErrorPrompt({ title: "読み上げを開始できません", body: error.message, tone: "error" });
+      }
       playbackErrorCode =
         error instanceof Error ? error.name || error.message : "playback_failed";
       console.warn("[ai speech playback failed]", {
@@ -2143,23 +2151,23 @@ function SessionPageClient() {
         return;
       }
 
-      await preparePersistedConversation(actionSessionId);
-      setPromptPanel(getPendingPrompt("next_question"));
-      setStatusText("質問生成中");
-      console.info("[ai question generation started]", {
-        requestId,
-        sessionId: actionSessionId,
-        topicId: actionTopicId,
-        conversationRevision: getLatestPersistedUtteranceId(utterancesRef.current),
-        questionGenerationStartedAt: new Date().toISOString(),
-      });
-
-      const data = await generateNextQuestionNow({
-        requestId,
-        sessionId: actionSessionId,
-        currentTopicId: actionTopicId,
-        currentTopic: actionTopicSlotName,
-        currentTopicTitle: currentTopic.title,
+      const data = await withPersistedConversation(actionSessionId, () => {
+        setPromptPanel(getPendingPrompt("next_question"));
+        setStatusText("質問生成中");
+        console.info("[ai question generation started]", {
+          requestId,
+          sessionId: actionSessionId,
+          topicId: actionTopicId,
+          conversationRevision: getLatestPersistedUtteranceId(utterancesRef.current),
+          questionGenerationStartedAt: new Date().toISOString(),
+        });
+        return generateNextQuestionNow({
+          requestId,
+          sessionId: actionSessionId,
+          currentTopicId: actionTopicId,
+          currentTopic: actionTopicSlotName,
+          currentTopicTitle: currentTopic.title,
+        });
       });
       applyAiQuestionProcessingState(data);
       if (data.slot_states) {
@@ -2270,7 +2278,7 @@ function SessionPageClient() {
       setAiProcessingStatus("failed");
       showTemporaryErrorPrompt({
         title: "AI支援を実行できません",
-        body: getAiQuestionErrorMessage(error),
+        body: error instanceof TranscriptDrainError ? error.message : getAiQuestionErrorMessage(error),
         tone: "error",
       });
       console.warn("[ai question generation failed]", error);
@@ -2364,23 +2372,19 @@ function SessionPageClient() {
     });
 
     try {
-      await preparePersistedConversation(input.sessionId);
-      if (input.updateDepartedTopicSlots) {
-        startDepartedTopicSlotUpdate({
-          sessionId: input.sessionId,
-          fromTopicId: input.fromTopic.id,
-          fromTopicSlotName: input.fromTopic.slot_name,
-          fromTopicTitle: input.fromTopic.title,
-          toTopicId: input.toTopic.id,
-          reason: input.reason === "max_time" ? "max_time" : "manual",
-        });
-      }
-
-      await syncSessionCurrentTopic(
-        input.sessionId,
-        input.toTopic,
-        input.fromTopicIndex + 1,
-      );
+      await withPersistedConversation(input.sessionId, async () => {
+        if (input.updateDepartedTopicSlots) {
+          startDepartedTopicSlotUpdate({
+            sessionId: input.sessionId,
+            fromTopicId: input.fromTopic.id,
+            fromTopicSlotName: input.fromTopic.slot_name,
+            fromTopicTitle: input.fromTopic.title,
+            toTopicId: input.toTopic.id,
+            reason: input.reason === "max_time" ? "max_time" : "manual",
+          });
+        }
+        await syncSessionCurrentTopic(input.sessionId, input.toTopic, input.fromTopicIndex + 1);
+      });
       advanceTopic();
       setPromptPanel(createTopicTransitionPrompt(input.toTopic));
       playTopicPrompt(input.toTopic);
@@ -2424,11 +2428,11 @@ function SessionPageClient() {
       }
 
       showEndConfirmation("最後のテーマまで提示済みです。終了してよいか確認してください。");
-    } catch {
+    } catch (error) {
       setStatusText("保存エラー");
       showTemporaryErrorPrompt({
         title: "話題転換を実行できません",
-        body: "通信状態またはデータベース接続を確認してください。",
+        body: error instanceof TranscriptDrainError ? error.message : "通信状態またはデータベース接続を確認してください。",
         tone: "error",
       });
     } finally {
@@ -2937,7 +2941,6 @@ function SessionPageClient() {
 
     const proposal = transitionProposal;
     const proposalReason = proposal?.reason;
-    setTransitionProposal(null);
 
     if (
       proposal?.source === "ai_question" &&
@@ -2952,17 +2955,30 @@ function SessionPageClient() {
 
       if (!nextTopic) return;
 
-      await advanceToNextTopicNow({
-        sessionId: session.id,
-        fromTopic: currentTopic,
-        fromTopicIndex: currentTopicIndex,
-        toTopic: nextTopic,
-        reason: "ai_proposal",
-        updateDepartedTopicSlots: true,
-      });
+      setBusyAction("switch_topic");
+      try {
+        await advanceToNextTopicNow({
+          sessionId: session.id,
+          fromTopic: currentTopic,
+          fromTopicIndex: currentTopicIndex,
+          toTopic: nextTopic,
+          reason: "ai_proposal",
+          updateDepartedTopicSlots: true,
+        });
+      } catch (error) {
+        setStatusText("保存エラー");
+        showTemporaryErrorPrompt({
+          title: "話題転換を実行できません",
+          body: error instanceof TranscriptDrainError ? error.message : "通信状態を確認して、もう一度お試しください。",
+          tone: "error",
+        });
+      } finally {
+        setBusyAction(null);
+      }
       return;
     }
 
+    setTransitionProposal(null);
     if (isLastTopic) {
       if (proposalReason === "ready_to_end") {
         await completeSession();
@@ -3012,15 +3028,16 @@ async function completeSession() {
     setStatusText("議事録生成中");
 
     try {
-      await preparePersistedConversation(session.id);
-      const data = await postJson<FinalMinutesResponse>("/api/ai/final-minutes", {
-        request_id: requestId,
-        session_id: session.id,
-        current_topic_id: currentTopic.id,
-        current_topic: currentTopic.slot_name,
-        current_topic_title: currentTopic.title,
-        finalize: true,
-      });
+      const data = await withPersistedConversation(session.id, () =>
+        postJson<FinalMinutesResponse>("/api/ai/final-minutes", {
+          request_id: requestId,
+          session_id: session.id,
+          current_topic_id: currentTopic.id,
+          current_topic: currentTopic.slot_name,
+          current_topic_title: currentTopic.title,
+          finalize: true,
+        }),
+      );
 
       setSession(data.session);
       setFinalMinutes(data.final_minutes);
@@ -3029,9 +3046,11 @@ async function completeSession() {
       setStatusText("完了");
       await refreshDeveloperSlotStates(session.id);
       router.push(`/minutes?sessionId=${encodeURIComponent(data.session.id)}&view=confirm`);
-    } catch {
+    } catch (error) {
       setCompletionState("failed");
-      setCompletionError("議事録生成に失敗しました。同じデータから再試行できます。");
+      setCompletionError(error instanceof TranscriptDrainError
+        ? error.message
+        : "議事録生成に失敗しました。同じデータから再試行できます。");
       setStatusText("議事録生成エラー");
     } finally {
       setBusyAction(null);
