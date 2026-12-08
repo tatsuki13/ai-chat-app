@@ -519,10 +519,19 @@ export default function RemoteMicClient(props: {
     >,
   ) {
     if (!event.playbackId) return;
+    const generation = connectionGenerationRef.current;
+    const isCurrentConnection = () =>
+      generation === connectionGenerationRef.current &&
+      remoteMicRef.current?.sessionId === event.sessionId &&
+      latestAiSpeechRevisionRef.current === event.revision &&
+      !manuallyStoppedRef.current && !fullyStoppedRef.current && !sessionEndedRef.current;
+    const isCurrentSuppression = () => isCurrentConnection() && activeAiSpeechPlaybackIdRef.current === event.playbackId;
+    if (!isCurrentConnection()) return;
     clearAiSpeechReleaseTimer();
     activeAiSpeechPlaybackIdRef.current = event.playbackId;
     captureBlockedRef.current = true;
-    const gainSuppressed = await setCaptureGain(0);
+    const gainSuppressed = await setCaptureGain(0, isCurrentSuppression);
+    if (!isCurrentSuppression()) return;
     if (!gainSuppressed) {
       console.warn("[remote-mic ai speech suppress failed]", {
         sessionId: event.sessionId,

@@ -68,6 +68,8 @@ test("switching the active dialogue routes both roles and the saved transcript t
     },
     "lib/ai/speech-state.ts": { getAiSpeechState: async () => null },
     "lib/prisma.ts": { prisma: {
+      async $transaction(run) { return run(this); },
+      async $queryRaw() { return []; },
       session: { findUnique: async () => ({ id: active.sessionId, condition: "mvp", startedAt: now, dialogueStartedAt: null,
         currentTopicId: "current_life_values", currentTopicIndex: 0 }) },
       sessionUtterance: {

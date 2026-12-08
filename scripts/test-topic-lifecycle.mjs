@@ -212,7 +212,7 @@ test("a late manual save cannot add an old participant's utterance to the new lo
   const updates = [];
   const old = sessionAt(3);
   const g = {
-    session: old, sessionRef: { current: old }, draft: "old participant text", speaker: "elder",
+    session: old, sessionRef: { current: old }, draft: "old participant text", speaker: "elder", completionState: "active",
     currentTopic: DISCUSSION_TOPICS[3], currentTopicIndex: 3,
     setDraft() {}, setStatusText() {}, setDeveloperSlotClassificationDebug() {},
     addUtterance: () => new Promise(resolve => { finish = resolve; }),

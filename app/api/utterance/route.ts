@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "../../../lib/prisma";
 import { normalizeConversationSpeaker } from "../../../lib/acp-mvp";
+import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../lib/server/conversation-write";
 import {
   createUtteranceTiming,
   pickUtteranceTimingBase,
@@ -61,19 +62,22 @@ export async function POST(request: Request) {
       fallbackAt: requestedAt,
     });
 
-    const utterance = await prisma.sessionUtterance.create({
-      data: {
-        sessionId,
-        participantCode: session.participantCode,
-        speaker,
-        text,
-        startMs: timing.startMs,
-        endMs: timing.endMs,
-        source,
-        topicId: requestedTopicId ?? session.currentTopicId,
-        topicIndex: requestedTopicIndex ?? session.currentTopicIndex,
-        analysisVersion: UTTERANCE_ANALYSIS_VERSION,
-      },
+    const utterance = await withConversationLock(sessionId, async tx => {
+      await assertConversationOpen(tx, sessionId);
+      return tx.sessionUtterance.create({
+        data: {
+          sessionId,
+          participantCode: session.participantCode,
+          speaker,
+          text,
+          startMs: timing.startMs,
+          endMs: timing.endMs,
+          source,
+          topicId: requestedTopicId ?? session.currentTopicId,
+          topicIndex: requestedTopicIndex ?? session.currentTopicIndex,
+          analysisVersion: UTTERANCE_ANALYSIS_VERSION,
+        },
+      });
     });
     return NextResponse.json({
       utterance: {
@@ -94,8 +98,8 @@ export async function POST(request: Request) {
     console.error(error);
 
     return NextResponse.json(
-      { error: "Failed to save utterance" },
-      { status: 500 },
+      { error: error instanceof ConversationWriteError ? error.message : "Failed to save utterance" },
+      { status: error instanceof ConversationWriteError ? error.status : 500 },
     );
   }
 }

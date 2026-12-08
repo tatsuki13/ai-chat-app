@@ -9,6 +9,7 @@ import { generateFinalMinutes } from "../../../../lib/ai";
 import { logAIIntervention } from "../../../../lib/ai/intervention-log";
 import { prisma } from "../../../../lib/prisma";
 import { updateSlotsForAllTopics } from "../../../../lib/server/slot-processing";
+import { ConversationWriteError, conversationFingerprint, conversationSnapshotSelect, withConversationLock } from "../../../../lib/server/conversation-write";
 
 export const runtime = "nodejs";
 
@@ -79,11 +80,18 @@ export async function POST(request: Request) {
       );
     }
 
+    const initialFingerprint = conversationFingerprint(await prisma.sessionUtterance.findMany({
+      where: { sessionId }, select: conversationSnapshotSelect,
+    }));
     const slotUpdate = await updateSlotsForAllTopics({
       sessionId,
     });
 
     const context = await getSessionContext(sessionId);
+    const fingerprint = conversationFingerprint(context.session.utterances);
+    if (fingerprint !== initialFingerprint) {
+      throw new ConversationWriteError("議事録の準備中に会話ログが変更されました。最新の内容で再試行してください。");
+    }
     const minutes = await generateFinalMinutes({
       ...context,
       currentTopic,
@@ -91,13 +99,20 @@ export async function POST(request: Request) {
       sessionId: context.session.id,
       participantCode: context.session.participantCode,
     });
-    const savedMinutes = await saveFinalMinutes(sessionId, minutes);
-    const session = finalize
-      ? await prisma.session.update({
-          where: { id: sessionId },
-          data: { endedAt: context.session.endedAt ?? new Date() },
-        })
-      : context.session;
+    const { savedMinutes, session } = await withConversationLock(sessionId, async tx => {
+      const currentUtterances = await tx.sessionUtterance.findMany({ where: { sessionId }, select: conversationSnapshotSelect });
+      if (conversationFingerprint(currentUtterances) !== fingerprint) {
+        throw new ConversationWriteError("議事録の生成中に会話ログが変更されました。最新の内容で再試行してください。");
+      }
+      const savedMinutes = await saveFinalMinutes(sessionId, minutes, tx);
+      const session = finalize
+        ? await tx.session.update({
+            where: { id: sessionId },
+            data: { endedAt: context.session.endedAt ?? new Date() },
+          })
+        : context.session;
+      return { savedMinutes, session };
+    });
     const generatedAt = savedMinutes.createdAt;
     await logAIIntervention({
       sessionId,
@@ -157,8 +172,8 @@ export async function POST(request: Request) {
     });
 
     return NextResponse.json(
-      { error: "Failed to generate final minutes" },
-      { status: 500 },
+      { error: error instanceof ConversationWriteError ? error.message : "Failed to generate final minutes" },
+      { status: error instanceof ConversationWriteError ? error.status : 500 },
     );
   }
 }

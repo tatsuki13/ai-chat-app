@@ -185,6 +185,8 @@ test("saved local finals retain provider, role and capture timing, and duplicate
   const rows = [];
   const routeLoad = tsLoader({
     "lib/prisma.ts": { prisma: {
+      async $transaction(run) { return run(this); },
+      async $queryRaw() { return []; },
       session: { findUnique: async () => ({ condition: "dialogue", startedAt: new Date("2026-12-08T00:00:00Z"), dialogueStartedAt: new Date("2026-12-08T00:00:00Z"), currentTopicId: "topic", currentTopicIndex: 0 }) },
       sessionUtterance: {
         findFirst: async ({ where }) => rows.find(row => Object.entries(where).every(([key, value]) => row[key] === value)) ?? null,

@@ -322,8 +322,9 @@ export function getChangedSubSlotStates(
 export async function saveFinalMinutes(
   sessionId: string,
   minutes: FinalMinutesResult,
+  db: PrismaClientLike = prisma,
 ) {
-  return prisma.finalMinute.create({
+  return db.finalMinute.create({
     data: {
       sessionId,
       markdown: minutes.markdown,

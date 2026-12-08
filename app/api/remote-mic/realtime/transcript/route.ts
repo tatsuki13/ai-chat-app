@@ -5,6 +5,7 @@ import { prisma } from "../../../../../lib/prisma";
 import { getFixedRemoteMicActiveSession } from "../../../../../lib/remote-mic/active-session-db";
 import { parseRemoteMicRole } from "../../../../../lib/remote-mic/config";
 import { UTTERANCE_ANALYSIS_VERSION } from "../../../../../lib/server/utterance-metadata";
+import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../../../lib/server/conversation-write";
 import {
   createUtteranceTiming,
   pickUtteranceTimingBase,
@@ -161,6 +162,7 @@ export async function POST(request: Request) {
       });
     });
   } catch (error) {
+    if (error instanceof ConversationWriteError) return NextResponse.json({ error: error.message }, { status: error.status });
     if (isUniqueConstraintError(error)) {
       if (parsedRequest) {
         const existing = await findExistingRealtimeUtterance(parsedRequest);
@@ -312,30 +314,33 @@ async function createRealtimeUtterance(
   },
 ) {
   try {
-    return await prisma.sessionUtterance.create({
-      data: {
-        sessionId: input.sessionId,
-        participantCode: context.participantCode,
-        speaker: input.role,
-        text: input.text,
-        source: `remote_realtime:${input.streamId}:${input.transcriptId}`,
-        topicId: context.topicId,
-        topicIndex: context.topicIndex,
-        sourceGroupId: input.transcriptId,
-        asrProvider: input.provider,
-        asrModel: input.model,
-        remoteStreamId: input.streamId,
-        remoteTranscriptId: input.transcriptId,
-        captureEpoch: input.captureEpoch,
-        capturedDuringAiSpeech:
-          input.blockedAtCapture || Boolean(input.aiPlaybackIdAtCapture),
-        aiPlaybackIdAtCapture: input.aiPlaybackIdAtCapture,
-        firstPartialAt: parseDate(input.firstPartialAt),
-        finalizedAt: parseDate(input.finalizedAt),
-        startMs: context.timing.startMs,
-        endMs: context.timing.endMs,
-        analysisVersion: UTTERANCE_ANALYSIS_VERSION,
-      },
+    return await withConversationLock(input.sessionId, async tx => {
+      await assertConversationOpen(tx, input.sessionId);
+      return tx.sessionUtterance.create({
+        data: {
+          sessionId: input.sessionId,
+          participantCode: context.participantCode,
+          speaker: input.role,
+          text: input.text,
+          source: `remote_realtime:${input.streamId}:${input.transcriptId}`,
+          topicId: context.topicId,
+          topicIndex: context.topicIndex,
+          sourceGroupId: input.transcriptId,
+          asrProvider: input.provider,
+          asrModel: input.model,
+          remoteStreamId: input.streamId,
+          remoteTranscriptId: input.transcriptId,
+          captureEpoch: input.captureEpoch,
+          capturedDuringAiSpeech:
+            input.blockedAtCapture || Boolean(input.aiPlaybackIdAtCapture),
+          aiPlaybackIdAtCapture: input.aiPlaybackIdAtCapture,
+          firstPartialAt: parseDate(input.firstPartialAt),
+          finalizedAt: parseDate(input.finalizedAt),
+          startMs: context.timing.startMs,
+          endMs: context.timing.endMs,
+          analysisVersion: UTTERANCE_ANALYSIS_VERSION,
+        },
+      });
     });
   } catch (error) {
     if (isUniqueConstraintError(error)) {

@@ -1208,7 +1208,7 @@ function SessionPageClient() {
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!session || !draft.trim()) return;
+    if (!session || !draft.trim() || completionState !== "active" || session.ended_at) return;
 
     const text = draft.trim();
     setDraft("");
@@ -1536,6 +1536,8 @@ function SessionPageClient() {
     nextSpeaker: Speaker,
     nextText: string,
   ) {
+    if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
+    const actionSessionId = sessionRef.current?.id;
     const text = nextText.trim();
     if (!text) throw new Error("本文を入力してください。");
 
@@ -1555,6 +1557,7 @@ function SessionPageClient() {
       }
 
       const updated = await updateUtterance(utteranceId, nextSpeaker, text);
+      if (sessionRef.current?.id !== actionSessionId) return;
       setUtterances((current) =>
         current.map((utterance) =>
           utterance.id === utteranceId ? updated : utterance,
@@ -1562,12 +1565,15 @@ function SessionPageClient() {
       );
       setStatusText(getAudioAwareSavedStatus());
     } catch (error) {
+      if (sessionRef.current?.id !== actionSessionId) return;
       setStatusText("保存エラー");
       throw error;
     }
   }
 
   async function handleDeleteUtterance(utteranceId: string) {
+    if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
+    const actionSessionId = sessionRef.current?.id;
     const confirmed = window.confirm("この発話を削除しますか？");
     if (!confirmed) return;
 
@@ -1585,12 +1591,14 @@ function SessionPageClient() {
       }
 
       await deleteUtterance(utteranceId);
+      if (sessionRef.current?.id !== actionSessionId) return;
       setUtterances((current) =>
         current.filter((utterance) => utterance.id !== utteranceId),
       );
       setUtteranceTotal((current) => Math.max(0, current - 1));
       setStatusText(getAudioAwareSavedStatus());
     } catch (error) {
+      if (sessionRef.current?.id !== actionSessionId) return;
       setStatusText("保存エラー");
       throw error;
     }
@@ -1912,6 +1920,8 @@ function SessionPageClient() {
           throw new Error("読み上げは中止されました。");
         }
         setRemoteMicControlNotice(null);
+        // Even a lost response may have started the server-side pause.
+        speechStateStarted = true;
         const startResponse = await updateAiSpeechState({
           sessionId: currentSession.id,
           action: "start",
@@ -1919,7 +1929,7 @@ function SessionPageClient() {
           contentType: input.contentType,
           expectedEndAt: new Date(Date.now() + 105000).toISOString(),
         });
-        speechStateStarted = true;
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) throw new Error("読み上げは中止されました。");
         const prepareRevision = getAiSpeechStateRevision(startResponse);
         if (prepareRevision === null) throw new Error("remote_mic_prepare_revision_missing");
         setPlaybackPhase(playbackId, "preparing-mute", prepareRevision);
@@ -1931,6 +1941,7 @@ function SessionPageClient() {
         });
         return { prepareRevision, suppressed };
       });
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       if (suppressed.ok === false) {
         playbackStatus = "not_started";
         playbackErrorCode = suppressed.reason;
@@ -1952,6 +1963,7 @@ function SessionPageClient() {
         sessionId: currentSession.id, playbackId, text,
         onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision); },
       });
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       playbackStartedAt = speechResult.startedAt;
       playbackEndedAt = speechResult.endedAt;
       playbackStatus = speechResult.status;
@@ -1960,6 +1972,7 @@ function SessionPageClient() {
         showTemporaryErrorPrompt({ title: "読み上げに失敗しました", body: speechResult.errorMessage || "もう一度読み上げてください。", tone: "error" });
       }
     } catch (error) {
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       playbackStatus = "failed";
       if (error instanceof TranscriptDrainError) {
         showTemporaryErrorPrompt({ title: "読み上げを開始できません", body: error.message, tone: "error" });
@@ -1975,7 +1988,7 @@ function SessionPageClient() {
       });
       setPlaybackPhase(playbackId, "error");
     } finally {
-      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId) {
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
         // Cancellation can arrive before the start request finishes. Release
         // that late start too; the server ignores releases for newer playback.
         if (speechStateStarted) {
@@ -2002,6 +2015,7 @@ function SessionPageClient() {
           console.warn("[ai speech-state release failed]", error);
           return null;
         });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         releaseRevision = getAiSpeechStateRevision(releaseResponse);
         if (releaseRevision === null) {
           playbackErrorCode = playbackErrorCode ?? "speech_state_release_failed";
@@ -2026,6 +2040,7 @@ function SessionPageClient() {
             playbackErrorCode,
             preparedAudioUsed: input.preparedAudioUsed,
           });
+          if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
           setPlaybackControlValue(null);
           aiSpeechPlaybackRef.current = null;
           schedulePendingSpokenContent(currentSession.id);
@@ -2036,6 +2051,7 @@ function SessionPageClient() {
           captureState: "listening",
           targetRoles: ackTargetRoles,
         });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         if (resumed.ok === false) {
           playbackErrorCode = playbackErrorCode ?? resumed.reason;
           showRemoteMicControlError(
@@ -2063,6 +2079,7 @@ function SessionPageClient() {
           playbackErrorCode,
           preparedAudioUsed: input.preparedAudioUsed,
         });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         setPlaybackControlValue(null);
       } else {
         setPlaybackControlValue(null);
@@ -3107,13 +3124,12 @@ async function completeSession() {
       dialogueTimerRef.current!.setRunning(false);
       publishTimerSnapshot();
       setStatusText("完了");
-      await refreshDeveloperSlotStates(session.id);
       router.push(`/minutes?sessionId=${encodeURIComponent(data.session.id)}&view=confirm`);
     } catch (error) {
       setCompletionState("failed");
       setCompletionError(error instanceof TranscriptDrainError
         ? error.message
-        : "議事録生成に失敗しました。同じデータから再試行できます。");
+        : error instanceof Error ? error.message : "議事録生成に失敗しました。同じデータから再試行できます。");
       setStatusText("議事録生成エラー");
     } finally {
       setBusyAction(null);
@@ -3499,11 +3515,11 @@ async function completeSession() {
                   rows={2}
                   placeholder="発話を入力"
                   className="min-h-20 flex-1 resize-none rounded-md border border-stone-300 bg-white px-3 py-3 text-[15px] leading-relaxed outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-                  disabled={!session || busyAction === "start"}
+                  disabled={!session || busyAction === "start" || completionState !== "active" || Boolean(session.ended_at)}
                 />
                 <button
                   type="submit"
-                  disabled={!session || !draft.trim() || busyAction === "start"}
+                  disabled={!session || !draft.trim() || busyAction === "start" || completionState !== "active" || Boolean(session.ended_at)}
                   className="min-h-20 w-24 rounded-md bg-stone-950 px-3 text-[14px] font-black text-white shadow-sm active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400"
                 >
                   追加
