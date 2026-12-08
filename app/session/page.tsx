@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { DialogueTimer } from "../../lib/dialogue-timer";
+import { ParticipantIdInput } from "./participant-id-input";
 import {
   buildSlotControlDebugState,
   DISCUSSION_TOPIC,
@@ -664,10 +665,10 @@ function SessionPageClient() {
 
         if (requestedSessionId) {
           try {
+            const restored = await fetchSessionDetail(requestedSessionId);
             if (pendingAutoSessionId !== requestedSessionId) {
               await discardUnusedSession(pendingAutoSessionId);
             }
-            const restored = await fetchSessionDetail(requestedSessionId);
             if (!ignore) {
               window.localStorage.removeItem(STORAGE_KEY);
               sessionRef.current = restored.session;
@@ -682,7 +683,9 @@ function SessionPageClient() {
             return;
           } catch (restoreError) {
             if (isSessionNotFoundError(restoreError)) {
-              window.localStorage.removeItem(STORAGE_KEY);
+              if (pendingAutoSessionId === requestedSessionId) {
+                window.localStorage.removeItem(STORAGE_KEY);
+              }
               setStatusText("セッションが見つかりません");
               showTemporaryErrorPrompt({
                 title: "指定したセッションが見つかりません",
@@ -3159,13 +3162,21 @@ async function completeSession() {
                     参加者ID
                   </span>
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <input
-                      ref={idInputRef}
+                    <ParticipantIdInput
+                      inputRef={idInputRef}
                       value={idDraft}
-                      onChange={(event) => handleParticipantIdDraftChange(event.target.value)}
+                      savedCode={session?.participant_code}
+                      onChange={handleParticipantIdDraftChange}
                       onKeyDown={handleIdKeyDown}
-                      placeholder="参加者ID"
-                      className="h-8 min-w-[180px] rounded-md border border-emerald-300 bg-white px-2 text-[13px] font-black text-stone-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100 disabled:text-stone-400"
+                      onSelect={({ id, participantCode }) => {
+                        setIdError("");
+                        if (id === sessionRef.current?.id) {
+                          handleParticipantIdDraftChange(participantCode);
+                        } else {
+                          setBusyAction("start");
+                          window.location.assign(`/session?sessionId=${encodeURIComponent(id)}`);
+                        }
+                      }}
                       disabled={Boolean(busyAction) || dialogueStarted}
                     />
                     <button
