@@ -1,5 +1,7 @@
 # Fixed Smartphone Mic Realtime Implementation
 
+> Historical OpenAI Realtime transport documentation. The smartphone UI now uses local Whisper on the PC. See [local-smartphone-mic.md](./local-smartphone-mic.md) for current setup and behavior. The transcript-save endpoint and PC control events below remain shared.
+
 ## Data Flow
 
 The fixed smartphone microphones use OpenAI Realtime transcription.

@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { waitForPendingTranscriptions } from "../../lib/remote-mic/wait-for-transcripts";
 import { DialogueTimer } from "../../lib/dialogue-timer";
 import { ParticipantIdInput } from "./participant-id-input";
 import {
@@ -1806,6 +1807,19 @@ function SessionPageClient() {
 
     return { ...detail, utterances: persistedUtterances };
   }
+  async function preparePersistedConversation(sessionId: string) {
+    await commitLocalPendingUtterances();
+    const pendingCount = () => Object.values(liveTranscriptsRef.current).filter(
+      (item) => item.sessionId === sessionId && item.status === "partial",
+    ).length;
+    if (pendingCount()) setStatusText("文字起こしの確定を待っています");
+    await waitForPendingTranscriptions({
+      pendingCount,
+      isCurrent: () => sessionRef.current?.id === sessionId,
+      refresh: () => refreshPersistedConversation(sessionId),
+    });
+  }
+
   function showRemoteMicControlError(
     title: string,
     roles: SpeakerRole[],
@@ -1855,6 +1869,7 @@ function SessionPageClient() {
     });
 
     try {
+      await preparePersistedConversation(currentSession.id);
       setRemoteMicControlNotice(null);
       const startResponse = await updateAiSpeechState({
         sessionId: currentSession.id,
@@ -2128,6 +2143,7 @@ function SessionPageClient() {
         return;
       }
 
+      await preparePersistedConversation(actionSessionId);
       setPromptPanel(getPendingPrompt("next_question"));
       setStatusText("質問生成中");
       console.info("[ai question generation started]", {
@@ -2348,6 +2364,7 @@ function SessionPageClient() {
     });
 
     try {
+      await preparePersistedConversation(input.sessionId);
       if (input.updateDepartedTopicSlots) {
         startDepartedTopicSlotUpdate({
           sessionId: input.sessionId,
@@ -2995,6 +3012,7 @@ async function completeSession() {
     setStatusText("議事録生成中");
 
     try {
+      await preparePersistedConversation(session.id);
       const data = await postJson<FinalMinutesResponse>("/api/ai/final-minutes", {
         request_id: requestId,
         session_id: session.id,

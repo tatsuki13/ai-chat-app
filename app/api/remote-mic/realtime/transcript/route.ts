@@ -40,6 +40,7 @@ type FinalTranscriptRequest = {
   finalizedAt?: string;
   eventId?: string;
   model?: string | null;
+  provider: "local-whisper" | "openai-realtime";
   blockedAtCapture: boolean;
   aiPlaybackIdAtCapture?: string | null;
 };
@@ -265,6 +266,7 @@ function parseFinalTranscriptRequest(body: Record<string, unknown> | null):
       finalizedAt,
       eventId: optionalString(body?.eventId),
       model: optionalString(body?.model) ?? null,
+      provider: body?.provider === "local-whisper" ? "local-whisper" : "openai-realtime",
       blockedAtCapture: body.blockedAtCapture,
       aiPlaybackIdAtCapture: optionalString(body?.aiPlaybackIdAtCapture) ?? null,
     },
@@ -320,7 +322,7 @@ async function createRealtimeUtterance(
         topicId: context.topicId,
         topicIndex: context.topicIndex,
         sourceGroupId: input.transcriptId,
-        asrProvider: "openai-realtime",
+        asrProvider: input.provider,
         asrModel: input.model,
         remoteStreamId: input.streamId,
         remoteTranscriptId: input.transcriptId,

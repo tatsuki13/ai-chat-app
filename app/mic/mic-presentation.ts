@@ -50,7 +50,7 @@ export function getMicPresentation(state: MicPageState) {
     return {
       ...base,
       title: stage === "permission" ? "マイクの許可を待っています"
-        : stage === "pc" ? "PCに接続を知らせています" : "音声サービスに接続しています",
+        : stage === "pc" ? "PCに接続を知らせています" : "PCの文字起こしに接続しています",
       detail: stage === "permission" ? "マイクの利用を確認する画面が出たら「許可」を選んでください。" : "このまま少しお待ちください。",
       tone: "pending",
     };
