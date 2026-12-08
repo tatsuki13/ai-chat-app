@@ -100,7 +100,7 @@ export function ParticipantIdInput(props: {
   }
 
   return (
-    <div className="relative min-w-0">
+    <div className="relative w-[180px] max-w-full">
       <input
         ref={props.inputRef}
         role="combobox"
@@ -120,7 +120,7 @@ export function ParticipantIdInput(props: {
         }}
         onKeyDown={handleKeyDown}
         placeholder="参加者ID"
-        className="h-8 min-w-[180px] rounded-md border border-emerald-300 bg-white px-2 text-[13px] font-black text-stone-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100 disabled:text-stone-400"
+        className="block h-8 w-full rounded-md border border-emerald-300 bg-white px-2 text-[13px] font-black text-stone-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100 disabled:text-stone-400"
         disabled={props.disabled}
       />
       {suggestions.length > 0 && (
@@ -128,7 +128,7 @@ export function ParticipantIdInput(props: {
           id={listId}
           role="listbox"
           aria-label="作成済みの参加者ID"
-          className="absolute left-0 top-full z-30 mt-1 max-h-60 w-full overflow-y-auto rounded-md border border-stone-200 bg-white py-1 shadow-lg"
+          className="absolute inset-x-0 top-full z-30 mt-1 max-h-60 overflow-y-auto rounded-md border border-stone-200 bg-white py-1 shadow-lg"
         >
           {suggestions.map((suggestion, index) => (
             <li

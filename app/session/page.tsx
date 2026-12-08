@@ -3157,11 +3157,11 @@ async function completeSession() {
                 <h1 className="truncate text-[22px] font-black leading-tight">
                   プレACPセッション
                 </h1>
-                <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="text-[12px] font-bold text-stone-500">
+                <div className="mt-1 flex min-w-0 flex-wrap items-start gap-2">
+                  <span className="flex h-8 items-center text-[12px] font-bold text-stone-500">
                     参加者ID
                   </span>
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-0 flex-wrap items-start gap-1.5">
                     <ParticipantIdInput
                       inputRef={idInputRef}
                       value={idDraft}
