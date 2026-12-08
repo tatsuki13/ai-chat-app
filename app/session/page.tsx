@@ -12,6 +12,7 @@ import {
 import { useRouter, useSearchParams } from "next/navigation";
 import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 import { DialogueTimer } from "../../lib/dialogue-timer";
+import { getSessionTopicIndex, restoreSessionTimer } from "../../lib/session-topic";
 import { ParticipantIdInput } from "./participant-id-input";
 import {
   buildSlotControlDebugState,
@@ -555,7 +556,6 @@ function SessionPageClient() {
   const pushToTalkPressedRef = useRef(false);
   const pushToTalkStartingRef = useRef(false);
   const pushToTalkActiveRef = useRef(false);
-  const lastSyncedSessionTopicKeyRef = useRef("");
   const sttEnabledRef = useRef(AUDIO_TRANSCRIPTION_ENABLED);
   const voiceInputServiceRef = useRef<SingleMicInputService | null>(null);
   const latestProcessingSlotRevisionRef = useRef<number | null>(null);
@@ -662,6 +662,8 @@ function SessionPageClient() {
     let ignore = false;
 
     async function boot() {
+      // Updating the URL after creating a session must not reinitialize an in-flight start.
+      if (sessionRef.current && (!requestedSessionId || sessionRef.current.id === requestedSessionId)) return;
       try {
         const pendingAutoSessionId = window.localStorage.getItem(STORAGE_KEY);
 
@@ -677,7 +679,7 @@ function SessionPageClient() {
               setSession(restored.session);
               setUtterances(restored.utterances);
               setUtteranceTotal(restored.utterance_count);
-              restoreTopicTiming(restored.session.id);
+              restoreTopicTiming(restored.session);
               setStatusText("保存済み");
               setBusyAction(null);
             }
@@ -711,7 +713,7 @@ function SessionPageClient() {
               setSession(restored.session);
               setUtterances(restored.utterances);
               setUtteranceTotal(restored.utterance_count);
-              restoreTopicTiming(restored.session.id);
+              restoreTopicTiming(restored.session);
               setStatusText("保存済み");
               setBusyAction(null);
             }
@@ -817,6 +819,7 @@ function SessionPageClient() {
       sessionSyncInFlightRef.current = true;
       void fetchSessionDetail(session.id)
         .then((detail) => {
+          if (sessionRef.current?.id !== session.id) return;
           const persistedUtterances = markPersistedUtterances(detail.utterances);
           const currentUtteranceIds = new Set(
             utterancesRef.current.map((utterance) => utterance.id),
@@ -840,6 +843,7 @@ function SessionPageClient() {
           setUtteranceTotal(detail.utterance_count);
         })
         .catch((error) => {
+          if (sessionRef.current?.id !== session.id) return;
           if (!isSessionNotFoundError(error)) return;
 
           if (requestedSessionId === session.id) {
@@ -906,21 +910,11 @@ function SessionPageClient() {
     void refreshDeveloperSlotStates(session.id);
   }, [session?.id, currentTopic.slot_name]);
 
-  useEffect(() => {
-    if (!session?.id || session.ended_at) return;
-
-    void syncSessionCurrentTopic(session.id, currentTopic, currentTopicIndex);
-  }, [session?.id, session?.ended_at, currentTopic.id, currentTopicIndex]);
-
   async function syncSessionCurrentTopic(
     sessionId: string,
     topic: (typeof DISCUSSION_TOPICS)[number],
     topicIndex: number,
   ) {
-    const syncKey = `${sessionId}:${topic.id}:${topicIndex}`;
-    if (lastSyncedSessionTopicKeyRef.current === syncKey) return;
-    lastSyncedSessionTopicKeyRef.current = syncKey;
-
     try {
       const data = await patchJson<{ session: SessionInfo }>(
         `/api/session/${encodeURIComponent(sessionId)}`,
@@ -930,10 +924,10 @@ function SessionPageClient() {
           current_topic_index: topicIndex,
         },
       );
+      if (sessionRef.current?.id !== sessionId) throw new Error("Session changed during topic transition");
       setSession(data.session);
       sessionRef.current = data.session;
     } catch (error) {
-      lastSyncedSessionTopicKeyRef.current = "";
       console.warn("[session topic sync failed]", {
         sessionId,
         topicId: topic.id,
@@ -1116,6 +1110,7 @@ function SessionPageClient() {
         (slot) => slot.slot_name === currentTopic.slot_name,
       ),
       utterances,
+      currentTopicId: currentTopic.id,
     });
 
     if (!reason) return;
@@ -1206,6 +1201,7 @@ function SessionPageClient() {
         topicId: currentTopic.id,
         topicIndex: currentTopicIndex,
       });
+      if (sessionRef.current?.id !== session.id) return;
       setUtterances((current) =>
         [...current, utterance].slice(-MAX_RENDERED_UTTERANCES),
       );
@@ -1213,6 +1209,7 @@ function SessionPageClient() {
       markSessionUsed(session.id);
       setStatusText("保存済み");
     } catch {
+      if (sessionRef.current?.id !== session.id) return;
       setDraft(text);
       setStatusText("保存エラー");
       showTemporaryErrorPrompt({
@@ -1362,11 +1359,11 @@ function SessionPageClient() {
 
       const transcript = data.transcript?.trim();
       if (!transcript) {
+        if (sessionRef.current?.id !== currentSession.id) return;
         setStatusText(data.skipped ? "音声区間をスキップ" : "発話なし");
         return;
       }
 
-      markTopicInteractionStarted(source);
       const utterance = await addUtterance(
         currentSession.id,
         data.speaker ?? normalizeSpeaker(chunk.speaker),
@@ -1379,6 +1376,8 @@ function SessionPageClient() {
           topicIndex: currentTopicIndex,
         },
       );
+      if (sessionRef.current?.id !== currentSession.id) return;
+      markTopicInteractionStarted(source);
       setUtterances((current) =>
         syncUtterancesRef(limitUtteranceState(
           [...current, { ...utterance, persisted: true }].sort(compareUtterancesByTime),
@@ -1389,7 +1388,7 @@ function SessionPageClient() {
       setStatusText("保存済み");
     } catch (error) {
       console.warn("Voice audio transcription failed", error);
-      setAudioInputError("音声入力を確認してください。");
+      if (sessionRef.current?.id === currentSession.id) setAudioInputError("音声入力を確認してください。");
     }
   }
 
@@ -1477,6 +1476,7 @@ function SessionPageClient() {
           },
         );
 
+        if (sessionRef.current?.id !== currentSession.id) return;
         setUtterances((current) => {
           const next = current.map((utterance) =>
             utterance.id === localUtterance.id
@@ -2322,6 +2322,7 @@ function SessionPageClient() {
       current_topic_title: input.fromTopicTitle,
     })
       .then((updateResult) => {
+        if (sessionRef.current?.id !== input.sessionId) return;
         setDeveloperSlotStates(updateResult.slot_states);
         console.info("[topic transition slot update completed]", {
           sessionId: input.sessionId,
@@ -2385,10 +2386,11 @@ function SessionPageClient() {
         }
         await syncSessionCurrentTopic(input.sessionId, input.toTopic, input.fromTopicIndex + 1);
       });
+      if (sessionRef.current?.id !== input.sessionId) return;
       advanceTopic();
       setPromptPanel(createTopicTransitionPrompt(input.toTopic));
       playTopicPrompt(input.toTopic);
-      setStatusText("菫晏ｭ俶ｸ医∩");
+      setStatusText("保存済み");
 
       if (!input.updateDepartedTopicSlots) {
         console.info("[topic transition slot update skipped]", {
@@ -2548,6 +2550,31 @@ function SessionPageClient() {
     }
   }
 
+  function applyFreshSession(created: SessionInfo) {
+    clearPromptRestoreTimeout();
+    pendingSpokenContentRef.current = null;
+    sessionRef.current = created;
+    utterancesRef.current = [];
+    settledLiveTranscriptsRef.current.clear();
+    latestProcessingSlotRevisionRef.current = null;
+    setSession(created);
+    setUtterances([]);
+    setLiveTranscripts({});
+    setUtteranceTotal(0);
+    setDraft("");
+    setDeveloperSlotStates([]);
+    setDeveloperSlotControl(null);
+    setDeveloperSlotClassificationDebug(null);
+    setDeveloperSlotError("");
+    setAiProcessingStatus("idle");
+    setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+    setRemoteMicControlNotice(null);
+    resetTopicTiming();
+    const opening = createOpeningPrompt(DISCUSSION_TOPICS[0]);
+    restorablePromptPanelRef.current = opening;
+    setPromptPanel(opening);
+  }
+
   async function handleNewSession() {
     if (busyAction) return;
 
@@ -2562,20 +2589,9 @@ function SessionPageClient() {
     try {
       await discardUnusedSession(sessionRef.current?.id);
       const created = await startSession();
+      await cancelActiveAiSpeechPlayback();
       window.localStorage.setItem(STORAGE_KEY, created.id);
-      sessionRef.current = created;
-      setSession(created);
-      setUtterances([]);
-      setUtteranceTotal(0);
-      setDraft("");
-      setDeveloperSlotStates([]);
-      setDeveloperSlotControl(null);
-      setDeveloperSlotClassificationDebug(null);
-      setDeveloperSlotError("");
-      resetTopicTiming();
-      setCompletionState("active");
-      setFinalMinutes(null);
-      setCompletionError("");
+      applyFreshSession(created);
       setStatusText("保存済み");
       router.replace("/session");
     } catch {
@@ -2646,24 +2662,15 @@ function SessionPageClient() {
 
     try {
       let workingSession = sessionRef.current;
-      if (!workingSession) {
-        workingSession = await startSession(participantCodeInput);
-        window.localStorage.setItem(STORAGE_KEY, workingSession.id);
-        sessionRef.current = workingSession;
-        setSession(workingSession);
-        setUtterances([]);
-        setUtteranceTotal(0);
-        resetTopicTiming();
-        router.replace("/session");
-      } else if (workingSession.participant_code !== participantCodeInput) {
-        workingSession = await updateSessionParticipantCode(
-          workingSession.id,
-          participantCodeInput,
-        );
-        markSessionUsed(workingSession.id);
-        sessionRef.current = workingSession;
-        setSession(workingSession);
+      if (!workingSession || workingSession.participant_code !== participantCodeInput) {
+        const created = await startSession(participantCodeInput);
+        await cancelActiveAiSpeechPlayback();
+        window.localStorage.setItem(STORAGE_KEY, created.id);
+        applyFreshSession(created);
+        workingSession = created;
+        router.replace(`/session?sessionId=${encodeURIComponent(created.id)}`);
       }
+      const startingTopic = DISCUSSION_TOPICS[getSessionTopicIndex(workingSession)];
       setIsEditingId(false);
       setIdDraft(participantCodeInput);
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
@@ -2688,9 +2695,9 @@ function SessionPageClient() {
       sessionRef.current = updated;
       setSession(updated);
       startTopicTimer("text");
-      setPromptPanel(createOpeningPrompt(currentTopic));
+      setPromptPanel(createOpeningPrompt(startingTopic));
       setStatusText("テーマを読み上げています");
-      void playTopicPrompt(currentTopic).finally(() => {
+      void playTopicPrompt(startingTopic).finally(() => {
         if (sessionRef.current?.id === updated.id) {
           setStatusText("対話を開始してください");
         }
@@ -2774,27 +2781,10 @@ function SessionPageClient() {
 
     try {
       stopVoiceAudioInput();
-      const updated = await updateSessionParticipantCode(session.id, nextId);
-      const updatedSession = {
-        ...session,
-        ...updated,
-      };
-      markSessionUsed(session.id);
-      sessionRef.current = updatedSession;
-      setSession(updatedSession);
-      setUtterances([]);
-      setUtteranceTotal(0);
-      setDraft("");
-      setDeveloperSlotStates([]);
-      setDeveloperSlotControl(null);
-      setDeveloperSlotClassificationDebug(null);
-      setDeveloperSlotError("");
-      resetTopicTiming();
-      setCompletionState("active");
-      setFinalMinutes(null);
-      setCompletionError("");
-      setPromptPanel(createOpeningPrompt());
-      setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+      const updatedSession = await startSession(nextId);
+      await cancelActiveAiSpeechPlayback();
+      window.localStorage.setItem(STORAGE_KEY, updatedSession.id);
+      applyFreshSession(updatedSession);
       setIsEditingId(false);
       setIdDraft("");
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
@@ -2924,15 +2914,17 @@ function SessionPageClient() {
         currentTopic.slot_name,
         options.semantic === true,
       );
+      if (sessionRef.current?.id !== sessionId) return;
       setDeveloperSlotStates(detail.slot_states);
       setDeveloperSlotControl(detail.slot_control ?? null);
       setDeveloperSlotClassificationDebug(null);
     } catch {
+      if (sessionRef.current?.id !== sessionId) return;
       setDeveloperSlotError("slot states unavailable");
       setDeveloperSlotControl(null);
       setDeveloperSlotClassificationDebug(null);
     } finally {
-      setDeveloperSlotLoading(false);
+      if (sessionRef.current?.id === sessionId) setDeveloperSlotLoading(false);
     }
   }
 
@@ -3095,15 +3087,16 @@ async function completeSession() {
     }
   }
 
-  function restoreTopicTiming(sessionId: string) {
+  function restoreTopicTiming(restoredSession: SessionInfo) {
     resetTopicTiming(false);
+    let saved: unknown = null;
     try {
-      const saved = window.localStorage.getItem(`${TIMER_STORAGE_PREFIX}${sessionId}`);
-      if (saved) dialogueTimerRef.current!.restore(JSON.parse(saved));
+      const stored = window.localStorage.getItem(`${TIMER_STORAGE_PREFIX}${restoredSession.id}`);
+      if (stored) saved = JSON.parse(stored);
     } catch {
-      // Invalid or unavailable storage starts a fresh timer.
+      // The server's topic remains available when browser storage is missing or invalid.
     }
-    const snapshot = dialogueTimerRef.current!.snapshot();
+    const snapshot = restoreSessionTimer(dialogueTimerRef.current!, restoredSession, saved);
     setTimerState(snapshot);
     setPromptPanel(createOpeningPrompt(DISCUSSION_TOPICS[snapshot.topicIndex]));
   }
@@ -5095,20 +5088,6 @@ async function startSession(participantCode?: string): Promise<SessionInfo> {
   return data.session;
 }
 
-async function updateSessionParticipantCode(
-  sessionId: string,
-  participantCode: string,
-): Promise<SessionInfo> {
-  const data = await patchJson<{ session: SessionInfo }>(
-    `/api/session/${encodeURIComponent(sessionId)}`,
-    {
-      participant_code: participantCode,
-    },
-  );
-
-  return data.session;
-}
-
 async function startAutoSessionOnce(): Promise<SessionInfo> {
   if (!autoSessionStartPromise) {
     autoSessionStartPromise = startSession().finally(() => {
@@ -5592,6 +5571,7 @@ function limitUtteranceState(utterances: Utterance[]) {
 }
 
 function getTransitionProposalReason(input: {
+  currentTopicId: string;
   decisionTimeElapsed: boolean;
   currentTopicSlot?: SlotState;
   utterances: Utterance[];
@@ -5600,7 +5580,7 @@ function getTransitionProposalReason(input: {
     return "core_slots_completed";
   }
 
-  const latestText = input.utterances.at(-1)?.text ?? "";
+  const latestText = input.utterances.filter((utterance) => utterance.topic_id === input.currentTopicId).at(-1)?.text ?? "";
   if (hasPreferNotToAnswer(latestText)) return "prefer_not_to_answer";
   if (hasNoMoreToAdd(latestText)) return "no_more_to_add";
   if (hasNotConsidered(latestText)) return "not_considered";

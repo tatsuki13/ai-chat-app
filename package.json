@@ -11,6 +11,7 @@
     "test:japanese-api": "node scripts/test-japanese-api.mjs",
     "test:ai-question": "node scripts/test-ai-question.mjs",
     "test:timer": "node scripts/test-dialogue-timer.mjs",
+    "test:topic-lifecycle": "node scripts/test-topic-lifecycle.mjs",
     "test:mic-connection": "node scripts/test-mic-connection.mjs",
     "test:mic-safety": "node scripts/test-mic-safety.mjs",
     "test:mic-ui": "node scripts/test-mic-presentation.mjs",
