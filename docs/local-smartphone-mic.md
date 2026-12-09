@@ -31,17 +31,13 @@ npm run mic:setup
 
 初回または更新時は、接続先データベースに `npx prisma migrate deploy` でマイグレーションを適用してください。PCとスマートフォンのページは同じバージョンで開き直してください。
 
-1つ目のターミナルでローカル文字起こしを起動します。
+Next.jsとローカル文字起こしをまとめて起動します。
 
 ```bash
-npm run mic:local
+npm run dev:mic
 ```
 
-別のターミナルでアプリを起動します。
-
-```bash
-npm run dev
-```
+すでに `npm run dev` でアプリを開発起動している場合は、そのターミナルで Ctrl+C を押してから切り替えてください。`npm run dev:mic` を実行したターミナルで Ctrl+C を押すと、両方のサービスが停止します。Next.js のオプションは `npm run dev:mic -- --port 3001` のように渡せます。
 
 1. PCで `/session` または練習画面を開きます。
 2. 本人用と介護者用のスマートフォンで、それぞれHTTPSの `/mic/elder`、`/mic/caregiver` を開きます。従来のTailscale Serve URLを使用できます。

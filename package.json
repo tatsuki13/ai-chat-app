@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "dev:mic": "node scripts/dev-with-mic.mjs",
     "build": "next build",
     "postinstall": "prisma generate",
     "start": "next start",
