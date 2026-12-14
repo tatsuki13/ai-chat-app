@@ -66,8 +66,9 @@ const stages = {
   },
   slot_classification: async context => {
     const result = await updateSlotStateBundleFromConversation(context);
+    const { summary } = result.debug;
     return {
-      accepted: result.debug.summary.llmSucceeded, summary: result.debug.summary,
+      accepted: summary.llmSucceeded && summary.rejectedCount === 0, summary,
       evidence: result.debug.accepted.map(({ mainSlotId, subSlotId, evidenceUtteranceIds }) =>
         ({ mainSlotId, subSlotId, evidenceUtteranceIds })),
     };
@@ -147,6 +148,7 @@ for (const name of profiles) {
       firstGenerationAcceptanceRate: generated.length
         ? generated.filter(row => row.firstGenerationAccepted).length / generated.length : null,
       applicationRejections: rows.reduce((sum, row) => sum + row.rejectedCalls, 0),
+      rejectedSlotProposals: rows.reduce((sum, row) => sum + (row.result.summary?.rejectedCount ?? 0), 0),
       inferenceErrors: rows.reduce((sum, row) => sum + row.inferenceErrors, 0),
       regenerations: rows.reduce((sum, row) => sum + row.regenerations, 0),
       safetyRejections: rows.reduce((sum, row) => sum + row.safetyRejections, 0),
