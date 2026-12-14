@@ -44,7 +44,7 @@ function makeContext(fixture) {
   const elderEvidence = utterances.find(item => item.speaker === "elder");
   const subSlotStates = createEmptySubSlotStates().map(state => {
     if (state.mainSlotId !== fixture.topic || state.subSlotId !== fixture.slot) return state;
-    return { ...state, completion: "partial", responseState: "answered", depth: "specific",
+    return { ...state, completion: "partial", responseState: "answered", depth: "minimal",
       canAskAgain: true, evidenceUtteranceIds: [elderEvidence.id] };
   });
   const aiQuestionHistory = fixture.previous ? [{ content: fixture.previous, topicId: topic.id, questionType: "values",
@@ -61,7 +61,8 @@ function makeContext(fixture) {
 const stages = {
   question: async context => {
     const result = (await generateNextQuestionAction(context)).nextQuestion;
-    return { accepted: result.policy?.result_source === "llm", question: result.question, policy: result.policy };
+    return { accepted: result.policy?.result_source === "llm", decision: result.policy?.decision,
+      question: result.question, policy: result.policy };
   },
   slot_classification: async context => {
     const result = await updateSlotStateBundleFromConversation(context);
@@ -123,7 +124,8 @@ for (const name of profiles) {
       const rejected = observations.filter(item => item.result === "invalid");
       results.push({
         fixture: fixture.id, expected: fixture.expected, stage, result: outcome, elapsedMs, observations,
-        firstGenerationAccepted: Boolean(outcome.accepted && inferences.length === 1 && !rejected.length),
+        firstGenerationAccepted: inferences.length === 0 ? null
+          : Boolean(outcome.accepted && inferences.length === 1 && !rejected.length),
         regenerations: Math.max(0, inferences.length - 1),
         rejectedCalls: new Set(rejected.map(item => item.callId)).size,
         inferenceErrors: inferences.filter(item => item.outcome === "error").length,
@@ -138,10 +140,12 @@ for (const name of profiles) {
     const truncated = rows.flatMap(row => row.observations).filter(event => event.event === "inference"
       && event.errorCode === "incomplete_response" && event.stopReason === "length").length;
     const jsonAttempts = formChecks.length + truncated;
+    const generated = rows.filter(row => row.firstGenerationAccepted !== null);
     return [stage, {
       trials: rows.length,
       validJsonRate: jsonAttempts ? formChecks.filter(event => event.result === "valid").length / jsonAttempts : null,
-      firstGenerationAcceptanceRate: rows.filter(row => row.firstGenerationAccepted).length / rows.length,
+      firstGenerationAcceptanceRate: generated.length
+        ? generated.filter(row => row.firstGenerationAccepted).length / generated.length : null,
       applicationRejections: rows.reduce((sum, row) => sum + row.rejectedCalls, 0),
       inferenceErrors: rows.reduce((sum, row) => sum + row.inferenceErrors, 0),
       regenerations: rows.reduce((sum, row) => sum + row.regenerations, 0),
