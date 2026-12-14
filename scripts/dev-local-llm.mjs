@@ -17,6 +17,6 @@ console.info("[local evaluation startup]", { profile, database, llm: describeLlm
 const require = createRequire(import.meta.url);
 const hasPort = args.some(arg => arg === "--port" || arg.startsWith("--port=") || arg === "-p");
 const child = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "dev", "--webpack",
-  ...args, "--hostname", "127.0.0.1", ...(hasPort ? [] : ["--port", "3032"])], { stdio: "inherit" });
+  ...args, "--hostname", "127.0.0.1", ...(hasPort ? [] : ["--port", "3000"])], { stdio: "inherit" });
 for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => child.kill(signal));
 child.once("exit", code => { process.exitCode = code ?? 1; });
