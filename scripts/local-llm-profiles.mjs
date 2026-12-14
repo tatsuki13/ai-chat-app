@@ -1,5 +1,5 @@
 const models = {
-  gemma: "gemma4:e4b",
+  gemma: "gemma4:e4b-it-qat",
   swallow: "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M",
   elyza: "hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M",
 };

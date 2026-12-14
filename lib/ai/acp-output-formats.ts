@@ -28,29 +28,40 @@ export function ollamaQuestionOutputSchema(input: {
   candidateIds: string[];
   topicId: string;
   evidenceIds: string[];
+  supportIds: string[];
   classify: boolean;
 }): JsonSchema {
   const evidence = input.evidenceIds.length
     ? { type: "array", items: oneOf(input.evidenceIds) } as const
     : textList;
   const none = { type: "null" } as const;
-  const nextAction = object({
-    type: oneOf(["ask_question", "advance_topic"]),
+  const questionType = oneOf(["experience", "values", "perspective"]);
+  const fields = {
     current_topic_id: oneOf([input.topicId]),
-    selected_slot_id: input.candidateIds.length ? nullable(oneOf(input.candidateIds)) : none,
-    question_type: nullable(oneOf(["experience", "values", "perspective"])),
-    source_type: nullable(oneOf(input.candidateIds.length ? ["utterance", "both", "slot"] : ["utterance"])),
-    evidence_utterance_ids: evidence,
-    support_for_utterance_id: input.evidenceIds.length ? nullable(oneOf(input.evidenceIds)) : none,
+    support_for_utterance_id: input.supportIds.length ? nullable(oneOf(input.supportIds)) : none,
     transition_phrase: oneOf([""]),
-    question: nullable({ type: "string", maxLength: 160 }),
-    decision_reason: oneOf(input.candidateIds.length
-      ? ["question_generated", "no_useful_question"] : ["question_generated", "no_useful_question", "no_eligible_candidate"]),
-    model_reported_reason: { type: "string", maxLength: 100 },
+    model_reported_reason: { type: "string", minLength: 1, maxLength: 100 },
+  } satisfies Record<string, JsonSchema>;
+  const ask = (selected_slot_id: JsonSchema, source_type: JsonSchema) => object({
+    type: oneOf(["ask_question"]), ...fields, selected_slot_id, source_type,
+    question_type: questionType,
+    evidence_utterance_ids: { ...evidence, minItems: 1 },
+    question: { type: "string", minLength: 1, maxLength: 160 },
+    decision_reason: oneOf(["question_generated"]),
+  });
+  const advance = object({
+    type: oneOf(["advance_topic"]), ...fields, selected_slot_id: none,
+    question_type: nullable(questionType), source_type: nullable(oneOf(["utterance", "both", "slot"])),
+    evidence_utterance_ids: evidence, question: none,
+    decision_reason: oneOf(input.candidateIds.length ? ["no_useful_question"] : ["no_useful_question", "no_eligible_candidate"]),
   });
 
   return object({
-    next_action: nextAction,
+    next_action: { anyOf: [
+      ask(none, oneOf(["utterance"])),
+      ...(input.candidateIds.length ? [ask(oneOf(input.candidateIds), oneOf(["both", "slot"]))] : []),
+      advance,
+    ] },
     ...(input.classify ? { slot_updates: classificationList, unmatchedUtteranceIds: textList } : {}),
   });
 }

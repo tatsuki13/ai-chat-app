@@ -681,6 +681,7 @@ export async function updateSlotsAndGenerateNextQuestionAction(
   const ollamaSchema = ollamaQuestionOutputSchema({
     candidateIds: candidates.map(candidate => candidate.subSlotId),
     topicId: topic.id, classify,
+    supportIds: guards.difficulties.filter(difficulty => !difficulty.supported).map(difficulty => difficulty.utteranceId),
     evidenceIds: [...new Set([
       ...payload.unprocessed_utterances, ...payload.recent_context, ...payload.current_topic_context,
       ...payload.evidence_memory.flatMap(item => item.evidenceUtterances),

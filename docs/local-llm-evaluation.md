@@ -14,7 +14,7 @@ OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_
 
 | 起動 | 使用モデル |
 | --- | --- |
-| `npm run dev:gemma` | `gemma4:e4b` |
+| `npm run dev:gemma` | `gemma4:e4b-it-qat` |
 | `npm run dev:swallow` | `hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M` |
 | `npm run dev:elyza` | `hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M` |
 | `npm run dev:llm` | `OLLAMA_DIALOGUE_MODEL` と、必要に応じて `OLLAMA_MINUTES_MODEL` で指定 |
@@ -22,7 +22,7 @@ OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_
 評価前に使うモデルを取得します。複数モデルの取得には時間とディスク容量がかかります。
 
 ```sh
-ollama pull gemma4:e4b
+ollama pull gemma4:e4b-it-qat
 ollama pull hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M
 ollama pull hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M
 ```

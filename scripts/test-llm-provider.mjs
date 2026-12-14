@@ -313,7 +313,8 @@ test("Ollama receives the question schema with the supplied candidate IDs, while
   const f = fixture(t, { LLM_PROVIDER: "ollama" }, () => undefined);
   const { ollamaQuestionOutputSchema } = f.load("lib/ai/acp-output-formats.ts");
   const format = ollamaQuestionOutputSchema({
-    candidateIds: ["hobby_or_joy"], topicId: "current_life_values", evidenceIds: ["utterance-1"], classify: false,
+    candidateIds: ["hobby_or_joy"], topicId: "current_life_values", evidenceIds: ["utterance-1"],
+    supportIds: [], classify: false,
   });
   await f.generate("question", json, { ollamaSchema: format });
   const sent = f.local.find(call => call.path === "/api/chat").payload;
@@ -322,6 +323,19 @@ test("Ollama receives the question schema with the supplied candidate IDs, while
   assert.match(serialized, /model_reported_reason/);
   assert.match(serialized, /hobby_or_joy/);
   assert.match(serialized, /utterance-1/);
+  const action = {
+    type: "ask_question", current_topic_id: "current_life_values", selected_slot_id: null,
+    source_type: "utterance", question_type: "values", evidence_utterance_ids: ["utterance-1"],
+    support_for_utterance_id: null, transition_phrase: "", question: "庭ではどんな時に落ち着きますか？",
+    decision_reason: "question_generated", model_reported_reason: "本人の価値観に沿うため。",
+  };
+  assert.equal(f.llm.matchesLlmSchema({ next_action: action }, format), true);
+  for (const changes of [
+    { selected_slot_id: "hobby_or_joy" }, { model_reported_reason: "" }, { evidence_utterance_ids: [] },
+    { support_for_utterance_id: "utterance-1" },
+  ]) {
+    assert.equal(f.llm.matchesLlmSchema({ next_action: { ...action, ...changes } }, format), false);
+  }
   process.env.LLM_PROVIDER = "openai";
   await f.generate("question", json, { ollamaSchema: format });
   assert.deepEqual(f.openai[0].body.response_format, json);

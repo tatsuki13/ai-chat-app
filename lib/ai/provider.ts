@@ -19,7 +19,9 @@ export type JsonSchema = {
   items?: JsonSchema;
   anyOf?: readonly JsonSchema[];
   enum?: readonly string[];
+  minLength?: number;
   maxLength?: number;
+  minItems?: number;
 };
 type Message = { role: "system" | "user"; content: string };
 export type LlmFormat =
@@ -442,10 +444,12 @@ export function matchesLlmSchema(value: unknown, schema: JsonSchema): boolean {
       return typeof value === "boolean";
     case "string":
       return typeof value === "string" && (!schema.enum || schema.enum.includes(value))
+        && (schema.minLength === undefined || Array.from(value).length >= schema.minLength)
         && (schema.maxLength === undefined || Array.from(value).length <= schema.maxLength);
     case "array": {
       const items = schema.items;
-      return Array.isArray(value) && (!items || value.every(item => matchesLlmSchema(item, items)));
+      return Array.isArray(value) && value.length >= (schema.minItems ?? 0)
+        && (!items || value.every(item => matchesLlmSchema(item, items)));
     }
     case "object": {
       if (!value || typeof value !== "object" || Array.isArray(value)) return false;
