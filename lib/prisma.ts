@@ -1,18 +1,20 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
+import { resolveDatabaseConfig } from "./db-config";
 
 const globalForPrisma = globalThis as unknown as {
-  prisma?: PrismaClient;
+  prisma?: { connectionString: string; client: PrismaClient };
 };
 
-const connectionString = process.env.DATABASE_URL;
+const { connectionString } = resolveDatabaseConfig("app");
+const cached = globalForPrisma.prisma;
 
-if (!connectionString) {
-  throw new Error("DATABASE_URL is not set");
+if (cached && cached.connectionString !== connectionString) {
+  throw new Error("Database connection settings changed; restart the application");
 }
 
 export const prisma =
-  globalForPrisma.prisma ??
+  cached?.client ??
   new PrismaClient({
     adapter: new PrismaPg({ connectionString }),
     log:
@@ -22,5 +24,5 @@ export const prisma =
   });
 
 if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
+  globalForPrisma.prisma = { connectionString, client: prisma };
 }

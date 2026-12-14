@@ -27,9 +27,13 @@
     "mic:setup": "node scripts/local-whisper.mjs --setup",
     "mic:local": "node scripts/local-whisper.mjs",
     "test:mic-local": "node scripts/test-local-mic.mjs",
-    "test:mic-noise": "node scripts/test-speech-filter.mjs"
+    "test:mic-noise": "node scripts/test-speech-filter.mjs",
+    "test:db-config": "node scripts/test-db-config.mjs",
+    "db:test:migrate": "node scripts/migrate-test-db.mjs",
+    "test:local-postgres": "node scripts/test-local-postgres.mjs"
   },
   "dependencies": {
+    "@next/env": "16.2.4",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "next": "16.2.4",
