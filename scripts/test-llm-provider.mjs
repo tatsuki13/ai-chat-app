@@ -246,7 +246,7 @@ test("the minutes JSON Schema check enforces nested fields, enums and additional
   assert.equal(llm.matchesLlmSchema(["unknown"], nested), false);
 });
 
-test("minutes accept a valid Ollama narrative and retain the existing fallback on invalid JSON or schema", async t => {
+test("minutes accept a valid Ollama narrative and retain the local fallback on malformed or unsafe output", async t => {
   let mode = "valid";
   const f = fixture(t, { LLM_PROVIDER: "ollama", LLM_LOCAL_ONLY: "1" }, (path, body) => {
     if (path !== "/api/chat") return;
@@ -256,9 +256,9 @@ test("minutes accept a valid Ollama narrative and retain the existing fallback o
     const narratives = Object.fromEntries(themes.map(id => [id, {
       currentThought: null, background: null, conditions: [], uncertainties: [], tensions: [], confirmationNeeded: [],
     }]));
-    narratives[themes[0]].currentThought = {
-      text: "散歩を続けたい。", sourceUtteranceIds: ["u1"], sourceAspectIds: [],
-    };
+    const text = mode === "new_end_of_life" ? "終末期を意識している。"
+      : mode === "medical_advice" ? "服薬の量を減らしてください。" : "散歩を続けたい。";
+    narratives[themes[0]].currentThought = { text, sourceUtteranceIds: ["u1"], sourceAspectIds: [] };
     return complete(JSON.stringify({
       overall_summary: { core_values: [], cross_theme_connections: [], undecided_things: [] }, narratives,
     }));
@@ -275,13 +275,14 @@ test("minutes accept a valid Ollama narrative and retain the existing fallback o
   assert.equal(valid.json.acp_minutes_llm_meta.source, "ollama");
   assert.equal(valid.json.acp_minutes_llm_meta.narrativeGenerationStatus, "success");
   assert.equal("callId" in valid.json.acp_minutes_llm_meta, false);
-  for (mode of ["bad_json", "bad_schema"]) {
+  for (mode of ["bad_json", "bad_schema", "new_end_of_life", "medical_advice"]) {
     const invalid = await generateFinalMinutes(context);
     assert.equal(invalid.json.acp_minutes_llm_meta.narrativeGenerationStatus, "parse_error");
     assert.equal(invalid.json.acp_minutes_llm_meta.fallbackUsed, true);
+    assert.doesNotMatch(invalid.markdown, /終末期を意識|服薬の量/);
   }
   assert.deepEqual(f.openai, []);
-  assert.doesNotMatch(JSON.stringify(f.logs), /散歩を続けたい|malformed model output/);
+  assert.doesNotMatch(JSON.stringify(f.logs), /散歩を続けたい|malformed model output|終末期を意識|服薬の量/);
 });
 
 
