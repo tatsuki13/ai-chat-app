@@ -31,7 +31,12 @@
     "test:db-config": "node scripts/test-db-config.mjs",
     "db:test:migrate": "node scripts/migrate-test-db.mjs",
     "test:local-postgres": "node scripts/test-local-postgres.mjs",
-    "test:llm-provider": "node scripts/test-llm-provider.mjs"
+    "test:llm-provider": "node scripts/test-llm-provider.mjs",
+    "dev:gemma": "node scripts/dev-local-llm.mjs gemma",
+    "dev:swallow": "node scripts/dev-local-llm.mjs swallow",
+    "dev:elyza": "node scripts/dev-local-llm.mjs elyza",
+    "dev:llm": "node scripts/dev-local-llm.mjs custom",
+    "compare:llm": "node scripts/compare-local-llm.mjs"
   },
   "dependencies": {
     "@next/env": "16.2.4",

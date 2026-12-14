@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { prisma } from "../../../../lib/prisma";
+import { localLlmSessionData } from "../../../../lib/ai/session-profile";
 import {
   clearFixedRemoteMicActiveSession,
   getFixedRemoteMicActiveSession,
@@ -24,6 +25,7 @@ export async function POST() {
 
     const session = await prisma.session.create({
       data: {
+        ...localLlmSessionData(),
         condition: "practice",
         currentTopicId: "practice-animals-1",
         currentTopicIndex: 0,

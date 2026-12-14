@@ -1,5 +1,7 @@
 # ACP対話支援システム
 
+ローカルLLMの起動と合成対話による評価は[ローカルLLM評価の手順](docs/local-llm-evaluation.md)を参照してください。
+
 ## 元の構成に戻す（NeonとOpenAI GPT）
 
 元の構成では、発話や議事録の保存先に既存のNeonを使い、質問生成と議事録生成にはOpenAIの `gpt-6.1-terra` を使います。

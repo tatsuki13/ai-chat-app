@@ -1,3 +1,4 @@
+import { isLocalLlmOnly } from "../../../lib/ai/local-only";
 import { NextResponse } from "next/server";
 import { normalizeConversationSpeaker } from "../../../lib/acp-mvp";
 import { transcribeAudioFile } from "../../../lib/server/transcription/transcribe-audio";
@@ -7,6 +8,10 @@ export const runtime = "nodejs";
 const MIN_AUDIO_BYTES = 512;
 
 export async function POST(request: Request) {
+  if (isLocalLlmOnly()) {
+    return NextResponse.json({ error: "ローカル検証中は外部の音声処理を利用できません。", error_code: "cloud_audio_disabled" }, { status: 503 });
+  }
+
   try {
     const apiKey = process.env.OPENAI_API_KEY;
 

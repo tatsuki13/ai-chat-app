@@ -1,3 +1,4 @@
+import { isLocalLlmOnly } from "../../../../lib/ai/local-only";
 import { NextResponse } from "next/server";
 import { prisma } from "../../../../lib/prisma";
 import { getAiSpeechState } from "../../../../lib/ai/speech-state";
@@ -6,6 +7,10 @@ import { generateReadAloud, ReadAloudError } from "../../../../lib/server/speech
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  if (isLocalLlmOnly()) {
+    return NextResponse.json({ error: "ローカル検証中は外部の音声処理を利用できません。", error_code: "cloud_audio_disabled" }, { status: 503 });
+  }
+
   try {
     const body = await request.json().catch(() => null);
     if (typeof body?.sessionId !== "string" || typeof body?.playbackId !== "string" || typeof body?.text !== "string" || !body.text.trim() || body.text.length > 1500) {

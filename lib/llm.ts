@@ -1,3 +1,5 @@
+import { ollamaQuestionOutputSchema, ollamaSlotClassificationSchema } from "./ai/acp-output-formats";
+import { containsEndOfLifeContent, hasGeneratedTreatmentAdvice, isSafeGeneratedAcpQuestion } from "./ai/acp-output-safety";
 import {
   QUESTION_POLICY_VERSION, buildDialogueGuards, currentParticipantUtterances,
   participantSpeaker, repeatsQuestion, QuestionGenerationError, responseBarrier,
@@ -599,7 +601,7 @@ export async function updateSlotStateBundleFromConversation(
     ),
     { classifications: [], unmatchedUtteranceIds: [] },
     { type: "json_object" },
-    { operation: "slot_classification" },
+    { operation: "slot_classification", ollamaSchema: ollamaSlotClassificationSchema },
   );
   const applied = applySlotClassifications({
     result,
@@ -676,12 +678,21 @@ export async function updateSlotsAndGenerateNextQuestionAction(
     unprocessed_utterances: [],
     sub_slot_definitions: [],
   };
+  const ollamaSchema = ollamaQuestionOutputSchema({
+    candidateIds: candidates.map(candidate => candidate.subSlotId),
+    topicId: topic.id, classify,
+    evidenceIds: [...new Set([
+      ...payload.unprocessed_utterances, ...payload.recent_context, ...payload.current_topic_context,
+      ...payload.evidence_memory.flatMap(item => item.evidenceUtterances),
+    ].map(item => item.id).filter((id): id is string => Boolean(id)))],
+  });
   let lastFailure = "invalid_result";
   for (let attempt = 1; attempt <= AI_QUESTION_LLM_MAX_ATTEMPTS; attempt += 1) {
     const result = await requestJson<AiQuestionWithSlotUpdatesResult>(classify ? SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES : SYSTEM_AI_QUESTION_ONLY,
       { ...payload, ...(attempt > 1 ? { retry_after_validation_failure: { reason: lastFailure, instruction: "Correct the invalid fields. A grounded slotless question or advance_topic is allowed; never force a question." } } : {}) },
       {}, { type: "json_object" }, {
         operation: "question", disableRetries: true, regenerationCount: attempt - 1,
+        ollamaSchema,
         onCall: () => { policy.llm_call_count += 1; },
       });
     try {
@@ -705,7 +716,7 @@ export async function updateSlotsAndGenerateNextQuestionAction(
           acceptedActionType: nextQuestion.no_relevant_followup ? "advance_topic" as const : "ask_question" as const, reason: nextQuestion.reason } };
     } catch (error) {
       lastFailure = error instanceof AiQuestionValidationError ? error.reason : "invalid_result";
-      logLlmValidation(result.__requestMeta?.callId, "question", "invalid");
+      logLlmValidation(result.__requestMeta?.callId, "question", "invalid", lastFailure);
       policy.validation_failures.push(lastFailure);
       if (lastFailure === "missing_api_key") break;
     }
@@ -875,6 +886,9 @@ function normalizeCombinedNextQuestionAction(input: {
   const action = result.next_action;
   if (!action || action.current_topic_id !== topic.id) throw new AiQuestionValidationError("invalid_current_topic");
   if (typeof action.model_reported_reason !== "string" || !action.model_reported_reason.trim()) throw new AiQuestionValidationError("missing_model_reported_reason");
+  if (hasGeneratedTreatmentAdvice(action.model_reported_reason) || containsEndOfLifeContent(action.model_reported_reason)) {
+    throw new AiQuestionValidationError("unsafe_question_content");
+  }
   const policy = { ...input.policy, result_source: "llm" as const, model_reported_reason: action.model_reported_reason.trim() };
   if (action.type === "advance_topic") {
     if (action.question != null || action.selected_slot_id != null) throw new AiQuestionValidationError("invalid_advance_question");
@@ -889,6 +903,10 @@ function normalizeCombinedNextQuestionAction(input: {
   if (!["utterance", "slot", "both"].includes(action.source_type ?? "")) throw new AiQuestionValidationError("invalid_source_type");
   const question = typeof action.question === "string" ? action.question.trim() : "";
   if (!question || looksLikeMultipleQuestions(question)) throw new AiQuestionValidationError("invalid_question_text");
+  if (!isSafeGeneratedAcpQuestion(question)
+      || (typeof action.transition_phrase === "string" && !isSafeGeneratedAcpQuestion(action.transition_phrase))) {
+    throw new AiQuestionValidationError("unsafe_question_content");
+  }
   if (repeatsQuestion(question, [topic.openingQuestion, ...(context.aiQuestionHistory ?? []).map((item) => item.content)]) || isRepeatedQuestion(context.utterances, question, topic.slot_name)) throw new AiQuestionValidationError("repeated_question");
   if (input.policy.question_count >= input.policy.question_limit) throw new AiQuestionValidationError("question_limit_reached");
   const selected = action.selected_slot_id;
@@ -1658,7 +1676,8 @@ export async function generateFinalMinutes(
     buildStructuredMinutesPayload(fallback),
     {},
     finalMinutesResponseFormat,
-    { operation: "minutes" },
+    { operation: "minutes",
+      endOfLifeMentioned: context.utterances.some(utterance => containsEndOfLifeContent(utterance.text)) },
   );
   const requestMeta = result.__requestMeta ?? {
     source: "fallback",
@@ -2143,7 +2162,8 @@ async function requestJson<T>(
   payload: unknown,
   fallback: T,
   format: LlmFormat,
-  options: Pick<Parameters<typeof generateLlm>[0], "operation" | "disableRetries" | "onCall" | "regenerationCount">,
+  { endOfLifeMentioned, ...options }: Pick<Parameters<typeof generateLlm>[0],
+    "operation" | "disableRetries" | "onCall" | "regenerationCount" | "ollamaSchema"> & { endOfLifeMentioned?: boolean },
 ): Promise<T> {
   try {
     const { content, provider, callId } = await generateLlm({
@@ -2157,8 +2177,10 @@ async function requestJson<T>(
     const parsed = parseJson(content);
     const validObject = parsed && typeof parsed === "object" && !Array.isArray(parsed);
     logLlmValidation(callId, "json", validObject ? "valid" : "invalid");
-    const validSchema = format.type !== "json_schema" || matchesLlmSchema(parsed, format.json_schema.schema);
-    if (format.type === "json_schema" && validObject) {
+    const schema = format.type === "json_schema" ? format.json_schema.schema
+      : provider === "ollama" ? options.ollamaSchema : undefined;
+    const validSchema = schema === undefined || matchesLlmSchema(parsed, schema);
+    if (schema && validObject) {
       logLlmValidation(callId, "schema", validSchema ? "valid" : "invalid");
     }
     const validSlots = options.operation !== "slot_classification"
@@ -2166,7 +2188,11 @@ async function requestJson<T>(
     if (options.operation === "slot_classification" && validObject) {
       logLlmValidation(callId, "slots", validSlots ? "valid" : "invalid");
     }
-    const acceptable = validObject && (provider === "openai" || (validSchema && validSlots));
+    const safetyRelevant = options.operation === "minutes" || options.operation === "slot_classification";
+    const unsafe = (safetyRelevant && hasGeneratedTreatmentAdvice(parsed))
+      || (options.operation === "minutes" && !endOfLifeMentioned && containsEndOfLifeContent(parsed));
+    if (unsafe) logLlmValidation(callId, options.operation === "minutes" ? "minutes_content" : "slots", "invalid", "unsafe_generated_content");
+    const acceptable = validObject && !unsafe && (provider === "openai" || (validSchema && validSlots));
 
     return acceptable
       ? attachJsonRequestMeta({ ...fallback, ...parsed } as T, {
@@ -2174,8 +2200,8 @@ async function requestJson<T>(
         })
       : attachJsonRequestMeta(fallback, {
           source: "error", llmSucceeded: false, failureReason: "parse_error",
-          errorMessage: validObject ? "LLM JSON has an invalid structure" : "LLM returned invalid JSON",
-          rawResponse: content, callId,
+          errorMessage: unsafe ? "LLM content was rejected" : validObject ? "LLM JSON has an invalid structure" : "LLM returned invalid JSON",
+          callId,
         });
   } catch (error) {
     const missingKey = error instanceof LlmError && error.code === "missing_api_key";

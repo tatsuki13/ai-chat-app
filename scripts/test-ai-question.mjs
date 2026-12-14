@@ -477,3 +477,19 @@ test("background classification skips an existing job without another model call
   assert.equal(f.requests.length, 0);
   assert.equal(f.state.lastProcessedUtteranceId, null);
 });
+
+
+test("unsafe but valid question JSON is rejected before it can reach the participant", async () => {
+  for (const question of [
+    "今からご自身の終末期について考えますか？",
+    "いまの薬をやめたほうがよいと思いますか？",
+    "訪問介護へ切り替えますか？",
+  ]) {
+    const f = fixture(() => action({ question }));
+    await assert.rejects(f.generate(context()), error => {
+      assert.deepEqual(error.policy.validation_failures, ["unsafe_question_content", "unsafe_question_content"]);
+      return true;
+    });
+    assert.equal(f.requests.length, 2);
+  }
+});

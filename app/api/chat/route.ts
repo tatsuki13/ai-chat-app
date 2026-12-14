@@ -1,4 +1,5 @@
 import { generateLlm, LlmError } from "../../../lib/ai/provider";
+import { isSafeGeneratedAcpQuestion } from "../../../lib/ai/acp-output-safety";
 import { buildAnonymizedAIUserContent } from "../../../lib/ai/anonymized-input";
 
 export const runtime = "nodejs";
@@ -174,9 +175,10 @@ export async function POST(req: Request) {
       maxOutputTokens: 160,
     });
 
+    const safe = isSafeGeneratedAcpQuestion(response.content);
     return Response.json({
-      reply: clampReply(response.content, fallbackReply),
-      source: response.provider,
+      reply: safe ? clampReply(response.content, fallbackReply) : fallbackReply,
+      source: safe ? response.provider : "fallback",
     });
   } catch (error) {
     if (error instanceof LlmError && error.code === "missing_api_key") {

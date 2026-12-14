@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
 import { Agent, request } from "node:http";
 import {
   createOpenAIClient,
@@ -6,17 +7,19 @@ import {
   getDialogueOpenAIModel,
   getMinutesOpenAIModel,
 } from "./client";
+import { isLocalLlmOnly } from "./local-only";
 
 type Purpose = "dialogue" | "minutes";
 type Provider = "openai" | "ollama";
-type JsonSchema = {
-  type?: "object" | "array" | "string" | "null";
+export type JsonSchema = {
+  type?: "object" | "array" | "string" | "boolean" | "null";
   properties?: Readonly<Record<string, JsonSchema>>;
   required?: readonly string[];
   additionalProperties?: false;
   items?: JsonSchema;
   anyOf?: readonly JsonSchema[];
   enum?: readonly string[];
+  maxLength?: number;
 };
 type Message = { role: "system" | "user"; content: string };
 export type LlmFormat =
@@ -28,6 +31,7 @@ type Generation = {
   operation: "question" | "slot_classification" | "slot_debug" | "minutes" | "moderator";
   messages: Message[];
   format: LlmFormat;
+  ollamaSchema?: JsonSchema;
   maxOutputTokens?: number;
   disableRetries?: boolean;
   regenerationCount?: number;
@@ -41,14 +45,15 @@ type Metrics = {
   inputProcessingMs?: number;
   outputGenerationMs?: number;
   ollamaTotalMs?: number;
+  stopReason?: "stop" | "length";
 };
 
 type ErrorCode = "invalid_config" | "cloud_disabled" | "missing_api_key" | "timeout"
   | "connection_failed" | "http_error" | "invalid_response" | "incomplete_response"
-  | "nonlocal_model" | "unload_failed";
+  | "nonlocal_model" | "model_revision_changed" | "unload_failed";
 
 export class LlmError extends Error {
-  constructor(public readonly code: ErrorCode, public readonly status?: number, detail?: string) {
+  constructor(public readonly code: ErrorCode, public readonly status?: number, detail?: string, public readonly metrics?: Metrics) {
     super(`LLM ${code}${detail ? `: ${detail}` : ""}`);
   }
 }
@@ -63,10 +68,11 @@ function resolveProvider(purpose: Purpose): Provider {
 }
 
 function localOnly() {
-  const value = process.env.LLM_LOCAL_ONLY?.trim();
-  if (!value || value === "0" || value === "false") return false;
-  if (value === "1" || value === "true") return true;
-  throw new LlmError("invalid_config", undefined, "LLM_LOCAL_ONLY must be 0 or 1");
+  try {
+    return isLocalLlmOnly();
+  } catch {
+    throw new LlmError("invalid_config", undefined, "LLM_LOCAL_ONLY must be 0 or 1");
+  }
 }
 
 function ollamaModel(purpose: Purpose) {
@@ -109,6 +115,11 @@ function ollamaOptions(purpose: Purpose) {
     think: think === "true" ? true : think === "false" ? false : think,
     keepAlive: Number.isFinite(seconds) ? seconds : keepAlive,
     temperature: numberSetting("TEMPERATURE", 0.2, value => value >= 0),
+    maxOutputTokens: numberSetting("MAX_OUTPUT_TOKENS", purpose === "minutes" ? 3072 : 1536,
+      value => Number.isSafeInteger(value) && value > 0),
+    ...(purpose === "dialogue" ? {
+      questionMaxOutputTokens: numberSetting("QUESTION_MAX_OUTPUT_TOKENS", 512, value => Number.isSafeInteger(value) && value > 0),
+    } : {}),
     numCtx: numberSetting("NUM_CTX", purpose === "minutes" ? 8192 : 4096, value => Number.isSafeInteger(value) && value > 0),
     timeoutMs: numberSetting("TIMEOUT_MS", purpose === "minutes" ? 300000 : 60000,
       value => Number.isSafeInteger(value) && value > 0 && value <= 2147483647),
@@ -116,6 +127,51 @@ function ollamaOptions(purpose: Purpose) {
 }
 
 const ollamaOrigin = "http://127.0.0.1:11434";
+
+export function describeLlmConfiguration() {
+  const localOnlyMode = localOnly();
+  function describe(purpose: Purpose) {
+    const target = resolveTarget(purpose);
+    if (localOnlyMode && target.provider !== "ollama") throw new LlmError("cloud_disabled");
+    if (target.provider === "ollama") {
+      const digest = process.env[`ACP_OLLAMA_${purpose.toUpperCase()}_DIGEST`];
+      return { ...target, host: ollamaOrigin, ...(digest ? { digest } : {}), ...ollamaOptions(purpose) };
+    }
+    const url = new URL(process.env.OPENAI_BASE_URL || "https://api.openai.com/v1");
+    return { ...target, host: url.origin };
+  }
+  return {
+    localOnly: localOnlyMode, dialogue: describe("dialogue"), minutes: describe("minutes"), promptProfile: "common",
+  };
+}
+
+export function getLocalLlmSessionProfile() {
+  if (!localOnly() || (!process.env.ACP_OLLAMA_DIALOGUE_DIGEST && !process.env.ACP_OLLAMA_MINUTES_DIGEST)) return null;
+  const config = describeLlmConfiguration();
+  return {
+    fingerprint: createHash("sha256").update(JSON.stringify(config)).digest("hex"),
+    ...config,
+  };
+}
+
+type RunTrace = {
+  requestId?: string;
+  sessionId?: string;
+  collect?: (event: Record<string, unknown>) => void;
+};
+const trace = new AsyncLocalStorage<RunTrace>();
+
+export function withLlmTrace<T>(details: RunTrace, run: () => T): T {
+  return trace.run({ ...trace.getStore(), ...details }, run);
+}
+
+function logLlmEvent(event: "inference" | "validation", fields: Record<string, unknown>, failed = false) {
+  const details = trace.getStore();
+  const row = { event, requestId: details?.requestId, sessionId: details?.sessionId, ...fields };
+  if (failed) console.warn("[llm inference]", row);
+  else console.info(`[llm ${event}]`, row);
+  details?.collect?.(row);
+}
 const loopbackAgent = new Agent({ keepAlive: true });
 
 type OllamaResponse = {
@@ -131,15 +187,16 @@ type OllamaResponse = {
   prompt_eval_duration?: number;
   eval_duration?: number;
   total_duration?: number;
+  models?: { name?: string; model?: string; digest?: string; size?: number; size_vram?: number }[];
 };
 
-async function ollamaPost(path: "/api/chat" | "/api/show" | "/api/generate", payload: object, signal: AbortSignal) {
-  const body = JSON.stringify(payload);
+async function ollamaRequest(path: "/api/chat" | "/api/show" | "/api/generate" | "/api/ps" | "/api/tags", payload: object | undefined, signal: AbortSignal) {
+  const body = payload && JSON.stringify(payload);
   // Use a dedicated loopback connection with no redirect or proxy handling.
   return new Promise<OllamaResponse>((resolve, reject) => {
     const req = request(new URL(path, ollamaOrigin), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+      method: body ? "POST" : "GET",
+      ...(body ? { headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } } : {}),
       agent: loopbackAgent,
       signal,
     }, async response => {
@@ -185,7 +242,7 @@ async function runQueued<T>(signal: AbortSignal, operation: () => Promise<T>) {
 }
 
 async function ensureLocalModel(model: string, signal: AbortSignal) {
-  const info = await ollamaPost("/api/show", { model }, signal);
+  const info = await ollamaRequest("/api/show", { model }, signal);
   if (info.remote_model || info.remote_host || !info.model_info
       || typeof info.model_info !== "object" || Array.isArray(info.model_info)
       || Object.keys(info.model_info).length === 0) {
@@ -201,6 +258,41 @@ function ms(ns?: number) {
   return typeof ns === "number" ? numeric(ns / 1e6) : undefined;
 }
 
+function modelDigest(models: OllamaResponse["models"], model: string) {
+  const tagged = (model.includes(":") ? model : `${model}:latest`).toLowerCase();
+  return models?.find(row => (row.name ?? row.model)?.toLowerCase() === tagged)?.digest;
+}
+
+export async function inspectLocalLlmModels() {
+  const profile = describeLlmConfiguration();
+  if (!profile.localOnly) throw new LlmError("invalid_config", undefined, "local-only mode is required");
+  for (const model of new Set([profile.dialogue.model, profile.minutes.model])) {
+    await ensureLocalModel(`${model}:local`, AbortSignal.timeout(5000));
+  }
+  const { models } = await ollamaRequest("/api/tags", undefined, AbortSignal.timeout(5000));
+  const dialogue = modelDigest(models, profile.dialogue.model);
+  const minutes = modelDigest(models, profile.minutes.model);
+  if (!dialogue || !minutes) throw new LlmError("invalid_response", undefined, "installed model digest unavailable");
+  return { dialogue, minutes };
+}
+
+export async function sampleOllamaMemory() {
+  const response = await ollamaRequest("/api/ps", undefined, AbortSignal.timeout(5000));
+  return (response.models ?? []).map(item => ({
+    model: item.name ?? item.model ?? null, loadedBytes: numeric(item.size) ?? null,
+    deviceBytes: numeric(item.size_vram) ?? null,
+  }));
+}
+
+function isCompleteJsonObject(content: string) {
+  try {
+    const value: unknown = JSON.parse(content);
+    return Boolean(value && typeof value === "object" && !Array.isArray(value));
+  } catch {
+    return false;
+  }
+}
+
 async function generateOllama(input: Generation, purpose: Purpose, model: string, enforceLocal: boolean) {
   const reference = (name: string) => enforceLocal ? `${name}:local` : name;
   const settings = ollamaOptions(purpose);
@@ -209,12 +301,17 @@ async function generateOllama(input: Generation, purpose: Purpose, model: string
   return runQueued(signal, async () => {
     const queueMs = Math.round(performance.now() - queuedAt);
     await ensureLocalModel(reference(model), signal);
+    const expectedDigest = process.env[`ACP_OLLAMA_${purpose.toUpperCase()}_DIGEST`];
+    if (expectedDigest) {
+      const { models } = await ollamaRequest("/api/tags", undefined, signal);
+      if (modelDigest(models, model) !== expectedDigest) throw new LlmError("model_revision_changed");
+    }
     const previous = ollamaState.model;
     if (previous && previous !== model) {
       // Omit prompt and send keep_alive:0 to release the old model before loading the new one.
       try {
         await ensureLocalModel(reference(previous), signal);
-        const unloaded = await ollamaPost("/api/generate", { model: reference(previous), stream: false, keep_alive: 0 }, signal);
+        const unloaded = await ollamaRequest("/api/generate", { model: reference(previous), stream: false, keep_alive: 0 }, signal);
         if (!unloaded.done || unloaded.done_reason !== "unload") throw new LlmError("unload_failed");
       } catch (error) {
         if (!(error instanceof LlmError && error.status === 404)) throw error;
@@ -224,23 +321,21 @@ async function generateOllama(input: Generation, purpose: Purpose, model: string
     ollamaState.model = model;
     const { format } = input;
     input.onCall?.();
-    const data = await ollamaPost("/api/chat", {
+    const data = await ollamaRequest("/api/chat", {
       model: reference(model),
       messages: input.messages,
       stream: false,
-      ...(format.type === "text" ? {} : { format: format.type === "json_object" ? "json" : format.json_schema.schema }),
+      ...(format.type === "text" ? {} : { format: format.type === "json_object" ? input.ollamaSchema ?? "json" : format.json_schema.schema }),
       options: {
         temperature: settings.temperature,
         num_ctx: settings.numCtx,
-        ...(input.maxOutputTokens === undefined ? {} : { num_predict: input.maxOutputTokens }),
+        num_predict: input.maxOutputTokens ?? (input.operation === "question"
+          ? settings.questionMaxOutputTokens ?? settings.maxOutputTokens : settings.maxOutputTokens),
       },
       think: settings.think,
       keep_alive: settings.keepAlive,
     }, signal);
     if (data.remote_model || data.remote_host) throw new LlmError("nonlocal_model");
-    const content = data.message?.content;
-    if (!data.done || data.done_reason === "length") throw new LlmError("incomplete_response");
-    if (typeof content !== "string") throw new LlmError("invalid_response");
     const metrics: Metrics = {
       inputTokens: numeric(data.prompt_eval_count),
       outputTokens: numeric(data.eval_count),
@@ -248,7 +343,15 @@ async function generateOllama(input: Generation, purpose: Purpose, model: string
       inputProcessingMs: ms(data.prompt_eval_duration),
       outputGenerationMs: ms(data.eval_duration),
       ollamaTotalMs: ms(data.total_duration),
+      stopReason: data.done_reason === "stop" || data.done_reason === "length" ? data.done_reason : undefined,
     };
+    const content = data.message?.content;
+    if (!data.done) throw new LlmError("incomplete_response", undefined, undefined, metrics);
+    if (typeof content !== "string") throw new LlmError("invalid_response", undefined, undefined, metrics);
+    // Some local runtimes continue emitting whitespace after closing the JSON object.
+    if (data.done_reason === "length" && (format.type === "text" || !isCompleteJsonObject(content))) {
+      throw new LlmError("incomplete_response", undefined, undefined, metrics);
+    }
     return { content, metrics, queueMs };
   });
 }
@@ -287,14 +390,27 @@ function safeError(error: unknown) {
   return new LlmError(name === "APIConnectionTimeoutError" ? "timeout" : "connection_failed");
 }
 
+function logMetrics(metrics?: Metrics) {
+  return {
+    modelLoadMs: metrics?.modelLoadMs ?? null, inputProcessingMs: metrics?.inputProcessingMs ?? null,
+    outputGenerationMs: metrics?.outputGenerationMs ?? null, inputTokens: metrics?.inputTokens ?? null,
+    outputTokens: metrics?.outputTokens ?? null, ollamaTotalMs: metrics?.ollamaTotalMs ?? null,
+    stopReason: metrics?.stopReason ?? null,
+  };
+}
+
 export async function generateLlm(input: Generation) {
   const startedAt = performance.now();
   const callId = randomUUID();
   const purpose = input.operation === "minutes" ? "minutes" : "dialogue";
+  const promptVersion = createHash("sha256").update(JSON.stringify(
+    input.messages.filter(message => message.role === "system").map(message => message.content),
+  )).digest("hex").slice(0, 16);
   let provider: Provider | undefined;
   let model: string | undefined;
   const log = () => ({
-    callId, provider, model, operation: input.operation, format: input.format.type,
+    callId, provider, model, operation: input.operation,
+    format: provider === "ollama" && input.ollamaSchema ? "json_schema" : input.format.type, promptVersion,
     regenerationCount: input.regenerationCount ?? 0, durationMs: Math.round(performance.now() - startedAt),
   });
   try {
@@ -303,14 +419,15 @@ export async function generateLlm(input: Generation) {
     if (enforceLocal && provider !== "ollama") throw new LlmError("cloud_disabled");
     const result = provider === "ollama" ? await generateOllama(input, purpose, model, enforceLocal)
       : await generateOpenAI(input, purpose, model);
-    console.info("[llm inference]", { ...log(), outcome: "received", ...result.metrics,
-      queueMs: "queueMs" in result ? result.queueMs : undefined });
+    logLlmEvent("inference", { ...log(), outcome: "received", errorCode: null,
+      ...logMetrics(result.metrics), queueMs: "queueMs" in result ? result.queueMs : null });
     return { content: result.content, provider, callId };
   } catch (error) {
     const failure = safeError(error);
-    console.warn("[llm inference]", {
+    logLlmEvent("inference", {
       ...log(), outcome: "error", errorCode: failure.code, status: failure.status, errorMessage: failure.message,
-    });
+      ...logMetrics(failure.metrics),
+    }, true);
     throw failure;
   }
 }
@@ -321,8 +438,11 @@ export function matchesLlmSchema(value: unknown, schema: JsonSchema): boolean {
   switch (schema.type) {
     case "null":
       return value === null;
+    case "boolean":
+      return typeof value === "boolean";
     case "string":
-      return typeof value === "string" && (!schema.enum || schema.enum.includes(value));
+      return typeof value === "string" && (!schema.enum || schema.enum.includes(value))
+        && (schema.maxLength === undefined || Array.from(value).length <= schema.maxLength);
     case "array": {
       const items = schema.items;
       return Array.isArray(value) && (!items || value.every(item => matchesLlmSchema(item, items)));
@@ -340,6 +460,6 @@ export function matchesLlmSchema(value: unknown, schema: JsonSchema): boolean {
 }
 
 export function logLlmValidation(callId: string | undefined, stage: "json" | "question" | "slots" | "schema" | "minutes_content",
-  result: "valid" | "invalid" | "unsupported" | "not_available") {
-  if (callId) console.info("[llm validation]", { callId, stage, result });
+  result: "valid" | "invalid" | "unsupported" | "not_available", reason?: string) {
+  if (callId) logLlmEvent("validation", { callId, stage, result, reason });
 }

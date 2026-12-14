@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, test } from "node:test";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
+import { configureLocalLlm } from "./local-llm-profiles.mjs";
 
 const originalEnv = { ...process.env };
 const queueKey = Symbol.for("acp.ollama.inference");
@@ -24,7 +25,7 @@ const complete = (content = '{"value":"ok"}') => ({ done: true, message: { conte
 
 function fixture(t, env = {}, respond = () => complete()) {
   for (const key of Object.keys(process.env)) {
-    if (/^(LLM_|OLLAMA_|OPENAI_|FINAL_MINUTES_OPENAI_)/.test(key)) delete process.env[key];
+    if (/^(ACP_OLLAMA_|LLM_|OLLAMA_|OPENAI_|FINAL_MINUTES_OPENAI_)/.test(key)) delete process.env[key];
   }
   Object.assign(process.env, { OPENAI_API_KEY: "secret-key", ...env });
   const openai = [];
@@ -54,13 +55,13 @@ function fixture(t, env = {}, respond = () => complete()) {
       Agent: class {},
       request(url, options, receive) {
         assert.equal(url.origin, "http://127.0.0.1:11434");
-        assert.equal(options.method, "POST");
-        assert.equal(options.headers.Authorization, undefined);
+        assert.equal(options.method, ["/api/tags", "/api/ps"].includes(url.pathname) ? "GET" : "POST");
+        assert.equal(options.headers?.Authorization, undefined);
         const req = new EventEmitter();
         options.signal.addEventListener("abort", () => req.emit("error", new Error("aborted")), { once: true });
         req.end = async body => {
           const path = url.pathname;
-          const payload = JSON.parse(body);
+          const payload = body ? JSON.parse(body) : undefined;
           local.push({ path, payload });
           try {
             const result = await respond(path, payload);
@@ -124,9 +125,9 @@ test("Ollama maps all formats and settings and logs metrics without private cont
   assert.equal(chats[0].format, undefined);
   assert.equal(chats[0].options.num_predict, 160);
   assert.deepEqual(chats[1], { model: "qwen3.5:4b:local", messages, stream: false, format: "json",
-    options: { temperature: 0.2, num_ctx: 4096 }, think: false, keep_alive: "5m" });
+    options: { temperature: 0.2, num_ctx: 4096, num_predict: 512 }, think: false, keep_alive: "5m" });
   assert.deepEqual(chats[2], { model: "qwen3.5:9b:local", messages, stream: false, format: schema,
-    options: { temperature: 0.1, num_ctx: 12288 }, think: true, keep_alive: "2m" });
+    options: { temperature: 0.1, num_ctx: 12288, num_predict: 3072 }, think: true, keep_alive: "2m" });
   assert.deepEqual(f.openai, []);
   const metrics = f.logs.find(([label, fields]) => label === "[llm inference]" && fields.regenerationCount === 1)[1];
   assert.deepEqual([metrics.inputTokens, metrics.outputTokens, metrics.modelLoadMs, metrics.inputProcessingMs,
@@ -140,7 +141,8 @@ test("classification completes before unload; another dialogue generation waits 
   const running = new Promise(resolve => { started = resolve; });
   const generation = new Promise(resolve => { release = resolve; });
   const chatOrder = [];
-  const f = fixture(t, { LLM_PROVIDER: "ollama" }, async (path, { model }) => {
+  const f = fixture(t, { LLM_PROVIDER: "ollama", OLLAMA_DIALOGUE_MODEL: "qwen3.5:4b",
+    OLLAMA_MINUTES_MODEL: "qwen3.5:9b" }, async (path, { model }) => {
     if (path === "/api/chat" || path === "/api/generate") chatOrder.push([path, model]);
     if (path === "/api/chat" && chatOrder.length === 1) {
       started();
@@ -177,7 +179,7 @@ test("remote alias, cloud tag, HTTP errors, redirects, broken bodies and incompl
     if (path === "/api/chat") {
       if (fault === "connection") throw new Error(messages[0].content);
       if (fault === "broken") return { raw: "not JSON" };
-      if (fault === "incomplete") return { ...complete(), done_reason: "length" };
+      if (fault === "incomplete") return { ...complete('{"value":'), done_reason: "length" };
       return { status: fault, error: messages[0].content };
     }
   });
@@ -226,7 +228,8 @@ test("timeout covers HTTP and the queue; expired queued work never reaches the d
 });
 
 test("a failed unload prevents the next model from being loaded", async t => {
-  const f = fixture(t, { LLM_PROVIDER: "ollama" }, path => path === "/api/generate" ? { done: true } : undefined);
+  const f = fixture(t, { LLM_PROVIDER: "ollama", OLLAMA_DIALOGUE_MODEL: "qwen3.5:4b",
+    OLLAMA_MINUTES_MODEL: "qwen3.5:9b" }, path => path === "/api/generate" ? { done: true } : undefined);
   await f.generate("question", json);
   await assert.rejects(f.generate("minutes", structured), { code: "unload_failed" });
   assert.equal(f.local.filter(call => call.path === "/api/chat").length, 1);
@@ -279,4 +282,89 @@ test("minutes accept a valid Ollama narrative and retain the existing fallback o
   }
   assert.deepEqual(f.openai, []);
   assert.doesNotMatch(JSON.stringify(f.logs), /散歩を続けたい|malformed model output/);
+});
+
+
+test("a session created for one local model cannot resume on another model or on OpenAI", t => {
+  const f = fixture(t, { LLM_PROVIDER: "ollama", LLM_LOCAL_ONLY: "1", OLLAMA_DIALOGUE_MODEL: "gemma4:e4b",
+    ACP_OLLAMA_DIALOGUE_DIGEST: "installed-digest" });
+  const { localLlmSessionData, assertSessionLlmProfile } = f.load("lib/ai/session-profile.ts");
+  const metadata = localLlmSessionData().aiActionEvents.create.metadata;
+  assert.doesNotThrow(() => assertSessionLlmProfile(metadata));
+  assert.throws(() => assertSessionLlmProfile(null), /profile mismatch/);
+  process.env.ACP_OLLAMA_DIALOGUE_DIGEST = "updated-digest";
+  assert.throws(() => assertSessionLlmProfile(metadata), /profile mismatch/);
+  process.env.ACP_OLLAMA_DIALOGUE_DIGEST = "installed-digest";
+  process.env.OLLAMA_DIALOGUE_MODEL = "sample:8b";
+  assert.throws(() => assertSessionLlmProfile(metadata), /profile mismatch/);
+  delete process.env.ACP_OLLAMA_DIALOGUE_DIGEST;
+  assert.doesNotThrow(() => assertSessionLlmProfile(null));
+  assert.throws(() => assertSessionLlmProfile(metadata), /profile mismatch/);
+  process.env.LLM_LOCAL_ONLY = "0";
+  process.env.LLM_PROVIDER = "openai";
+  assert.throws(() => assertSessionLlmProfile(metadata), /profile mismatch/);
+  assert.doesNotThrow(() => assertSessionLlmProfile(null));
+  assert.deepEqual(f.openai, []);
+});
+
+
+test("Ollama receives the question schema with the supplied candidate IDs, while OpenAI retains JSON mode", async t => {
+  const f = fixture(t, { LLM_PROVIDER: "ollama" }, () => undefined);
+  const { ollamaQuestionOutputSchema } = f.load("lib/ai/acp-output-formats.ts");
+  const format = ollamaQuestionOutputSchema({
+    candidateIds: ["hobby_or_joy"], topicId: "current_life_values", evidenceIds: ["utterance-1"], classify: false,
+  });
+  await f.generate("question", json, { ollamaSchema: format });
+  const sent = f.local.find(call => call.path === "/api/chat").payload;
+  assert.deepEqual(sent.format, format);
+  const serialized = JSON.stringify(sent.format);
+  assert.match(serialized, /model_reported_reason/);
+  assert.match(serialized, /hobby_or_joy/);
+  assert.match(serialized, /utterance-1/);
+  process.env.LLM_PROVIDER = "openai";
+  await f.generate("question", json, { ollamaSchema: format });
+  assert.deepEqual(f.openai[0].body.response_format, json);
+});
+
+
+test("a token cap accepts only already complete structured content", async t => {
+  const f = fixture(t, { LLM_PROVIDER: "ollama" }, path =>
+    path === "/api/chat" ? { ...complete('{"value":"ok"}   '), done_reason: "length" } : undefined);
+  assert.equal(JSON.parse((await f.generate("question", json)).content).value, "ok");
+  await assert.rejects(f.generate("moderator", text), { code: "incomplete_response" });
+});
+
+
+test("all evaluation launch profiles force local DB, Ollama and no usable OpenAI key", () => {
+  for (const [profile, label] of [["gemma", "gemma4:"], ["swallow", "Swallow-8B"], ["elyza", "ELYZA-JP-8B"]]) {
+    Object.assign(process.env, { DB_PROVIDER: "neon", LLM_DIALOGUE_PROVIDER: "openai",
+      OPENAI_API_KEY: "fixture", OLLAMA_MINUTES_MODEL: "other-model:1" });
+    configureLocalLlm(profile);
+    assert.equal(process.env.DB_PROVIDER, "local");
+    assert.equal(process.env.DB_LOCAL_ONLY, "1");
+    assert.equal(process.env.LLM_DIALOGUE_PROVIDER, "ollama");
+    assert.equal(process.env.LLM_MINUTES_PROVIDER, "ollama");
+    assert.equal(process.env.LLM_LOCAL_ONLY, "1");
+    assert.equal(process.env.OPENAI_API_KEY, "");
+    assert.ok(process.env.OLLAMA_DIALOGUE_MODEL.includes(label));
+    assert.equal(process.env.OLLAMA_MINUTES_MODEL, process.env.OLLAMA_DIALOGUE_MODEL);
+  }
+  process.env.OLLAMA_DIALOGUE_MODEL = "arbitrary:3b";
+  process.env.OLLAMA_MINUTES_MODEL = "arbitrary:8b";
+  configureLocalLlm("custom");
+  assert.equal(process.env.OLLAMA_DIALOGUE_MODEL, "arbitrary:3b");
+  assert.equal(process.env.OLLAMA_MINUTES_MODEL, "arbitrary:8b");
+});
+
+test("the preflight pins installed digests and changed weights cannot be used under the same tag", async t => {
+  let digest = "local-original";
+  const f = fixture(t, { LLM_PROVIDER: "ollama", LLM_LOCAL_ONLY: "1",
+    OLLAMA_DIALOGUE_MODEL: "gemma4:e4b", OLLAMA_MINUTES_MODEL: "gemma4:e4b" }, path =>
+    path === "/api/tags" ? { models: [{ name: "gemma4:e4b", digest }] } : undefined);
+  const installed = await f.llm.inspectLocalLlmModels();
+  assert.deepEqual(installed, { dialogue: "local-original", minutes: "local-original" });
+  process.env.ACP_OLLAMA_DIALOGUE_DIGEST = installed.dialogue;
+  digest = "local-replaced";
+  await assert.rejects(f.generate("question", json), { code: "model_revision_changed" });
+  assert.equal(f.local.some(call => call.path === "/api/chat"), false);
 });

@@ -1,3 +1,4 @@
+import { withLlmTrace } from "../../../../lib/ai/provider";
 import { NextResponse } from "next/server";
 import { updateSlotsForTopic } from "../../../../lib/server/slot-processing";
 
@@ -14,14 +15,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "session_id is required" }, { status: 400 });
     }
 
-    const result = await updateSlotsForTopic({
+    const result = await withLlmTrace({ sessionId }, () => updateSlotsForTopic({
       sessionId,
       topicId: optionalString(body.current_topic_id ?? body.currentTopicId),
       currentTopic: optionalString(body.current_topic ?? body.currentTopic),
       currentTopicTitle: optionalString(
         body.current_topic_title ?? body.currentTopicTitle,
       ),
-    });
+    }));
 
     return NextResponse.json({
       outcome: result.outcome,

@@ -2,7 +2,7 @@ import { QUESTION_POLICY_VERSION, QuestionGenerationError } from "../ai/question
 import { randomUUID } from "crypto";
 import type { Prisma } from "@prisma/client";
 import { resolveDiscussionTopic, toJsonValue } from "../acp-mvp";
-import { getDialogueLlmModel } from "../ai/provider";
+import { getDialogueLlmModel, withLlmTrace } from "../ai/provider";
 import { logAIIntervention } from "../ai/intervention-log";
 import { prisma } from "../prisma";
 import { generateQuestionFromSavedSlotsForTopic } from "./slot-processing";
@@ -100,14 +100,14 @@ export async function generateAiQuestionForTopic(input: {
       historyMs,
     });
     const questionStartedAt = Date.now();
-    const slotUpdate = await generateQuestionFromSavedSlotsForTopic({
+    const slotUpdate = await withLlmTrace({ requestId: input.requestId, sessionId: input.sessionId }, () => generateQuestionFromSavedSlotsForTopic({
       sessionId: input.sessionId,
       topicId: topic.id,
       currentTopic: input.currentTopic ?? topic.slot_name,
       currentTopicTitle: input.currentTopicTitle ?? topic.title,
       currentTopicQuestionCount: aiQuestionHistory.length,
       aiQuestionHistory,
-    });
+    }));
     const questionMs = Date.now() - questionStartedAt;
     logAiQuestionServerStage("question_generation_result", {
       requestId: input.requestId,

@@ -2,6 +2,7 @@ import { DIALOGUE_PROTOCOL_VERSION, QUESTION_POLICY_VERSION } from "../../../../
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../../../../lib/prisma";
+import { localLlmSessionData } from "../../../../lib/ai/session-profile";
 import { DISCUSSION_TOPICS } from "../../../../lib/acp-mvp";
 import { createInitialSlotStates } from "../../../../lib/acp-store";
 
@@ -33,6 +34,7 @@ export async function POST(request: Request) {
 
     const session = await prisma.session.create({
       data: {
+        ...localLlmSessionData(),
         protocolVersion: DIALOGUE_PROTOCOL_VERSION,
         aiPolicyVersion: QUESTION_POLICY_VERSION,
         participantCode,
