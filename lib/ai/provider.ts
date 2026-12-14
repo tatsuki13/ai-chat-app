@@ -189,7 +189,7 @@ type OllamaResponse = {
   prompt_eval_duration?: number;
   eval_duration?: number;
   total_duration?: number;
-  models?: { name?: string; model?: string; digest?: string; size?: number; size_vram?: number }[];
+  models?: { name?: string; model?: string; digest?: string; size?: number; size_vram?: number; context_length?: number }[];
 };
 
 async function ollamaRequest(path: "/api/chat" | "/api/show" | "/api/generate" | "/api/ps" | "/api/tags", payload: object | undefined, signal: AbortSignal) {
@@ -283,7 +283,22 @@ export async function sampleOllamaMemory() {
   return (response.models ?? []).map(item => ({
     model: item.name ?? item.model ?? null, loadedBytes: numeric(item.size) ?? null,
     deviceBytes: numeric(item.size_vram) ?? null,
+    contextLength: numeric(item.context_length) ?? null,
+    gpuAllocationPercent: item.size && typeof item.size_vram === "number"
+      ? Math.round(item.size_vram / item.size * 10000) / 100 : null,
   }));
+}
+
+export async function unloadEvaluationModel(model: string) {
+  if (!localOnly()) throw new LlmError("invalid_config");
+  const signal = AbortSignal.timeout(15000);
+  await runQueued(signal, async () => {
+    await ensureLocalModel(`${model}:local`, signal);
+    const response = await ollamaRequest("/api/generate",
+      { model: `${model}:local`, stream: false, keep_alive: 0 }, signal);
+    if (!response.done || response.done_reason !== "unload") throw new LlmError("unload_failed");
+    if (ollamaState.model === model) ollamaState.model = undefined;
+  });
 }
 
 function isCompleteJsonObject(content: string) {

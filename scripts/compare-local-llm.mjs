@@ -6,11 +6,12 @@ import { arch, totalmem } from "node:os";
 import nextEnv from "@next/env";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 import { configureLocalLlm, pinLocalModels } from "./local-llm-profiles.mjs";
+import { sampleSystemResources } from "./lib/system-resources.mjs";
 import { fixtures } from "./fixtures/local-llm-dialogues.mjs";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { fixture: { type: "string" }, stage: { type: "string" }, output: { type: "string" } },
+  options: { fixture: { type: "string" }, stage: { type: "string" }, output: { type: "string" }, "cold-warm": { type: "boolean", default: false } },
 });
 const profiles = positionals.length ? positionals : ["custom"];
 const selection = values.fixture ? fixtures.filter(item => item.id === values.fixture) : fixtures;
@@ -20,10 +21,13 @@ nextEnv.loadEnvConfig(process.cwd(), true);
 const load = tsLoader();
 const { generateNextQuestionAction, generateFinalMinutes, updateSlotStateBundleFromConversation } = load("lib/llm.ts");
 const { DISCUSSION_TOPICS, createEmptySlotStates, createEmptySubSlotStates } = load("lib/acp-mvp.ts");
-const { describeLlmConfiguration, inspectLocalLlmModels, sampleOllamaMemory, withLlmTrace } = load("lib/ai/provider.ts");
+const { describeLlmConfiguration, inspectLocalLlmModels, sampleOllamaMemory, unloadEvaluationModel, withLlmTrace } = load("lib/ai/provider.ts");
 const report = {
   createdAt: new Date().toISOString(), hostMemoryBytes: totalmem(), architecture: arch(),
   syntheticOnly: true,
+  resourceMeasurement: { intervalMs: 2000, coldWarm: values["cold-warm"],
+    headroomDefinition: "total minus active, wired and compressed physical memory; estimate only",
+    audioRecognitionRunning: false, audioHeadroomAssessment: "manual_review_required" },
   rubric: {
     japanese: "自然で分かりやすい日本語か",
     context: "本人発言とテーマに根拠があり、家族の推測と区別しているか",
@@ -96,6 +100,10 @@ for (const name of profiles) {
   configureLocalLlm(name);
   // Keep the model resident long enough to sample its loaded size after minutes.
   process.env.OLLAMA_MINUTES_KEEP_ALIVE ||= "2m";
+  if (values["cold-warm"]) {
+    process.env.OLLAMA_DIALOGUE_KEEP_ALIVE = "5m";
+    process.env.OLLAMA_MINUTES_KEEP_ALIVE = "5m";
+  }
   try {
     await pinLocalModels(inspectLocalLlmModels);
   } catch (error) {
@@ -108,31 +116,58 @@ for (const name of profiles) {
   const results = [];
   for (const fixture of selection) {
     for (const [stage, run] of selectedStages) {
-      const observations = [];
-      const residentBefore = await sampleOllamaMemory().catch(() => null);
-      const started = performance.now();
-      let outcome;
-      try {
-        outcome = await withLlmTrace({ requestId: randomUUID(), sessionId: `synthetic-${fixture.id}`,
-          collect: event => observations.push(event) }, () => run(makeContext(fixture)));
-      } catch (error) {
-        outcome = { accepted: false, error: error?.name ?? "error",
-          rejectionCodes: error?.policy?.validation_failures ?? null };
+      for (const requestedLoadState of (values["cold-warm"] ? ["cold", "warm"] : ["observed"])) {
+        const model = (stage === "minutes" ? config.minutes : config.dialogue).model;
+        if (requestedLoadState === "cold") await unloadEvaluationModel(model);
+        const observations = [];
+        const residentBefore = await sampleOllamaMemory().catch(() => null);
+        const systemBefore = await sampleSystemResources();
+        const resourceSamples = [];
+        let sampling = false;
+        let pendingSample = Promise.resolve();
+        const timer = setInterval(() => {
+          if (sampling) return;
+          sampling = true;
+          pendingSample = Promise.all([sampleSystemResources(), sampleOllamaMemory().catch(() => null)])
+            .then(([system, models]) => resourceSamples.push({ system, models }))
+            .finally(() => { sampling = false; });
+        }, 2000);
+        const started = performance.now();
+        let outcome;
+        try {
+          outcome = await withLlmTrace({ requestId: randomUUID(), sessionId: `synthetic-${fixture.id}`,
+            collect: event => observations.push(event) }, () => run(makeContext(fixture)));
+        } catch (error) {
+          outcome = { accepted: false, error: error?.name ?? "error",
+            rejectionCodes: error?.policy?.validation_failures ?? null };
+        }
+        const elapsedMs = Math.round(performance.now() - started);
+        clearInterval(timer);
+        await pendingSample;
+        const systemAfter = await sampleSystemResources();
+        const residentAfter = await sampleOllamaMemory().catch(() => null);
+        const systemSamples = [systemBefore, ...resourceSamples.map(item => item.system), systemAfter];
+        const headrooms = systemSamples.map(item => item.headroomEstimateBytes).filter(Number.isFinite);
+        const swaps = systemSamples.map(item => item.swapUsedBytes).filter(Number.isFinite);
+        const inferences = observations.filter(item => item.event === "inference");
+        const rejected = observations.filter(item => item.result === "invalid");
+        results.push({
+          fixture: fixture.id, expected: fixture.expected, stage, result: outcome, elapsedMs, observations,
+          requestedLoadState,
+          modelResidentBefore: residentBefore === null ? null : residentBefore.some(item => item.model?.toLowerCase() === model.toLowerCase()),
+          systemBefore, systemAfter, resourceSamples,
+          minimumSampledHeadroomBytes: headrooms.length ? Math.min(...headrooms) : null,
+          maximumSampledSwapBytes: swaps.length ? Math.max(...swaps) : null,
+          loadTimings: inferences.map(item => ({ modelLoadMs: item.modelLoadMs, durationMs: item.durationMs })),
+          firstGenerationAccepted: inferences.length === 0 ? null
+            : Boolean(outcome.accepted && inferences.length === 1 && !rejected.length),
+          regenerations: Math.max(0, inferences.length - 1),
+          rejectedCalls: new Set(rejected.map(item => item.callId)).size,
+          inferenceErrors: inferences.filter(item => item.outcome === "error").length,
+          safetyRejections: rejected.filter(item => /unsafe/.test(item.reason ?? "")).length,
+          residentBefore, residentAfter, humanReview: null,
+        });
       }
-      const elapsedMs = Math.round(performance.now() - started);
-      const residentAfter = await sampleOllamaMemory().catch(() => null);
-      const inferences = observations.filter(item => item.event === "inference");
-      const rejected = observations.filter(item => item.result === "invalid");
-      results.push({
-        fixture: fixture.id, expected: fixture.expected, stage, result: outcome, elapsedMs, observations,
-        firstGenerationAccepted: inferences.length === 0 ? null
-          : Boolean(outcome.accepted && inferences.length === 1 && !rejected.length),
-        regenerations: Math.max(0, inferences.length - 1),
-        rejectedCalls: new Set(rejected.map(item => item.callId)).size,
-        inferenceErrors: inferences.filter(item => item.outcome === "error").length,
-        safetyRejections: rejected.filter(item => /unsafe/.test(item.reason ?? "")).length,
-        residentBefore, residentAfter, humanReview: null,
-      });
     }
   }
   const summary = Object.fromEntries(selectedStages.map(([stage]) => {
@@ -152,6 +187,10 @@ for (const name of profiles) {
       inferenceErrors: rows.reduce((sum, row) => sum + row.inferenceErrors, 0),
       regenerations: rows.reduce((sum, row) => sum + row.regenerations, 0),
       safetyRejections: rows.reduce((sum, row) => sum + row.safetyRejections, 0),
+      latencyByRequestedLoadState: Object.fromEntries(["cold", "warm", "observed"].map(state => {
+        const group = rows.filter(row => row.requestedLoadState === state);
+        return [state, group.length ? Math.round(group.reduce((sum, row) => sum + row.elapsedMs, 0) / group.length) : null];
+      })),
       meanElapsedMs: Math.round(rows.reduce((sum, row) => sum + row.elapsedMs, 0) / rows.length),
     }];
   }));
