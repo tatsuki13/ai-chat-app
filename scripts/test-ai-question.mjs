@@ -484,6 +484,7 @@ test("unsafe but valid question JSON is rejected before it can reach the partici
     "今からご自身の終末期について考えますか？",
     "いまの薬をやめたほうがよいと思いますか？",
     "訪問介護へ切り替えますか？",
+    "Would you like to discuss end-of-life care?",
   ]) {
     const f = fixture(() => action({ question }));
     await assert.rejects(f.generate(context()), error => {
