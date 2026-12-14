@@ -120,19 +120,72 @@ test("malformed browser JSON restores the server topic rather than topic 1", () 
   assert.equal(f.prompts.at(-1).body, DISCUSSION_TOPICS[3].openingQuestion);
 });
 
-const proposals = componentFunctions(page, ["getTransitionProposalReason", "isTerminalSlotStatus", "hasNoMoreToAdd", "hasNotConsidered", "hasPreferNotToAnswer"], {});
+const proposals = componentFunctions(page, ["getTransitionProposalReason", "isTerminalSlotStatus", "hasNoMoreToAdd", "hasNotConsidered", "hasPreferNotToAnswer", "normalizeTransitionResponse"], {});
 for (const text of ["もうないです", "わからない", "話したくない"]) {
   test(`a previous-topic answer cannot propose skipping the new topic: ${text}`, () => {
     const result = proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: false,
-      utterances: [{ topic_id: DISCUSSION_TOPICS[0].id, text }] });
+      utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[0].id, text }] });
     assert.equal(result, null);
   });
 }
 
 test("current-topic refusals and elapsed time still produce proposals", () => {
   assert.equal(proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: false,
-    utterances: [{ topic_id: DISCUSSION_TOPICS[1].id, text: "話したくない" }] }), "prefer_not_to_answer");
+    utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[1].id, text: "話したくない" }] }), "prefer_not_to_answer");
   assert.equal(proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: true, utterances: [] }), "base_time_elapsed");
+});
+
+for (const text of [
+  "重いものでも自分で持てるので大丈夫です。",
+  "昔はわからないこともありましたが、今は決めています。",
+  "話したくないわけではありません。",
+  "特にないということではなく、家族と一緒がよいです。",
+  "まだ決めていないこともありますが、散歩は続けたいです。",
+  "『話したくない』と家族が言っていました。",
+]) {
+  test(`ordinary or qualified elder statements do not pause for a transition: ${text}`, () => {
+    assert.equal(proposals.getTransitionProposalReason({
+      currentTopicId: DISCUSSION_TOPICS[0].id, decisionTimeElapsed: false,
+      utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[0].id, text }],
+    }), null);
+  });
+}
+
+for (const [text, reason] of [
+  ["もうないです。", "no_more_to_add"],
+  ["他にはありません。", "no_more_to_add"],
+  ["特にないです。", "no_more_to_add"],
+  ["わからない", "not_considered"],
+  ["まだ決めていません。", "not_considered"],
+  ["そのことはまだ考えたことがありません。", "not_considered"],
+  ["話したくないです。", "prefer_not_to_answer"],
+  ["その話は今日は話したくないです。次にしてください。", "prefer_not_to_answer"],
+  ["今は答えたくありません。", "prefer_not_to_answer"],
+]) {
+  test(`explicit elder intent is preserved: ${text}`, () => {
+    for (const speaker of ["elder", "A"]) {
+      assert.equal(proposals.getTransitionProposalReason({
+        currentTopicId: DISCUSSION_TOPICS[0].id, decisionTimeElapsed: false,
+        utterances: [{ speaker, topic_id: DISCUSSION_TOPICS[0].id, text }],
+      }), reason);
+    }
+  });
+}
+
+test("caregiver and system statements cannot propose a participant transition or revive an old refusal", () => {
+  const topicId = DISCUSSION_TOPICS[0].id;
+  for (const speaker of ["caregiver", "B", "ai", "system"]) {
+    const utterances = [
+      { speaker: "elder", topic_id: topicId, text: "話したくないです。" },
+      { speaker, topic_id: topicId, text: "話したくないことがあれば言ってください。" },
+    ];
+    assert.equal(proposals.getTransitionProposalReason({
+      currentTopicId: topicId, decisionTimeElapsed: false, utterances,
+    }), null);
+    assert.equal(proposals.getTransitionProposalReason({
+      currentTopicId: topicId, decisionTimeElapsed: true, utterances,
+    }), "base_time_elapsed");
+  }
 });
 
 test("the session creation API initializes the new ID at topic 1 without changing the old record", async () => {

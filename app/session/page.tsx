@@ -5591,7 +5591,10 @@ function getTransitionProposalReason(input: {
     return "core_slots_completed";
   }
 
-  const latestText = input.utterances.filter((utterance) => utterance.topic_id === input.currentTopicId).at(-1)?.text ?? "";
+  // Only the latest response in this topic may express the participant's intent.
+  // Do not fall back to an older refusal after another speaker has responded.
+  const latest = input.utterances.filter((utterance) => utterance.topic_id === input.currentTopicId).at(-1);
+  const latestText = latest?.speaker === "elder" || latest?.speaker === "A" ? latest.text : "";
   if (hasPreferNotToAnswer(latestText)) return "prefer_not_to_answer";
   if (hasNoMoreToAdd(latestText)) return "no_more_to_add";
   if (hasNotConsidered(latestText)) return "not_considered";
@@ -5704,17 +5707,19 @@ function isTerminalSlotStatus(status: unknown) {
 }
 
 function hasNoMoreToAdd(text: string) {
-  return /特にない|もうない|ほかにはない|他にはない|大丈夫/.test(text);
+  return /^(?:(?:ほか|他)に(?:は)?|追加で(?:は)?|これ以上(?:は)?)?(?:特に(?:は)?(?:ない|ありません)|もう(?:ない|ありません)|(?:ほか|他)には(?:ない|ありません)|ありません|ないです)(?:です|ですね|ですかね|と思います)?$/.test(normalizeTransitionResponse(text));
 }
 
 function hasNotConsidered(text: string) {
-  return /分からない|わからない|考えたことがない|まだ決めていない|言葉にできない/.test(
-    text,
-  );
+  return /^(?:(?:今|いま|現時点|まだ)(?:は)?|(?:その|この)(?:こと|話|件)(?:について)?は)*(?:分からない|わからない|分かりません|わかりません|考えたことがない|考えたことがありません|決めていない|決めていません|言葉にできない|言葉にできません|保留にしたい)(?:です|ですね|と思います)?$/.test(normalizeTransitionResponse(text));
 }
 
 function hasPreferNotToAnswer(text: string) {
-  return /話したくない|答えたくない|言いたくない/.test(text);
+  return /^(?:(?:今|いま|今日)(?:は)?|(?:その|この)(?:こと|話|件)(?:について)?は)*(?:話したくない|話したくありません|答えたくない|答えたくありません|言いたくない|言いたくありません|聞かないでください)(?:です|ですね|と思います)?(?:[。.!！](?:次にしてください|次の話にしてください))?$/.test(normalizeTransitionResponse(text));
+}
+
+function normalizeTransitionResponse(text: string) {
+  return text.normalize("NFKC").replace(/\s+/gu, "").replace(/[。.!！]+$/u, "");
 }
 
 function proposalReasonLabel(reason: ProposalReason) {
