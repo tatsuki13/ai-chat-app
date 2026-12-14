@@ -277,8 +277,8 @@ type StoredFinalMinutes = {
 };
 
 type UpdateSlotsResponse = {
-  outcome?: "updated" | "already_current" | "no_utterances" | "in_progress";
-  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress";
+  outcome?: "updated" | "already_current" | "no_utterances" | "in_progress" | "deferred";
+  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress" | "deferred";
   slot_states: SlotState[];
   sub_slot_states: DeveloperSubSlotState[];
   slot_control?: SlotControlDebugState;
@@ -377,7 +377,7 @@ type AiQuestionResponse = {
   reason?: string;
   error_code?: string;
   in_progress?: boolean;
-  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress";
+  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress" | "deferred";
   slot_states?: SlotState[];
   sub_slot_states?: DeveloperSubSlotState[];
   slot_control?: SlotControlDebugState | null;

@@ -1,5 +1,6 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { generateAiQuestionForTopic } from "../../../../lib/server/ai-question";
+import { updateSlotsForTopic } from "../../../../lib/server/slot-processing";
 
 export const runtime = "nodejs";
 
@@ -28,6 +29,32 @@ export async function POST(request: Request) {
       ),
     });
 
+    // Next keeps this work alive after sending the response, including if the browser leaves.
+    // Failures leave the cursor unchanged and can be retried by the next update/finalization.
+    if (result.request_status === "completed" && !("idempotent_replay" in result && result.idempotent_replay)) {
+      after(async () => {
+        const startedAt = Date.now();
+        try {
+          const classification = await updateSlotsForTopic({
+            sessionId,
+            waitForExisting: false,
+            topicId: optionalString(body.current_topic_id ?? body.currentTopicId),
+            currentTopic: optionalString(body.current_topic ?? body.currentTopic),
+            currentTopicTitle: optionalString(body.current_topic_title ?? body.currentTopicTitle),
+          });
+          console.info("[ai background classification completed]", {
+            requestId, sessionId, outcome: classification.outcome,
+            durationMs: Date.now() - startedAt,
+            processedUtteranceCount: classification.processedUtteranceIds.length,
+          });
+        } catch (error) {
+          console.error("[ai background classification failed]", {
+            requestId, sessionId, durationMs: Date.now() - startedAt,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+      });
+    }
     return NextResponse.json(result);
   } catch (error) {
     const errorDetails = classifyAiQuestionError(error);

@@ -14,6 +14,7 @@ import {
   saveSubSlotStates,
 } from "../acp-store";
 import {
+  generateNextQuestionAction,
   updateSlotStateBundleFromConversation,
   updateSlotsAndGenerateNextQuestionAction,
 } from "../ai/slot-state";
@@ -28,7 +29,8 @@ export type SlotUpdateOutcome =
   | "updated"
   | "already_current"
   | "no_utterances"
-  | "in_progress";
+  | "in_progress"
+  | "deferred";
 
 export async function updateSlotsForAllTopics(input: {
   sessionId: string;
@@ -64,12 +66,21 @@ export async function updateSlotsForAllTopics(input: {
   };
 }
 
-export async function updateSlotsForTopic(input: {
+type SlotUpdateInput = {
   sessionId: string;
   topicId?: string | null;
   currentTopic?: string | null;
   currentTopicTitle?: string | null;
-}) {
+  waitForExisting?: boolean;
+};
+
+export async function updateSlotsForTopic(input: SlotUpdateInput) {
+  let result = await updateSlotsForTopicOnce(input);
+  while (result === null) result = await updateSlotsForTopicOnce(input);
+  return result;
+}
+
+async function updateSlotsForTopicOnce(input: SlotUpdateInput) {
   const requestedAt = new Date();
   const topic = resolveDiscussionTopic(input.topicId ?? input.currentTopic ?? undefined);
   const context = await getSessionContext(input.sessionId);
@@ -129,11 +140,14 @@ export async function updateSlotsForTopic(input: {
   });
 
   if (!claimed) {
-    const completedState = await waitForSlotProcessingRange({
+    const completedState = input.waitForExisting === false ? null : await waitForSlotProcessingRange({
       sessionId: input.sessionId,
       topicId: topic.id,
       rangeEndUtteranceId: rangeEndUtterance.id,
+      acceptReady: true,
     });
+    // The other job may cover an older snapshot. Reload and classify any remaining speech.
+    if (completedState) return null;
     const refreshedContext = await getSessionContext(input.sessionId);
     const slotControl = buildSlotControlDebugState({
       slots: refreshedContext.slotStates,
@@ -142,16 +156,13 @@ export async function updateSlotsForTopic(input: {
     });
 
     return {
-      outcome: completedState ? "already_current" : "in_progress",
+      outcome: "in_progress" as const,
       slotStates: refreshedContext.slotStates,
       subSlotStates: refreshedContext.subSlotStates,
       slotControl,
       slotClassificationDebug: null,
-      processingState: completedState
-        ? toProcessingStateResponse(completedState)
-        : toProcessingStateResponse(existingState),
-      processedThroughUtteranceId:
-        completedState?.lastProcessedUtteranceId ?? existingState.lastProcessedUtteranceId,
+      processingState: toProcessingStateResponse(existingState),
+      processedThroughUtteranceId: existingState.lastProcessedUtteranceId,
       processedUtteranceIds: [] as string[],
     };
   }
@@ -294,6 +305,55 @@ export async function updateSlotsForTopic(input: {
   } finally {
     stopLease();
   }
+}
+
+// Read a snapshot without taking the classification lease or persisting derived slot state.
+// A classifier may be running; questions must not wait for its completion.
+export async function generateQuestionFromSavedSlotsForTopic(input: {
+  sessionId: string;
+  topicId?: string | null;
+  currentTopic?: string | null;
+  currentTopicTitle?: string | null;
+  aiQuestionHistory?: QuestionHistoryItem[];
+  currentTopicQuestionCount?: number;
+}) {
+  const topic = resolveDiscussionTopic(input.topicId ?? input.currentTopic ?? undefined);
+  const context = await getSessionContext(input.sessionId);
+  const state = await prisma.slotProcessingState.findUnique({
+    where: { sessionId_topicId: { sessionId: input.sessionId, topicId: topic.id } },
+  });
+  const pending = getUnprocessedSlotUtterances(getTopicUtterances(context.utterances, topic.id), state?.lastProcessedUtteranceId);
+  const bundle = await generateNextQuestionAction({
+    ...context,
+    sessionId: input.sessionId,
+    participantCode: context.session.participantCode,
+    currentTopic: topic.slot_name,
+    currentTopicTitle: input.currentTopicTitle ?? topic.title,
+    aiQuestionHistory: input.aiQuestionHistory,
+    currentTopicQuestionCount: input.currentTopicQuestionCount,
+  });
+  if (!isUsableQuestionGenerationResult(bundle.nextQuestion, bundle.nextActionDebug)) {
+    throw new Error("ai_question_no_usable_result");
+  }
+  const processingState = toProcessingStateResponse(state ?? {
+    processingStatus: "idle", lastProcessedUtteranceId: null, lastProcessedAt: null,
+    slotRevision: 0, processingStartedAt: null, processingFinishedAt: null,
+    lastError: null, retryCount: 0,
+  });
+  return {
+    outcome: (pending.length ? "deferred" : "already_current") as SlotUpdateOutcome,
+    participantCode: context.session.participantCode,
+    slotStates: context.slotStates,
+    subSlotStates: context.subSlotStates,
+    slotControl: buildSlotControlDebugState({ slots: context.slotStates, currentTopic: topic.slot_name, subSlotStates: context.subSlotStates }),
+    slotClassificationDebug: null,
+    processingState,
+    topicProcessingState: processingState,
+    processedThroughUtteranceId: state?.lastProcessedUtteranceId ?? null,
+    processedUtteranceIds: [] as string[],
+    nextQuestion: bundle.nextQuestion,
+    nextActionDebug: bundle.nextActionDebug,
+  };
 }
 
 export async function generateQuestionAndUpdateSlotsForTopic(input: {
@@ -648,6 +708,7 @@ async function waitForSlotProcessingRange(input: {
   sessionId: string;
   topicId: string;
   rangeEndUtteranceId: string;
+  acceptReady?: boolean;
 }) {
   const deadline = Date.now() + SLOT_PROCESSING_TIMEOUT_MS;
 
@@ -664,7 +725,7 @@ async function waitForSlotProcessingRange(input: {
 
     if (
       state?.processingStatus === "ready" &&
-      state.lastProcessedUtteranceId === input.rangeEndUtteranceId
+      (input.acceptReady || state.lastProcessedUtteranceId === input.rangeEndUtteranceId)
     ) {
       return state;
     }
