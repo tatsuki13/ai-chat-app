@@ -6,13 +6,34 @@
 
 | 変数 | 用途 |
 | --- | --- |
-| `DB_PROVIDER` | `local` または `neon`。未設定時は `neon` |
-| `DB_LOCAL_ONLY` | `1` で `DB_PROVIDER=local` を要求。既定値は `0` |
+| `DB_PROVIDER` | `local` または `neon`。未設定時は `local` |
+| `DB_LOCAL_ONLY` | `1` で `DB_PROVIDER=local` を要求。既定値はローカルで `1`、Neonで `0` |
 | `LOCAL_DATABASE_URL` | アプリとCLIが共用するローカルURL。ホストは `127.0.0.1`。追加パラメーターは `schema=public` と `sslmode=disable` に対応 |
 | `DATABASE_URL` | 従来のNeon接続URL。アプリではプール経由のURLを使用 |
 | `DATABASE_URL_UNPOOLED` | Prisma CLI用のNeon直接接続URL。未設定時は従来どおり `DATABASE_URL` を使用 |
 
 シェルからエクスポートした設定は Next.js の環境変数ファイルより優先されます。Prisma CLIも同じ読み込み順を使います。開発では既定の開発環境、`NODE_ENV=production` のCLIでは本番用ファイルが選ばれます。接続先を変更した後はアプリを再起動してください。起動時の `[app startup]` とCLIの `[prisma target]` には、プロバイダー・ホスト・ポート・DB名・ローカル専用フラグが表示されます。アプリ側は対話用と議事録用のLLMプロバイダー設定も表示します。
+
+## 日常利用のローカルDB
+
+日常利用には、テスト用の `acp_test` と分けたローカルDBを用意します。例えば、PG17を `127.0.0.1:55433` で起動し、非管理者のアプリ用ロール `acp_local_app` を所有者として `acp_local` を作成します。テスト用と同じSCRAM認証の設定を使い、データディレクトリは一時ディレクトリの外に置きます。
+
+DBブランチのGit管理外の `.env.local` に設定します。通常起動でもローカルURLの設定が必要です。以前の `DATABASE_URL` だけが残っていた場合は、起動時に `LOCAL_DATABASE_URL is not set` が表示されます。
+
+```dotenv
+DB_PROVIDER=local
+DB_LOCAL_ONLY=1
+LOCAL_DATABASE_URL=postgresql://acp_local_app:<URLエンコード済みのパスワード>@127.0.0.1:55433/acp_local?schema=public
+```
+
+ブランチの作業ディレクトリで `npx prisma migrate status` を実行し、Prismaが `127.0.0.1:55433/acp_local` を表示することを確認します。空のDBでは未適用マイグレーションが表示されます。その後、マイグレーションを適用してアプリを起動します。
+
+```sh
+npx prisma migrate deploy
+npm run dev -- --hostname 127.0.0.1 --port 3031
+```
+
+`[app startup]` に `provider: 'local'`、`database: 'acp_local'`、`localOnly: true` が表示されていれば、その起動中のACPから登録される発話はこのDBに保存されます。
 
 ## テスト用クラスタを作る
 

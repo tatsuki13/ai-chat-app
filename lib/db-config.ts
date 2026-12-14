@@ -4,12 +4,12 @@ export function resolveDatabaseConfig(
   consumer: "app" | "cli",
   env: Environment = process.env,
 ) {
-  const provider = env.DB_PROVIDER?.trim().toLowerCase() || "neon";
+  const provider = env.DB_PROVIDER?.trim().toLowerCase() || "local";
   if (provider !== "neon" && provider !== "local") {
     throw new Error("DB_PROVIDER must be neon or local");
   }
 
-  const localOnlyValue = env.DB_LOCAL_ONLY?.trim().toLowerCase() || "0";
+  const localOnlyValue = env.DB_LOCAL_ONLY?.trim().toLowerCase() || (provider === "local" ? "1" : "0");
   if (!["0", "1", "false", "true"].includes(localOnlyValue)) {
     throw new Error("DB_LOCAL_ONLY must be 0, 1, false, or true");
   }

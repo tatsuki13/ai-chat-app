@@ -10,12 +10,23 @@ const local = "postgresql://test:private@127.0.0.1:55432/acp_test?schema=public"
 const localEnv = { DB_PROVIDER: "local", DB_LOCAL_ONLY: "1", LOCAL_DATABASE_URL: local,
   DATABASE_URL: pooled, DATABASE_URL_UNPOOLED: direct };
 
-test("legacy default retains the existing Neon URL and CLI supports a direct URL", () => {
-  assert.equal(resolveDatabaseConfig("app", { DATABASE_URL: pooled }).connectionString, pooled);
-  assert.equal(resolveDatabaseConfig("cli", { DATABASE_URL: pooled }).connectionString, pooled);
-  const env = { DATABASE_URL: pooled, DATABASE_URL_UNPOOLED: direct };
+test("explicit Neon mode retains the existing URL and CLI supports a direct URL", () => {
+  const legacy = { DB_PROVIDER: "neon", DATABASE_URL: pooled };
+  assert.equal(resolveDatabaseConfig("app", legacy).connectionString, pooled);
+  assert.equal(resolveDatabaseConfig("cli", legacy).connectionString, pooled);
+  const env = { ...legacy, DATABASE_URL_UNPOOLED: direct };
   assert.equal(resolveDatabaseConfig("app", env).connectionString, pooled);
   assert.equal(resolveDatabaseConfig("cli", env).connectionString, direct);
+});
+
+test("ordinary startup defaults to local-only and never selects a stale Neon URL", () => {
+  for (const consumer of ["app", "cli"]) {
+    const env = { DATABASE_URL: pooled, DATABASE_URL_UNPOOLED: direct };
+    assert.throws(() => resolveDatabaseConfig(consumer, env), /LOCAL_DATABASE_URL is not set/);
+    assert.throws(() => resolveDatabaseConfig(consumer, { ...env, DB_LOCAL_ONLY: "0" }), /LOCAL_DATABASE_URL is not set/);
+    const config = resolveDatabaseConfig(consumer, { ...env, LOCAL_DATABASE_URL: local });
+    assert.deepEqual(config, resolveDatabaseConfig(consumer, localEnv));
+  }
 });
 
 test("local uses the same URL for PrismaPg and Prisma CLI, ignoring both Neon variables", () => {
@@ -34,7 +45,7 @@ test("local uses the same URL for PrismaPg and Prisma CLI, ignoring both Neon va
 
 test("local-only mode fails closed before any adapter can connect", () => {
   for (const consumer of ["app", "cli"]) {
-    assert.throws(() => resolveDatabaseConfig(consumer, { DATABASE_URL: pooled, DB_LOCAL_ONLY: "true" }), /requires DB_PROVIDER=local/);
+    assert.throws(() => resolveDatabaseConfig(consumer, { DB_PROVIDER: "neon", DATABASE_URL: pooled, DB_LOCAL_ONLY: "true" }), /requires DB_PROVIDER=local/);
     assert.throws(() => resolveDatabaseConfig(consumer, { ...localEnv, LOCAL_DATABASE_URL: "" }), /LOCAL_DATABASE_URL is not set/);
     assert.throws(() => resolveDatabaseConfig(consumer, { ...localEnv, DB_LOCAL_ONLY: "typo" }), /must be 0, 1/);
   }
@@ -53,7 +64,7 @@ test("invalid URLs and alternate network targets are rejected without exposing s
     assert.throws(() => resolveDatabaseConfig("app", { ...localEnv, LOCAL_DATABASE_URL: value }),
       error => /LOCAL_DATABASE_URL/.test(error.message) && !/private|example.invalid|203.0.113.3/.test(error.message));
   }
-  assert.throws(() => resolveDatabaseConfig("cli", { DATABASE_URL: "invalid-secret" }),
+  assert.throws(() => resolveDatabaseConfig("cli", { DB_PROVIDER: "neon", DATABASE_URL: "invalid-secret" }),
     { message: "DATABASE_URL must be a valid PostgreSQL URL" });
 });
 
