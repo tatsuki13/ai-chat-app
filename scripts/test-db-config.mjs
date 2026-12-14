@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { test } from "node:test";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 import { testDatabaseConfig } from "./test-helpers/local-postgres.mjs";
@@ -50,6 +52,35 @@ test("local-only mode fails closed before any adapter can connect", () => {
     assert.throws(() => resolveDatabaseConfig(consumer, { ...localEnv, DB_LOCAL_ONLY: "typo" }), /must be 0, 1/);
   }
   assert.throws(() => resolveDatabaseConfig("app", { DATABASE_URL: pooled, DB_PROVIDER: "unsupported" }), /must be neon or local/);
+});
+
+test("the Prisma CLI rejects both URL override forms before using them in local-only mode", () => {
+  const prismaBin = createRequire(import.meta.url).resolve("prisma/build/index.js");
+  const override = "postgresql://unused:override-secret@127.0.0.1:55434/example?connect_timeout=1";
+  for (const args of [
+    ["db", "pull", "--print", "--url", override],
+    ["db", "pull", "--print", `--url=${override}`],
+    ["studio", "--help", "--url", override],
+  ]) {
+    const result = spawnSync(process.execPath, [prismaBin, ...args], {
+      env: { ...process.env, ...localEnv },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.ifError(result.error);
+    const output = result.stdout + result.stderr;
+    assert.equal(result.status, 1);
+    assert.match(output, /Prisma --url is disallowed when DB_LOCAL_ONLY is enabled/);
+    assert.doesNotMatch(output, /override-secret|55434|P1001|\[prisma target\]/);
+  }
+
+  const validated = spawnSync(process.execPath, [prismaBin, "validate"], {
+    env: { ...process.env, ...localEnv },
+    encoding: "utf8",
+    timeout: 10_000,
+  });
+  assert.ifError(validated.error);
+  assert.equal(validated.status, 0, validated.stdout + validated.stderr);
 });
 
 test("invalid URLs and alternate network targets are rejected without exposing secrets", () => {
