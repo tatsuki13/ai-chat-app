@@ -157,7 +157,7 @@ const SYSTEM_CLASSIFY_SLOT_UTTERANCES = [
   '{"classifications":[{"mainSlotId":"...","subSlotId":"...","relevantMentionPresent":true,"responsePresent":true,"specificContentPresent":true,"reasonPresent":false,"conditionPresent":false,"examplePresent":false,"ambiguityPresent":false,"conflictPresent":false,"responseMeaning":"preference_expressed | explicit_none | not_considered | unable_to_verbalize | declined | other_response | unknown","evidenceType":"direct_elder_statement | elder_confirmation | caregiver_report_with_elder_confirmation | caregiver_report_only | shared_statement | unknown","evidenceUtteranceIds":["..."],"classificationNote":"optional"}],"unmatchedUtteranceIds":["..."]}',
 ].join("\n");
 
-const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = [
+const AI_QUESTION_INSTRUCTIONS = [
   "あなたは家族間プレACP対話の補助AIです。家族が主体であり、スロット充足率の最大化や意思決定が目的ではありません。ボタンが押された今回だけを支援してください。",
   "発話分類slot_updatesとnext_actionを同じJSONで返してください。分類は全sub_slot_definitionsを対象とし、質問候補candidate_slotsの最大2件に制限しないでください。",
   "分類の根拠はunprocessed_utterancesだけです。各未処理発話を分類するかunmatchedUtteranceIdsに入れてください。recent_contextやevidence_memoryは質問の背景であり新たな分類根拠にしないでください。",
@@ -173,6 +173,14 @@ const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = [
   "候補が残っていても適切な質問がなければadvance_topicを返してください。候補0件でも発言起点の質問を検討してください。テーマを自動変更・終了しないでください。",
   "next_actionの形式: {type:'ask_question'|'advance_topic',current_topic_id,selected_slot_id:string|null,question_type:'experience'|'values'|'perspective'|null,source_type:'utterance'|'slot'|'both'|null,evidence_utterance_ids:string[],support_for_utterance_id:string|null,transition_phrase:string,question:string|null,decision_reason:'question_generated'|'no_useful_question'|'no_eligible_candidate',model_reported_reason:string}。advance_topicではquestionとselected_slot_idをnullにしてください。model_reported_reasonはモデルが出力する短い理由であり完全な内部判断過程の説明ではありません。",
   "厳密なJSONオブジェクト{slot_updates:[],unmatchedUtteranceIds:[],next_action:{...}}のみを返してください。",
+];
+const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = AI_QUESTION_INSTRUCTIONS.join("\n");
+const SYSTEM_AI_QUESTION_ONLY = [
+  AI_QUESTION_INSTRUCTIONS[0],
+  ...AI_QUESTION_INSTRUCTIONS.slice(4, -1),
+  "発話分類は別のバックグラウンド処理が行います。今回は質問の選択だけを行い、slot_updatesやunmatchedUtteranceIdsを出力しないでください。",
+  "保存済みのスロット充足状態は参考情報で、直近の発言が未反映の場合があります。回答済みか、拒否・保留されているかは最新の会話とdialogue_guardsを優先して確認してください。",
+  "厳密なJSONオブジェクト{next_action:{...}}のみを返してください。",
 ].join("\n");
 
 const SYSTEM_FINAL_MINUTES_FROM_STRUCTURED = [
@@ -619,10 +627,18 @@ export async function updateSlotStateBundleFromConversation(
   };
 }
 
-export async function updateSlotsAndGenerateNextQuestionAction(context: ConversationContext) {
+// Question generation reads saved slot state but never classifies or advances its cursor.
+export async function generateNextQuestionAction(context: ConversationContext) {
+  return updateSlotsAndGenerateNextQuestionAction(context, { classify: false });
+}
+
+export async function updateSlotsAndGenerateNextQuestionAction(
+  context: ConversationContext,
+  { classify = true }: { classify?: boolean } = {},
+) {
   const subSlotStates = context.subSlotStates?.length ? context.subSlotStates : createEmptySubSlotStates();
   const topic = resolveDiscussionTopic(context.currentTopic);
-  const pending = (context.utterancesToClassify ?? []).filter((item) => item.id);
+  const pending = classify ? (context.utterancesToClassify ?? []).filter((item) => item.id) : [];
   const slotStates = deriveMainSlotStatesFromSubSlots(context.slotStates, subSlotStates, context.utterances);
   const current = { ...context, slotStates, subSlotStates };
   // The legacy full-pool decision determines the existing 2/3 limit, before shortlisting.
@@ -652,23 +668,31 @@ export async function updateSlotsAndGenerateNextQuestionAction(context: Conversa
   if (!currentParticipantUtterances(context.utterances, topic.id).length) return early("no_topic_utterances");
   if (limitDecision.limitReached) return early("question_limit_reached");
 
-  const payload = buildAiQuestionWithSlotUpdatesPayload(current, subSlotStates, slotStates, candidates);
+  const fullPayload = buildAiQuestionWithSlotUpdatesPayload(current, subSlotStates, slotStates, candidates);
+  const payload = classify ? fullPayload : {
+    ...fullPayload,
+    // Bounded recent conversation and saved evidence remain available to the question validator.
+    unprocessed_utterances: [],
+    sub_slot_definitions: [],
+  };
   let lastFailure = "invalid_result";
   for (let attempt = 1; attempt <= AI_QUESTION_LLM_MAX_ATTEMPTS; attempt += 1) {
-    const result = await requestJson<AiQuestionWithSlotUpdatesResult>(SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES,
+    const result = await requestJson<AiQuestionWithSlotUpdatesResult>(classify ? SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES : SYSTEM_AI_QUESTION_ONLY,
       { ...payload, ...(attempt > 1 ? { retry_after_validation_failure: { reason: lastFailure, instruction: "Correct the invalid fields. A grounded slotless question or advance_topic is allowed; never force a question." } } : {}) },
       {}, { type: "json_object" }, { disableRetries: true, onCall: () => { policy.llm_call_count += 1; } });
     try {
       if (!result.__requestMeta?.llmSucceeded) throw new AiQuestionValidationError(result.__requestMeta?.failureReason ?? "llm_failed");
-      if (!Array.isArray(result.slot_updates) || !Array.isArray(result.unmatchedUtteranceIds)) throw new AiQuestionValidationError("invalid_classification_shape");
-      const applied = applySlotClassifications({ result: { classifications: result.slot_updates, unmatchedUtteranceIds: result.unmatchedUtteranceIds, __requestMeta: result.__requestMeta }, utterances: pending, currentStates: subSlotStates, currentTopic: topic.id, sessionId: context.sessionId });
+      if (classify && (!Array.isArray(result.slot_updates) || !Array.isArray(result.unmatchedUtteranceIds))) throw new AiQuestionValidationError("invalid_classification_shape");
+      const classifications = classify ? result.slot_updates : [];
+      const unmatchedUtteranceIds = classify ? result.unmatchedUtteranceIds : [];
+      const applied = applySlotClassifications({ result: { classifications, unmatchedUtteranceIds, __requestMeta: result.__requestMeta }, utterances: pending, currentStates: subSlotStates, currentTopic: topic.id, sessionId: context.sessionId });
       const updatedSlots = deriveMainSlotStatesFromSubSlots(slotStates, applied.subSlotStates, context.utterances);
       const nextQuestion = normalizeCombinedNextQuestionAction({ result, context: { ...current, slotStates: updatedSlots, subSlotStates: applied.subSlotStates }, currentTopic: topic, candidates, policy, guards: buildDialogueGuards(context.utterances, context.aiQuestionHistory ?? [], topic.id, applied.subSlotStates), payload });
       const pendingIds = new Set(pending.map((item) => item.id));
       const rejectedIds = new Set(applied.debug.rejected.flatMap((item) => item.utteranceIds));
       const classifiedIds = [...new Set([
         ...applied.debug.accepted.flatMap((item) => normalizeEvidenceIds(item.evidenceUtteranceIds)),
-        ...result.unmatchedUtteranceIds.filter((id) => typeof id === "string" && pendingIds.has(id)),
+        ...unmatchedUtteranceIds.filter((id) => typeof id === "string" && pendingIds.has(id)),
       ])].filter((id) => !rejectedIds.has(id));
       return { slotStates: updatedSlots, subSlotStates: applied.subSlotStates,
         debug: { ...applied.debug, classifiedUtteranceIds: classifiedIds, skippedClassification: pending.length === 0 }, nextQuestion,

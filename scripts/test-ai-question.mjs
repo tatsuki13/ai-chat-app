@@ -33,7 +33,7 @@ function fixture(responder = () => action(), extraMocks = {}) {
       const payload = JSON.parse(request.messages[1].content);
       requests.push({ payload, system: request.messages[0].content });
       const response = await responder(payload, requests.length);
-      return { choices: [{ message: { content: typeof response === "string" ? response : response?.slot_updates ? JSON.stringify(response) : JSON.stringify({ slot_updates: [], unmatchedUtteranceIds: payload.unprocessed_utterances.map((item) => item.id), next_action: response }) } }] };
+      return { choices: [{ message: { content: typeof response === "string" ? response : (response?.slot_updates || response?.next_action) ? JSON.stringify(response) : JSON.stringify({ slot_updates: [], unmatchedUtteranceIds: payload.unprocessed_utterances.map((item) => item.id), next_action: response }) } }] };
     } } } }),
   }, ...extraMocks };
   const load = tsLoader(mocks);
@@ -256,7 +256,10 @@ function serviceFixture(responder = () => action(), { count = 0, empty = false }
     slotProcessingState: {
       findUnique: async () => state,
       upsert: async () => state,
-      updateMany: async ({ data }) => { merge(state, data); return { count: 1 }; },
+      updateMany: async ({ data }) => {
+        if (data.processingStatus === "updating_slots" && state.processingStatus === "updating_slots") return { count: 0 };
+        merge(state, data); return { count: 1 };
+      },
       update: async ({ data }) => merge(state, data),
     },
     aIProcessingState: { upsert: async ({ create }) => ({ ...state, ...create }) },
@@ -268,7 +271,7 @@ function serviceFixture(responder = () => action(), { count = 0, empty = false }
     saveSlotStates: async () => {}, saveSubSlotStates: async () => {},
   };
   const f = fixture(responder, { "lib/prisma.ts": { prisma }, "lib/acp-store.ts": store });
-  return { ...f, events, logs, state, service: f.load("lib/server/ai-question.ts").generateAiQuestionForTopic,
+  return { ...f, events, logs, state, context: c, service: f.load("lib/server/ai-question.ts").generateAiQuestionForTopic,
     slots: f.load("lib/server/slot-processing.ts") };
 }
 
@@ -288,7 +291,8 @@ test("service preserves initial and final research metadata and same-request rep
   assert.equal(row.policyVersion, policy.QUESTION_POLICY_VERSION);
   assert.equal(row.metadata.llm_call_count, 1);
   assert.equal(row.metadata.selected_slot_id, null);
-  assert.equal(f.state.lastProcessedUtteranceId, "u1");
+  assert.equal(f.state.lastProcessedUtteranceId, null);
+  assert.equal(first.slot_update_outcome, "deferred");
 });
 
 test("service logs advance and opening separately, keeps cap-skipped utterances unprocessed for later classification", async () => {
@@ -373,4 +377,103 @@ test("cap-skipped speech is subsequently classified by the existing theme-transi
     assert.equal(f.requests.length, 1);
     assert.deepEqual(f.requests[0].payload.conversation_log.map((item) => item.id), ["u1"]);
   }
+});
+
+
+test("question-only generation keeps saved slots and bounded conversation without requesting classifications", async () => {
+  const f = fixture(() => ({ next_action: action({ evidence_utterance_ids: ["u99"] }) }));
+  const c = context({ utterances: Array.from({ length: 100 }, (_, i) => utterance("毎朝、庭の花を見るのが楽しみです。", `u${i}`)) });
+  const result = await f.load("lib/llm.ts").generateNextQuestionAction(c);
+  const request = f.requests[0];
+  assert.equal(result.nextQuestion.question, action().question);
+  assert.equal(request.payload.unprocessed_utterances.length, 0);
+  assert.equal(request.payload.sub_slot_definitions.length, 0);
+  assert.equal(request.payload.current_topic_context.length, 16);
+  assert.equal(request.payload.recent_context.length, 16);
+  assert.ok(request.payload.current_sub_slot_states.length > 0);
+  assert.match(request.system, /保存済みのスロット充足状態/);
+  assert.match(request.system, /意味が同じ質問/);
+  assert.match(request.system, /slot_updatesやunmatchedUtteranceIdsを出力しない/);
+  assert.deepEqual(result.subSlotStates, c.subSlotStates);
+  assert.deepEqual(result.debug.classifiedUtteranceIds, []);
+});
+
+test("a classification already in progress cannot block or be overwritten by question generation", async () => {
+  const f = serviceFixture();
+  Object.assign(f.state, { processingStatus: "updating_slots", processingStartedAt: new Date(), lastError: null });
+  const before = structuredClone(f.state);
+  const result = await f.service({ requestId: "while-classifying", sessionId: "session-test", currentTopicId: topic.id });
+  assert.equal(result.request_status, "completed");
+  assert.equal(result.suggestion.question, action().question);
+  assert.deepEqual(f.state, before);
+});
+
+test("question-only generation still enforces refusal, repeated questions and saved slot eligibility", async () => {
+  for (const kind of ["refusal", "repeated", "slot"]) {
+    const f = fixture(() => action(kind === "slot" ? { selected_slot_id: "not-a-candidate", source_type: "both" } : {}));
+    const c = context(kind === "refusal" ? { utterances: [utterance("この話は話したくないです。") ] }
+      : kind === "repeated" ? { history: [{ content: action().question, topicId: topic.id }] } : {});
+    await assert.rejects(f.load("lib/llm.ts").generateNextQuestionAction(c), /ai_question_generation_failed/);
+  }
+});
+
+for (const failure of [false, true]) {
+  test(`route returns a question before background classification${failure ? " fails safely" : " finishes"}`, async () => {
+    const scheduled = [];
+    let calls = 0;
+    const { POST } = tsLoader({
+      "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) }, after: callback => scheduled.push(callback) },
+      "lib/server/ai-question.ts": { generateAiQuestionForTopic: async () => ({ request_status: "completed", suggestion: { question: "質問" } }) },
+      "lib/server/slot-processing.ts": { updateSlotsForTopic: async input => {
+        calls++;
+        assert.equal(input.topicId, topic.id);
+        if (failure) throw new Error("classification unavailable");
+        return { outcome: "updated", processedUtteranceIds: ["u1"] };
+      } },
+    })("app/api/ai/next-question/route.ts");
+    const response = await POST(new Request("http://localhost/api/ai/next-question", { method: "POST", body: JSON.stringify({ request_id: "r", session_id: "s", current_topic_id: topic.id }) }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).suggestion.question, "質問");
+    assert.equal(calls, 0);
+    assert.equal(scheduled.length, 1);
+    await scheduled[0]();
+    assert.equal(calls, 1);
+  });
+}
+
+test("replayed and failed requests do not enqueue duplicate background classifications", async () => {
+  for (const result of [{ request_status: "completed", idempotent_replay: true }, { request_status: "failed" }, { request_status: "processing" }]) {
+    const { POST } = tsLoader({
+      "next/server": { NextResponse: { json: body => Response.json(body) }, after: () => assert.fail("unexpected classification") },
+      "lib/server/ai-question.ts": { generateAiQuestionForTopic: async () => result },
+      "lib/server/slot-processing.ts": { updateSlotsForTopic: () => assert.fail("unexpected classification") },
+    })("app/api/ai/next-question/route.ts");
+    await POST(new Request("http://localhost/api/ai/next-question", { method: "POST", body: JSON.stringify({ request_id: "r", session_id: "s" }) }));
+  }
+});
+
+
+test("final classification catches up after a background job finishes an older snapshot", async () => {
+  const f = serviceFixture(payload => ({ classifications: [], slot_updates: [], unmatchedUtteranceIds: payload.conversation_log.map(item => item.id) }));
+  f.context.utterances.push(utterance("花に水をあげるのも好きです。", "u2"));
+  f.state.processingStatus = "updating_slots";
+  const timer = setTimeout(() => {
+    f.state.lastProcessedUtteranceId = "u1";
+    f.state.processingStatus = "ready";
+  }, 20);
+  try {
+    const result = await f.slots.updateSlotsForTopic({ sessionId: "session-test", topicId: topic.id });
+    assert.equal(result.outcome, "updated");
+    assert.equal(f.state.lastProcessedUtteranceId, "u2");
+    assert.deepEqual(f.requests[0].payload.conversation_log.map(item => item.id), ["u2"]);
+  } finally { clearTimeout(timer); }
+});
+
+test("background classification skips an existing job without another model call", async () => {
+  const f = serviceFixture();
+  f.state.processingStatus = "updating_slots";
+  const result = await f.slots.updateSlotsForTopic({ sessionId: "session-test", topicId: topic.id, waitForExisting: false });
+  assert.equal(result.outcome, "in_progress");
+  assert.equal(f.requests.length, 0);
+  assert.equal(f.state.lastProcessedUtteranceId, null);
 });

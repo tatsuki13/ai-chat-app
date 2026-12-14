@@ -5,7 +5,7 @@ import { resolveDiscussionTopic, toJsonValue } from "../acp-mvp";
 import { getDialogueOpenAIModel } from "../ai/client";
 import { logAIIntervention } from "../ai/intervention-log";
 import { prisma } from "../prisma";
-import { generateQuestionAndUpdateSlotsForTopic } from "./slot-processing";
+import { generateQuestionFromSavedSlotsForTopic } from "./slot-processing";
 import { keepAiRequestLeaseAlive } from "./processing-lease";
 
 const AI_QUESTION_ACTION_TYPE = "AI_QUESTION_REQUEST";
@@ -99,8 +99,8 @@ export async function generateAiQuestionForTopic(input: {
       questionHistoryCount: aiQuestionHistory.length,
       historyMs,
     });
-    const combinedStartedAt = Date.now();
-    const slotUpdate = await generateQuestionAndUpdateSlotsForTopic({
+    const questionStartedAt = Date.now();
+    const slotUpdate = await generateQuestionFromSavedSlotsForTopic({
       sessionId: input.sessionId,
       topicId: topic.id,
       currentTopic: input.currentTopic ?? topic.slot_name,
@@ -108,13 +108,13 @@ export async function generateAiQuestionForTopic(input: {
       currentTopicQuestionCount: aiQuestionHistory.length,
       aiQuestionHistory,
     });
-    const combinedMs = Date.now() - combinedStartedAt;
-    logAiQuestionServerStage("combined_processing_result", {
+    const questionMs = Date.now() - questionStartedAt;
+    logAiQuestionServerStage("question_generation_result", {
       requestId: input.requestId,
       sessionId: input.sessionId,
       topicId: topic.id,
       outcome: slotUpdate.outcome,
-      combinedMs,
+      questionMs,
       processedUtteranceCount: slotUpdate.processedUtteranceIds.length,
       nextAction: slotUpdate.nextQuestion?.policy?.decision ?? null,
       selectedSubSlotId: slotUpdate.nextQuestion?.targetSubSlotId ?? null,
@@ -149,7 +149,7 @@ export async function generateAiQuestionForTopic(input: {
         topicId: topic.id,
         claimMs,
         historyMs,
-        combinedMs,
+        questionMs,
         totalMs: Date.now() - timingStartedAt,
         outcome: "slot_processing_in_progress",
         questionHistoryCount: aiQuestionHistory.length,
@@ -248,7 +248,7 @@ export async function generateAiQuestionForTopic(input: {
         topicId: topic.id,
         claimMs,
         historyMs,
-        combinedMs,
+        questionMs,
         totalMs: Date.now() - timingStartedAt,
         outcome: "advance_topic",
         questionHistoryCount: aiQuestionHistory.length,
@@ -337,7 +337,7 @@ export async function generateAiQuestionForTopic(input: {
       topicId: topic.id,
       claimMs,
       historyMs,
-      combinedMs,
+      questionMs,
       totalMs: Date.now() - timingStartedAt,
       outcome: "ask_question",
       questionHistoryCount: aiQuestionHistory.length,
@@ -787,7 +787,7 @@ function logAiQuestionTiming(input: {
   topicId: string;
   claimMs: number;
   historyMs: number;
-  combinedMs: number;
+  questionMs: number;
   totalMs: number;
   outcome: string;
   questionHistoryCount: number;
@@ -799,7 +799,7 @@ function logAiQuestionTiming(input: {
     topicId: input.topicId,
     claimMs: input.claimMs,
     questionHistoryLoadMs: input.historyMs,
-    combinedSlotAndQuestionMs: input.combinedMs,
+    questionGenerationMs: input.questionMs,
     totalMs: input.totalMs,
     outcome: input.outcome,
     questionHistoryCount: input.questionHistoryCount,
