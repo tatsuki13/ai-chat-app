@@ -542,7 +542,7 @@ export type SlotControlDebugState = {
 };
 
 export type SlotClassificationDebugSummary = {
-  source?: "openai" | "fallback" | "error";
+  source?: "openai" | "ollama" | "fallback" | "error";
   llmSucceeded?: boolean;
   candidateCount?: number;
   llmCandidateCount?: number;
@@ -673,7 +673,7 @@ export type FinalMinutesResult = {
     acp_minutes?: ACPMinutes;
     acp_minutes_llm_input?: ACPMinutesLLMInput;
     acp_minutes_llm_meta?: {
-      source: "openai" | "fallback" | "error";
+      source: "openai" | "ollama" | "fallback" | "error";
       llmSucceeded: boolean;
       failureReason?: string;
       errorMessage?: string;

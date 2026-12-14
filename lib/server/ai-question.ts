@@ -2,7 +2,7 @@ import { QUESTION_POLICY_VERSION, QuestionGenerationError } from "../ai/question
 import { randomUUID } from "crypto";
 import type { Prisma } from "@prisma/client";
 import { resolveDiscussionTopic, toJsonValue } from "../acp-mvp";
-import { getDialogueOpenAIModel } from "../ai/client";
+import { getDialogueLlmModel } from "../ai/provider";
 import { logAIIntervention } from "../ai/intervention-log";
 import { prisma } from "../prisma";
 import { generateQuestionAndUpdateSlotsForTopic } from "./slot-processing";
@@ -26,7 +26,7 @@ export async function generateAiQuestionForTopic(input: {
   const topic = resolveDiscussionTopic(
     input.currentTopicId ?? input.currentTopic ?? undefined,
   );
-  const model = getDialogueOpenAIModel();
+  const model = getDialogueLlmModel();
   const requestState = await claimAiQuestionRequest({
     requestId: input.requestId,
     sessionId: input.sessionId,
