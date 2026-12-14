@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
 
@@ -120,20 +123,60 @@ test("malformed browser JSON restores the server topic rather than topic 1", () 
   assert.equal(f.prompts.at(-1).body, DISCUSSION_TOPICS[3].openingQuestion);
 });
 
-const proposals = componentFunctions(page, ["getTransitionProposalReason", "isTerminalSlotStatus", "hasNoMoreToAdd", "hasNotConsidered", "hasPreferNotToAnswer"], {});
-for (const text of ["もうないです", "わからない", "話したくない"]) {
-  test(`a previous-topic answer cannot propose skipping the new topic: ${text}`, () => {
-    const result = proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: false,
-      utterances: [{ topic_id: DISCUSSION_TOPICS[0].id, text }] });
-    assert.equal(result, null);
+
+const pageSource = ts.createSourceFile(page, readFileSync(page, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const timingEffects = [];
+function collectTimingEffects(node) {
+  if (ts.isCallExpression(node) && node.expression.getText(pageSource) === "useEffect") {
+    const callback = node.arguments[0];
+    if (callback && /if \(!(?:decisionTimeElapsed|maxTimeElapsed|totalTimeElapsed)\)/.test(callback.getText(pageSource))) {
+      timingEffects.push(ts.transpileModule(`(${callback.getText(pageSource)})()`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText);
+    }
+  }
+  ts.forEachChild(node, collectTimingEffects);
+}
+collectTimingEffects(pageSource);
+assert.equal(timingEffects.length, 3);
+
+for (const text of ["大丈夫です", "もうないです", "わからない", "話したくない", "まだ決めていません"]) {
+  test(`speech cannot propose a transition or pause the timer: ${text}`, () => {
+    let now = 0;
+    const clock = new DialogueTimer(1800000, DISCUSSION_TOPICS.length, () => now);
+    clock.start();
+    clock.setRunning(true);
+    const proposals = [];
+    const state = {
+      session: { id: "s" }, topicTimerStarted: true, completionState: "active",
+      isConversationTimerRunning: true, blocksConversationTimer: false,
+      pushToTalkActive: false, transitionProposal: null, maxTimeElapsed: false,
+      totalTimeElapsed: false, decisionTimeElapsed: false,
+      proposalCooldownUntil: 0, decisionPromptShownByTopic: [false],
+      maxTimePromptShownByTopic: [false], overallEndPromptShown: false,
+      currentTopicIndex: 0, currentTopic: DISCUSSION_TOPICS[0],
+      developerSlotStates: [{ slot_name: DISCUSSION_TOPICS[0].slot_name, status: "filled" }],
+      utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[0].id, text }],
+      performance: { now: () => now }, Date,
+      setTransitionProposal(value) { proposals.push(value); clock.setRunning(false); },
+      showEndConfirmation() { proposals.push("end"); clock.setRunning(false); },
+      setDecisionPromptShownByTopic() {}, setMaxTimePromptShownByTopic() {}, setOverallEndPromptShown() {},
+      isLastTopic: false,
+    };
+    now = 10000;
+    for (const effect of timingEffects) vm.runInNewContext(effect, state);
+    assert.equal(proposals.length, 0);
+    now += 10000;
+    assert.equal(clock.snapshot().topicElapsedMs, 20000);
+
+    state.decisionTimeElapsed = true;
+    for (const effect of timingEffects) vm.runInNewContext(effect, state);
+    assert.equal(proposals.length, 1);
+    assert.equal(proposals[0].reason, "base_time_elapsed");
+    now += 10000;
+    assert.equal(clock.snapshot().topicElapsedMs, 20000);
   });
 }
-
-test("current-topic refusals and elapsed time still produce proposals", () => {
-  assert.equal(proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: false,
-    utterances: [{ topic_id: DISCUSSION_TOPICS[1].id, text: "話したくない" }] }), "prefer_not_to_answer");
-  assert.equal(proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: true, utterances: [] }), "base_time_elapsed");
-});
 
 test("the session creation API initializes the new ID at topic 1 without changing the old record", async () => {
   const old = sessionAt(3);

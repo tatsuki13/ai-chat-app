@@ -224,24 +224,12 @@ type SlotState = {
 
 type ProposalReason =
   | "base_time_elapsed"
-  | "core_slots_completed"
-  | "no_more_to_add"
-  | "not_considered"
-  | "prefer_not_to_answer"
-  | "ai_advance_topic"
   | "ready_to_end";
 
 type TopicTransitionProposal = {
   reason: ProposalReason;
   suggestedAt: number;
   topicIndex: number;
-  source?: "timer" | "ai_question";
-  proposalId?: string;
-  sessionId?: string;
-  topicId?: string;
-  slotRevision?: number;
-  basedOnUtteranceId?: string | null;
-  action?: "advance_topic";
 };
 
 type SessionCompletionState =
@@ -839,17 +827,6 @@ function SessionPageClient() {
         .then((detail) => {
           if (sessionRef.current?.id !== session.id) return;
           const persistedUtterances = markPersistedUtterances(detail.utterances);
-          const currentUtteranceIds = new Set(
-            utterancesRef.current.map((utterance) => utterance.id),
-          );
-          const hasNewPersistedUtterance = persistedUtterances.some(
-            (utterance) => !currentUtteranceIds.has(utterance.id),
-          );
-
-          if (hasNewPersistedUtterance) {
-            markTopicInteractionStarted("remote_voice");
-          }
-
           removePersistedLiveTranscripts(persistedUtterances);
 
           setSession(detail.session);
@@ -1124,19 +1101,10 @@ function SessionPageClient() {
     if (performance.now() < proposalCooldownUntil) return;
     if (decisionPromptShownByTopic[currentTopicIndex]) return;
 
-    const reason = getTransitionProposalReason({
-      decisionTimeElapsed,
-      currentTopicSlot: developerSlotStates.find(
-        (slot) => slot.slot_name === currentTopic.slot_name,
-      ),
-      utterances,
-      currentTopicId: currentTopic.id,
-    });
-
-    if (!reason) return;
+    if (!decisionTimeElapsed) return;
 
     setTransitionProposal({
-      reason,
+      reason: "base_time_elapsed",
       suggestedAt: Date.now(),
       topicIndex: currentTopicIndex,
     });
@@ -1149,19 +1117,15 @@ function SessionPageClient() {
     isConversationTimerRunning,
     blocksConversationTimer,
     completionState,
-    currentTopic.slot_name,
     currentTopicIndex,
     decisionPromptShownByTopic,
     decisionTimeElapsed,
-    developerSlotStates,
     maxTimeElapsed,
     proposalCooldownUntil,
     pushToTalkActive,
     session,
-    timerState,
     topicTimerStarted,
     transitionProposal,
-    utterances,
   ]);
 
   useEffect(() => {
@@ -1312,7 +1276,6 @@ function SessionPageClient() {
 
       const activeSpeaker = toAudioSpeaker(speakerRef.current);
       voiceInputServiceRef.current.startCapture(activeSpeaker);
-      markTopicInteractionStarted("local_voice");
       pushToTalkActiveRef.current = true;
       setPushToTalkActive(true);
     } finally {
@@ -1408,7 +1371,6 @@ function SessionPageClient() {
         },
       );
       if (sessionRef.current?.id !== currentSession.id) return;
-      markTopicInteractionStarted(source);
       setUtterances((current) =>
         syncUtterancesRef(limitUtteranceState(
           [...current, { ...utterance, persisted: true }].sort(compareUtterancesByTime),
@@ -2313,26 +2275,6 @@ function SessionPageClient() {
       }
 
       if (data.no_relevant_followup) {
-        if (data.transition_proposal?.action === "advance_topic") {
-          setTransitionProposal({
-            reason: "ai_advance_topic",
-            suggestedAt: Date.now(),
-            topicIndex: currentTopicIndex,
-            source: "ai_question",
-            proposalId:
-              data.transition_proposal.recommendationId ??
-              data.transition_proposal.recommendation_id,
-            sessionId:
-              data.transition_proposal.sessionId ??
-              data.transition_proposal.session_id,
-            topicId:
-              data.transition_proposal.topicId ??
-              data.transition_proposal.topic_id,
-            slotRevision: data.transition_proposal.slotRevision,
-            basedOnUtteranceId: null,
-            action: "advance_topic",
-          });
-        }
         setPromptPanel(
           createQuestionPromptPanel(
             {
@@ -3019,51 +2961,14 @@ function SessionPageClient() {
     if (!session || busyAction || completionState !== "active") return;
     primeRealtimeSpeech();
 
-    const proposal = transitionProposal;
-    const proposalReason = proposal?.reason;
-
-    if (
-      proposal?.source === "ai_question" &&
-      proposal.action === "advance_topic" &&
-      proposal.sessionId === session.id &&
-      proposal.topicId === currentTopic.id
-    ) {
-      if (isLastTopic) {
-        showEndConfirmation("今日の話し合いを終了しますか？ 続けることもできます。");
-        return;
-      }
-
-      if (!nextTopic) return;
-
-      setBusyAction("switch_topic");
-      try {
-        await advanceToNextTopicNow({
-          sessionId: session.id,
-          fromTopic: currentTopic,
-          fromTopicIndex: currentTopicIndex,
-          toTopic: nextTopic,
-          reason: "ai_proposal",
-          updateDepartedTopicSlots: true,
-        });
-      } catch (error) {
-        setStatusText("保存エラー");
-        showTemporaryErrorPrompt({
-          title: "話題転換を実行できません",
-          body: error instanceof TranscriptDrainError ? error.message : "通信状態を確認して、もう一度お試しください。",
-          tone: "error",
-        });
-      } finally {
-        setBusyAction(null);
-      }
-      return;
-    }
+    const proposalReason = transitionProposal?.reason;
 
     setTransitionProposal(null);
     if (isLastTopic) {
       if (proposalReason === "ready_to_end") {
         await completeSession();
       } else {
-        await handleAction("check_end");
+        showEndConfirmation("今日の話し合いを終了しますか？ 続けることもできます。");
       }
       return;
     }
@@ -3204,11 +3109,6 @@ async function completeSession() {
     setCompletionState("active");
     setCompletionError("");
     setFinalMinutes(null);
-  }
-
-  function markTopicInteractionStarted(source: TopicTimerStartSource) {
-    if (!sessionRef.current || dialogueTimerRef.current!.snapshot().started) return;
-    startTopicTimer(source);
   }
 
   function startTopicTimer(source: TopicTimerStartSource) {
@@ -3507,9 +3407,6 @@ async function completeSession() {
                   onChange={(event) => {
                     const nextDraft = event.target.value;
 
-                    if (!draft && nextDraft.trim()) {
-                      markTopicInteractionStarted("text");
-                    }
                     setDraft(nextDraft);
                   }}
                   rows={2}
@@ -5581,25 +5478,6 @@ function limitUtteranceState(utterances: Utterance[]) {
   return [...pending, ...visible].sort(compareUtterancesByTime);
 }
 
-function getTransitionProposalReason(input: {
-  currentTopicId: string;
-  decisionTimeElapsed: boolean;
-  currentTopicSlot?: SlotState;
-  utterances: Utterance[];
-}): ProposalReason | null {
-  if (input.decisionTimeElapsed && isTerminalSlotStatus(input.currentTopicSlot?.status)) {
-    return "core_slots_completed";
-  }
-
-  const latestText = input.utterances.filter((utterance) => utterance.topic_id === input.currentTopicId).at(-1)?.text ?? "";
-  if (hasPreferNotToAnswer(latestText)) return "prefer_not_to_answer";
-  if (hasNoMoreToAdd(latestText)) return "no_more_to_add";
-  if (hasNotConsidered(latestText)) return "not_considered";
-  if (input.decisionTimeElapsed) return "base_time_elapsed";
-
-  return null;
-}
-
 function decideConversationAction(input: {
   intent: "advance_topic" | "generate_question" | "check_end" | "minutes";
   currentTopicIndex: number;
@@ -5703,28 +5581,9 @@ function isTerminalSlotStatus(status: unknown) {
   );
 }
 
-function hasNoMoreToAdd(text: string) {
-  return /特にない|もうない|ほかにはない|他にはない|大丈夫/.test(text);
-}
-
-function hasNotConsidered(text: string) {
-  return /分からない|わからない|考えたことがない|まだ決めていない|言葉にできない/.test(
-    text,
-  );
-}
-
-function hasPreferNotToAnswer(text: string) {
-  return /話したくない|答えたくない|言いたくない/.test(text);
-}
-
 function proposalReasonLabel(reason: ProposalReason) {
   const labels: Record<ProposalReason, string> = {
     base_time_elapsed: "基準時間経過",
-    core_slots_completed: "コア項目確認済み",
-    no_more_to_add: "追加なし",
-    not_considered: "保留回答",
-    prefer_not_to_answer: "回答回避",
-    ai_advance_topic: "AI判定による遷移",
     ready_to_end: "終了可能",
   };
 
