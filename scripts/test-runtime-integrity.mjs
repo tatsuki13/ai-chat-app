@@ -34,7 +34,7 @@ for (const stage of ["release", "resume", "log"]) {
     const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
       sessionRef: { current: { id: "old" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
       setRetryableSpokenContent() {}, setPlaybackControlValue(v) { g.activePlaybackControlRef.current = v; }, setPlaybackPhase() {},
-      withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
+      endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
       updateAiSpeechState: async ({ action }) => { if (stage === "release" && action === "end") { waiting = true; await gate.promise; } return { state: { revision: 1 } }; },
       getAiSpeechStateRevision: data => data.state.revision, getConnectedRemoteMicRoles: () => ["elder"],
       waitForRemoteMicCaptureState: async ({ captureState }) => { if (stage === "resume" && captureState === "listening") { waiting = true; await gate.promise; } return { ok: true }; },

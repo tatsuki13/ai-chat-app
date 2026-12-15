@@ -1,4 +1,3 @@
-import { isLocalLlmOnly } from "../../../../lib/ai/local-only";
 import { NextResponse } from "next/server";
 import { prisma } from "../../../../lib/prisma";
 import { getAiSpeechState } from "../../../../lib/ai/speech-state";
@@ -7,10 +6,6 @@ import { generateReadAloud, ReadAloudError } from "../../../../lib/server/speech
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
-  if (isLocalLlmOnly()) {
-    return NextResponse.json({ error: "ローカル検証中は外部の音声処理を利用できません。", error_code: "cloud_audio_disabled" }, { status: 503 });
-  }
-
   try {
     const body = await request.json().catch(() => null);
     if (typeof body?.sessionId !== "string" || typeof body?.playbackId !== "string" || typeof body?.text !== "string" || !body.text.trim() || body.text.length > 1500) {
@@ -28,8 +23,8 @@ export async function POST(request: Request) {
     if (!current?.active || current.playbackId !== body.playbackId) return NextResponse.json({ error: "読み上げは中止されました。" }, { status: 409 });
     return new Response(new Uint8Array(result.audio), { headers: {
       "Content-Type": "audio/wav", "Cache-Control": "no-store",
-      "X-Speech-Engine": "openai-realtime", "X-Speech-Model": result.model,
-      "X-Audio-Generation-Ms": String(result.generationMs), "X-Speech-Text-Verified": "true",
+      "X-Speech-Engine": "voicevox",
+      "X-Audio-Generation-Ms": String(result.generationMs),
     } });
   } catch (error) {
     const known = error instanceof ReadAloudError;

@@ -45,10 +45,10 @@ function requireLocalVad(modelPath: string) {
 let activeRequests = 0;
 const MAX_LOCAL_REQUESTS = 4;
 
-export async function transcribeLocalWav(audio: File, signal?: AbortSignal) {
+export async function transcribeLocalWav(audio: File, signal?: AbortSignal, maxAudioBytes = 400_000) {
   const config = getLocalWhisperConfig();
   requireLocalVad(config.vadModelPath);
-  await validateLocalWav(audio);
+  await validateLocalWav(audio, maxAudioBytes);
   if (!hasAudibleSpeechCandidate(await audio.arrayBuffer())) return { text: "", model: config.model, provider: config.provider };
   if (activeRequests >= MAX_LOCAL_REQUESTS) throw new LocalTranscriptionError("文字起こしの処理待ちです。", 429);
   activeRequests++;
@@ -87,8 +87,8 @@ export async function transcribeLocalWav(audio: File, signal?: AbortSignal) {
   } finally { activeRequests--; }
 }
 
-export async function validateLocalWav(audio: File) {
-  if (audio.size < 44 || audio.size > 400_000) throw new LocalTranscriptionError("音声のサイズが不正です。", 400);
+export async function validateLocalWav(audio: File, maxAudioBytes = 400_000) {
+  if (audio.size < 44 || audio.size > maxAudioBytes) throw new LocalTranscriptionError("音声のサイズが不正です。", 400);
   const bytes = new Uint8Array(await audio.arrayBuffer());
   const view = new DataView(bytes.buffer);
   const text = (offset: number, length: number) => String.fromCharCode(...bytes.slice(offset, offset + length));

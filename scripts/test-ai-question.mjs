@@ -182,16 +182,13 @@ test("cursor advances through classified prefix only; unclassified utterances re
   assert.deepEqual(policy.classifiedPrefix(pending, ["a", "b", "c"]), pending);
 });
 
-test("first-stage strings and slot definitions remain unchanged; final-theme AI proposal requires confirmation", () => {
+test("first-stage strings and slot definitions remain unchanged", () => {
   const original = execFileSync("git", ["show", "HEAD:lib/acp-mvp.ts"], { encoding: "utf8" });
   const now = readFileSync("lib/acp-mvp.ts", "utf8");
   const definitions = (text) => text.slice(text.indexOf("const TOPIC_PRESENTATIONS"), text.indexOf("export const OPTIONAL_RESEARCH_THEMES"));
   assert.equal(definitions(now), definitions(original));
   const page = readFileSync("app/session/page.tsx", "utf8");
   assert.ok(page.includes('text: `${topic.introduction}\\n\\n${topic.openingQuestion}`'));
-  const branch = page.slice(page.indexOf('proposal?.source === "ai_question"'), page.indexOf("async function generateQuestionFromTransitionProposal"));
-  assert.match(branch, /if \(isLastTopic\) \{\s*showEndConfirmation/);
-  assert.ok(!branch.slice(0, branch.indexOf("if (!nextTopic)")).includes("await completeSession()"));
 });
 
 test("final-theme approval opens confirmation; only the explicit end-confirmation action completes the session", async () => {
@@ -213,7 +210,7 @@ test("final-theme approval opens confirmation; only the explicit end-confirmatio
     const completeSession = async () => {state.completions++};
     ${js}
     return acceptTransitionProposal();`);
-  const state = { proposal: { source: "ai_question", action: "advance_topic", sessionId: "s", topicId: "t" }, confirmations: 0, completions: 0 };
+  const state = { proposal: { reason: "base_time_elapsed" }, confirmations: 0, completions: 0 };
   await run(state);
   assert.equal(state.confirmations, 1);
   assert.equal(state.completions, 0);
@@ -344,6 +341,29 @@ for (const opening of [true, false]) {
     assert.equal(spoken[0].text, question);
   });
 }
+
+test("an AI decision to stop asking does not create a timer-pausing transition", async () => {
+  const prompts = [];
+  const g = {
+    crypto: globalThis.crypto, Date, console: { info() {}, warn() {} },
+    sessionRef: { current: { id: "session-test" } }, currentTopic: topic, utterancesRef: { current: [] },
+    clearPromptRestoreTimeout() {}, setBusyAction() {}, setStatusText() {}, setAiProcessingStatus() {},
+    setDeveloperSlotClassificationDebug() {}, withPersistedConversation: async (id, run) => run(),
+    getPendingPrompt: () => ({ title: "準備中" }), setPromptPanel: p => prompts.push(p),
+    getLatestPersistedUtteranceId: () => null,
+    generateNextQuestionNow: async () => ({
+      no_relevant_followup: true, decision_reason: "no_useful_question",
+      transition_proposal: { action: "advance_topic" },
+    }),
+    applyAiQuestionProcessingState() {}, isLastTopic: false,
+    setTransitionProposal: () => assert.fail("AI results must not pause the timer"),
+    showTemporaryErrorPrompt: p => assert.fail(p.body), TranscriptDrainError: class extends Error {},
+  };
+  componentFunctions("app/session/page.tsx",
+    ["runNextQuestionAction", "createQuestionPromptPanel", "additionalQuestionNotice"], g);
+  await g.runNextQuestionAction();
+  assert.equal(prompts.at(-1).title, "追加質問なし");
+});
 
 test("entering a topic still reads its introduction followed by the opening question", () => {
   const spoken = [];

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import ts from "typescript";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
 
@@ -44,7 +47,7 @@ test("a mismatched browser snapshot cannot move the server topic backwards or fo
   assert.equal(getSessionTopicIndex({ current_topic_id: DISCUSSION_TOPICS[3].id, current_topic_index: 0 }), 3);
 });
 
-function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true } = {}) {
+function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true, microphoneMode = "smartphone", pcReady = true } = {}) {
   const clock = timer(); clock.reset(3);
   const old = { ...sessionAt(3), dialogue_started_at: null };
   const created = { ...sessionAt(0), id: "new-session", participant_code: "NEW", dialogue_started_at: null };
@@ -52,6 +55,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
   const spoken = [], prompts = [], activated = [], started = [], createdCodes = [];
   const g = {
     console: { warn() {} }, DISCUSSION_TOPICS, getSessionTopicIndex, restoreSessionTimer,
+    MICROPHONE_MODE_STORAGE_KEY: "mic-mode", microphoneModeRef: { current: microphoneMode },
     busyAction: null, dialogueStarted: false, idDraft: sameParticipant ? "OLD" : "NEW",
     currentTopic: DISCUSSION_TOPICS[3], sessionRef: { current: old }, utterancesRef: { current: [{ id: "old-log" }] },
     settledLiveTranscriptsRef: { current: new Set(["old-transcript"]) }, latestProcessingSlotRevisionRef: { current: 9 },
@@ -64,6 +68,8 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
     emptyFixedRemoteMicStatus: () => ({ roles: {} }),
     publishTimerSnapshot() {},
     async startSession(code) { createdCodes.push(code); if (rejectCreate) throw new Error("duplicate ID"); return created; },
+    async deactivateFixedRemoteMics() { g.deactivated = true; },
+    async startVoiceAudioInput() { g.pcChecked = true; return pcReady; },
     async activateFixedRemoteMics(id) { activated.push(id); return { roles: {} }; },
     async waitForFixedRemoteMicsReady() { return { ok: micReady, status: { roles: {} } }; },
     getRemoteMicStartIssue: () => ({ roles: [], reason: "not_ready" }), getRemoteMicStartIssueTitle: () => "not ready", showRemoteMicControlError() {},
@@ -113,6 +119,29 @@ test("a microphone retry reuses the newly created participant without returning 
   assert.deepEqual(f.started, []);
 });
 
+test("PC mode starts without smartphones and clears their active destination", async () => {
+  const f = startFixture({ microphoneMode: "pc", micReady: false });
+  await f.g.handleStartDialogue();
+  assert.equal(f.g.deactivated, true); assert.equal(f.g.pcChecked, true);
+  assert.equal(f.storage.get("mic-mode:new-session"), "pc");
+  assert.deepEqual(f.activated, []); assert.deepEqual(f.started, ["new-session"]);
+  assert.deepEqual(f.spoken, [DISCUSSION_TOPICS[0].id]);
+});
+
+test("PC microphone permission failure cannot start dialogue or its timer", async () => {
+  const f = startFixture({ microphoneMode: "pc", pcReady: false });
+  await f.g.handleStartDialogue();
+  assert.deepEqual(f.started, []); assert.deepEqual(f.spoken, []);
+  assert.equal(f.clock.snapshot().started, false);
+});
+
+test("smartphone mode requires both microphones to be ready before starting", async () => {
+  const f = startFixture({ micReady: false });
+  await f.g.handleStartDialogue();
+  assert.deepEqual(f.started, []); assert.deepEqual(f.spoken, []);
+  assert.equal(f.clock.snapshot().started, false); assert.equal(f.g.pcChecked, undefined);
+});
+
 test("malformed browser JSON restores the server topic rather than topic 1", () => {
   const f = startFixture(); f.storage.set("timer:old-session", "broken JSON");
   f.g.restoreTopicTiming(sessionAt(3));
@@ -120,73 +149,60 @@ test("malformed browser JSON restores the server topic rather than topic 1", () 
   assert.equal(f.prompts.at(-1).body, DISCUSSION_TOPICS[3].openingQuestion);
 });
 
-const proposals = componentFunctions(page, ["getTransitionProposalReason", "isTerminalSlotStatus", "hasNoMoreToAdd", "hasNotConsidered", "hasPreferNotToAnswer", "normalizeTransitionResponse"], {});
-for (const text of ["もうないです", "わからない", "話したくない"]) {
-  test(`a previous-topic answer cannot propose skipping the new topic: ${text}`, () => {
-    const result = proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: false,
-      utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[0].id, text }] });
-    assert.equal(result, null);
-  });
-}
 
-test("current-topic refusals and elapsed time still produce proposals", () => {
-  assert.equal(proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: false,
-    utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[1].id, text: "話したくない" }] }), "prefer_not_to_answer");
-  assert.equal(proposals.getTransitionProposalReason({ currentTopicId: DISCUSSION_TOPICS[1].id, decisionTimeElapsed: true, utterances: [] }), "base_time_elapsed");
-});
-
-for (const text of [
-  "重いものでも自分で持てるので大丈夫です。",
-  "昔はわからないこともありましたが、今は決めています。",
-  "話したくないわけではありません。",
-  "特にないということではなく、家族と一緒がよいです。",
-  "まだ決めていないこともありますが、散歩は続けたいです。",
-  "『話したくない』と家族が言っていました。",
-]) {
-  test(`ordinary or qualified elder statements do not pause for a transition: ${text}`, () => {
-    assert.equal(proposals.getTransitionProposalReason({
-      currentTopicId: DISCUSSION_TOPICS[0].id, decisionTimeElapsed: false,
-      utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[0].id, text }],
-    }), null);
-  });
-}
-
-for (const [text, reason] of [
-  ["もうないです。", "no_more_to_add"],
-  ["他にはありません。", "no_more_to_add"],
-  ["特にないです。", "no_more_to_add"],
-  ["わからない", "not_considered"],
-  ["まだ決めていません。", "not_considered"],
-  ["そのことはまだ考えたことがありません。", "not_considered"],
-  ["話したくないです。", "prefer_not_to_answer"],
-  ["その話は今日は話したくないです。次にしてください。", "prefer_not_to_answer"],
-  ["今は答えたくありません。", "prefer_not_to_answer"],
-]) {
-  test(`explicit elder intent is preserved: ${text}`, () => {
-    for (const speaker of ["elder", "A"]) {
-      assert.equal(proposals.getTransitionProposalReason({
-        currentTopicId: DISCUSSION_TOPICS[0].id, decisionTimeElapsed: false,
-        utterances: [{ speaker, topic_id: DISCUSSION_TOPICS[0].id, text }],
-      }), reason);
+const pageSource = ts.createSourceFile(page, readFileSync(page, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+const timingEffects = [];
+function collectTimingEffects(node) {
+  if (ts.isCallExpression(node) && node.expression.getText(pageSource) === "useEffect") {
+    const callback = node.arguments[0];
+    if (callback && /if \(!(?:decisionTimeElapsed|maxTimeElapsed|totalTimeElapsed)\)/.test(callback.getText(pageSource))) {
+      timingEffects.push(ts.transpileModule(`(${callback.getText(pageSource)})()`, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022 },
+      }).outputText);
     }
+  }
+  ts.forEachChild(node, collectTimingEffects);
+}
+collectTimingEffects(pageSource);
+assert.equal(timingEffects.length, 3);
+
+for (const text of ["大丈夫です", "もうないです", "わからない", "話したくない", "まだ決めていません"]) {
+  test(`speech cannot propose a transition or pause the timer: ${text}`, () => {
+    let now = 0;
+    const clock = new DialogueTimer(1800000, DISCUSSION_TOPICS.length, () => now);
+    clock.start();
+    clock.setRunning(true);
+    const proposals = [];
+    const state = {
+      session: { id: "s" }, topicTimerStarted: true, completionState: "active",
+      isConversationTimerRunning: true, blocksConversationTimer: false,
+      pushToTalkActive: false, transitionProposal: null, maxTimeElapsed: false,
+      totalTimeElapsed: false, decisionTimeElapsed: false,
+      proposalCooldownUntil: 0, decisionPromptShownByTopic: [false],
+      maxTimePromptShownByTopic: [false], overallEndPromptShown: false,
+      currentTopicIndex: 0, currentTopic: DISCUSSION_TOPICS[0],
+      developerSlotStates: [{ slot_name: DISCUSSION_TOPICS[0].slot_name, status: "filled" }],
+      utterances: [{ speaker: "elder", topic_id: DISCUSSION_TOPICS[0].id, text }],
+      performance: { now: () => now }, Date,
+      setTransitionProposal(value) { proposals.push(value); clock.setRunning(false); },
+      showEndConfirmation() { proposals.push("end"); clock.setRunning(false); },
+      setDecisionPromptShownByTopic() {}, setMaxTimePromptShownByTopic() {}, setOverallEndPromptShown() {},
+      isLastTopic: false,
+    };
+    now = 10000;
+    for (const effect of timingEffects) vm.runInNewContext(effect, state);
+    assert.equal(proposals.length, 0);
+    now += 10000;
+    assert.equal(clock.snapshot().topicElapsedMs, 20000);
+
+    state.decisionTimeElapsed = true;
+    for (const effect of timingEffects) vm.runInNewContext(effect, state);
+    assert.equal(proposals.length, 1);
+    assert.equal(proposals[0].reason, "base_time_elapsed");
+    now += 10000;
+    assert.equal(clock.snapshot().topicElapsedMs, 20000);
   });
 }
-
-test("caregiver and system statements cannot propose a participant transition or revive an old refusal", () => {
-  const topicId = DISCUSSION_TOPICS[0].id;
-  for (const speaker of ["caregiver", "B", "ai", "system"]) {
-    const utterances = [
-      { speaker: "elder", topic_id: topicId, text: "話したくないです。" },
-      { speaker, topic_id: topicId, text: "話したくないことがあれば言ってください。" },
-    ];
-    assert.equal(proposals.getTransitionProposalReason({
-      currentTopicId: topicId, decisionTimeElapsed: false, utterances,
-    }), null);
-    assert.equal(proposals.getTransitionProposalReason({
-      currentTopicId: topicId, decisionTimeElapsed: true, utterances,
-    }), "base_time_elapsed");
-  }
-});
 
 test("the session creation API initializes the new ID at topic 1 without changing the old record", async () => {
   const old = sessionAt(3);
@@ -243,16 +259,17 @@ test("a late voice result stays with the old participant and cannot repopulate t
   const saved = [], updates = [];
   const old = sessionAt(3);
   const g = {
+    pcRecordingRef: { current: null },
     console: { info() {}, warn() {} }, sessionRef: { current: old }, sttEnabledRef: { current: true },
     currentTopic: DISCUSSION_TOPICS[3], currentTopicIndex: 3,
-    setStatusText() {}, sendAudioChunkToStt: () => new Promise(resolve => { finish = resolve; }),
+    setLiveTranscripts() {}, setStatusText() {}, sendAudioChunkToStt: () => new Promise(resolve => { finish = resolve; }),
     normalizeSpeaker: value => value,
     async addUtterance(id, speaker, text) { saved.push({ id, speaker, text }); return { id: "saved-old" }; },
     markTopicInteractionStarted() { updates.push("timer"); }, setUtterances() { updates.push("log"); },
     setUtteranceTotal() { updates.push("count"); }, markSessionUsed() { updates.push("used"); },
     setAudioInputError() { updates.push("error"); },
   };
-  componentFunctions(page, ["handleVoiceAudioChunk"], g);
+  componentFunctions(page, ["handleVoiceAudioChunk", "removeVoicePendingTranscript"], g);
   const run = g.handleVoiceAudioChunk({ blob: new Blob([new Uint8Array(1024)]), speaker: "elder", startedAt: 0, endedAt: 1000 }, "local_voice");
   g.sessionRef.current = { ...sessionAt(0), id: "new-session" };
   finish({ transcript: "前の参加者の発言" }); await run;

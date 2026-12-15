@@ -1,22 +1,51 @@
 import nextEnv from "@next/env";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { resolve } from "node:path";
 import { configureLocalLlm, pinLocalModels } from "./local-llm-profiles.mjs";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 
-const [profile = "custom", ...args] = process.argv.slice(2);
-nextEnv.loadEnvConfig(process.cwd(), true);
-configureLocalLlm(profile);
-const load = tsLoader();
-const { resolveDatabaseConfig } = load("lib/db-config.ts");
-const { describeLlmConfiguration, inspectLocalLlmModels } = load("lib/ai/provider.ts");
-const database = resolveDatabaseConfig("app").target;
-await pinLocalModels(inspectLocalLlmModels);
-console.info("[local evaluation startup]", { profile, database, llm: describeLlmConfiguration() });
+const root = fileURLToPath(new URL("..", import.meta.url));
 
-const require = createRequire(import.meta.url);
-const hasPort = args.some(arg => arg === "--port" || arg.startsWith("--port=") || arg === "-p");
-const child = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "dev", "--webpack",
-  ...args, "--hostname", "127.0.0.1", ...(hasPort ? [] : ["--port", "3000"])], { stdio: "inherit" });
-for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => child.kill(signal));
-child.once("exit", code => { process.exitCode = code ?? 1; });
+export async function launchLocalLlm(profile = "custom", args = [], {
+  loadEnvironment = () => nextEnv.loadEnvConfig(root, true),
+  load = tsLoader(), spawnChild = spawn, signals = process, log = console.info,
+} = {}) {
+  loadEnvironment();
+  configureLocalLlm(profile);
+  const { resolveDatabaseConfig } = load("lib/db-config.ts");
+  const { describeLlmConfiguration, inspectLocalLlmModels } = load("lib/ai/provider.ts");
+  const database = resolveDatabaseConfig("app").target;
+  // Verify installed local weights before starting any application or audio service.
+  await pinLocalModels(inspectLocalLlmModels);
+  log("[local evaluation startup]", { profile, database, llm: describeLlmConfiguration() });
+
+  const hasPort = args.some(arg => arg === "--port" || arg.startsWith("--port=") || arg === "-p");
+  const child = spawnChild(process.execPath, [fileURLToPath(new URL("./start-system.mjs", import.meta.url)), "dev", "--webpack",
+    ...args, "--hostname", "127.0.0.1", ...(hasPort ? [] : ["--port", "3000"])], {
+    cwd: root, stdio: "inherit", env: { ...process.env },
+  });
+  return await new Promise((resolveExit, reject) => {
+    const onInterrupt = () => child.kill("SIGINT");
+    const onTerminate = () => child.kill("SIGTERM");
+    const cleanup = () => {
+      signals.removeListener("SIGINT", onInterrupt);
+      signals.removeListener("SIGTERM", onTerminate);
+    };
+    signals.once("SIGINT", onInterrupt);
+    signals.once("SIGTERM", onTerminate);
+    child.once("error", error => { cleanup(); reject(error); });
+    child.once("exit", code => { cleanup(); resolveExit(code ?? 1); });
+  });
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  process.chdir(root);
+  try {
+    const [profile = "custom", ...args] = process.argv.slice(2);
+    process.exitCode = await launchLocalLlm(profile, args);
+  } catch (error) {
+    console.error(`[local evaluation startup] ${error.message}`);
+    process.exitCode = 1;
+  }
+}
