@@ -23,8 +23,8 @@ export async function POST(request: Request) {
     if (!current?.active || current.playbackId !== body.playbackId) return NextResponse.json({ error: "読み上げは中止されました。" }, { status: 409 });
     return new Response(new Uint8Array(result.audio), { headers: {
       "Content-Type": "audio/wav", "Cache-Control": "no-store",
-      "X-Speech-Engine": "openai-realtime", "X-Speech-Model": result.model,
-      "X-Audio-Generation-Ms": String(result.generationMs), "X-Speech-Text-Verified": "true",
+      "X-Speech-Engine": "voicevox",
+      "X-Audio-Generation-Ms": String(result.generationMs),
     } });
   } catch (error) {
     const known = error instanceof ReadAloudError;

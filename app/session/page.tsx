@@ -38,6 +38,7 @@ import {
   type RemoteMicRealtimeEvent,
 } from "../../lib/remote-mic/control-events";
 import {
+  SpeechCredit,
   ActionButton as SharedActionButton,
   PromptPanel as SharedPromptPanel,
   RemoteMicConversationBubble as SharedRemoteMicConversationBubble,
@@ -45,6 +46,7 @@ import {
   type PromptPanelState,
 } from "./session-ui";
 
+type MicrophoneMode = "smartphone" | "pc";
 type Speaker = "caregiver" | "elder";
 type SpeakerRole = Speaker;
 type SpeakerWithUnknown = Speaker | "unknown";
@@ -383,6 +385,7 @@ class ApiRequestError extends Error {
   }
 }
 
+const MICROPHONE_MODE_STORAGE_KEY = "acp-microphone-mode-v1";
 const STORAGE_KEY = "acp-hitl-pending-auto-session-id";
 const PARTICIPANT_ID_DRAFT_STORAGE_KEY = "acp-hitl-participant-id-draft";
 const PARTICIPANT_ID_DRAFT_QUERY_PARAM = "participantId";
@@ -444,6 +447,9 @@ function SessionPageClient() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [utterances, setUtterances] = useState<Utterance[]>([]);
   const [utteranceTotal, setUtteranceTotal] = useState(0);
+  const [microphoneMode, setMicrophoneMode] = useState<MicrophoneMode>("smartphone");
+  const microphoneModeRef = useRef<MicrophoneMode>("smartphone");
+  const pendingVoiceChunksRef = useRef(new Set<Promise<void>>());
   const [speaker, setSpeaker] = useState<Speaker>("elder");
   const [draft, setDraft] = useState("");
   const [busyAction, setBusyActionState] = useState<
@@ -621,6 +627,26 @@ function SessionPageClient() {
   const remoteMicrophonesReady =
     remoteMicStatuses.elder.ready === true &&
     remoteMicStatuses.caregiver.ready === true;
+
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(MICROPHONE_MODE_STORAGE_KEY);
+      if (saved === "pc" || saved === "smartphone") {
+        microphoneModeRef.current = saved;
+        setMicrophoneMode(saved);
+      }
+    } catch { /* Use smartphone mode when storage is unavailable. */ }
+  }, []);
+
+  useEffect(() => {
+    if (!session?.dialogue_started_at) return;
+    let restoredMode: MicrophoneMode = "smartphone";
+    try {
+      if (window.localStorage.getItem(`${MICROPHONE_MODE_STORAGE_KEY}:${session.id}`) === "pc") restoredMode = "pc";
+    } catch {}
+    microphoneModeRef.current = restoredMode;
+    setMicrophoneMode(restoredMode);
+  }, [session?.id, session?.dialogue_started_at]);
 
   useEffect(() => {
     if (!participantIdDraftFromUrl) return;
@@ -952,16 +978,18 @@ function SessionPageClient() {
   }, [session?.id, session?.ended_at]);
 
   useEffect(() => {
-    if (!remoteMicrophoneConnected) return;
+    if (microphoneMode !== "smartphone" || !remoteMicrophoneConnected) return;
 
     stopVoiceAudioInput();
     setAudioInputError("");
-  }, [remoteMicrophoneConnected]);
+  }, [remoteMicrophoneConnected, microphoneMode]);
 
   useEffect(() => {
     const service = createSingleMicInputService();
     const unsubscribeChunk = service.onChunk((chunk) => {
-      void handleVoiceAudioChunk(chunk, "local_voice");
+      const pending = handleVoiceAudioChunk(chunk, "local_voice");
+      pendingVoiceChunksRef.current.add(pending);
+      void pending.finally(() => pendingVoiceChunksRef.current.delete(pending));
     });
     const unsubscribeLevel = service.onLevel((level) => {
       updateVoiceInputLevel(level);
@@ -1162,12 +1190,19 @@ function SessionPageClient() {
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    const release = () => endPushToTalk();
+    const onVisibility = () => { if (document.hidden) release(); };
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", onVisibility);
+      release();
     };
-  }, [session?.id, busyAction, selectedAudioDeviceId]);
+  }, [session?.id, busyAction, selectedAudioDeviceId, microphoneMode]);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1192,6 +1227,7 @@ function SessionPageClient() {
       setUtteranceTotal((current) => current + 1);
       markSessionUsed(session.id);
       setStatusText("保存済み");
+      setSpeaker(speaker === "elder" ? "caregiver" : "elder");
     } catch {
       if (sessionRef.current?.id !== session.id) return;
       setDraft(text);
@@ -1231,36 +1267,39 @@ function SessionPageClient() {
   }
 
   function isSmartphoneMicConnected() {
-    return Object.values(remoteMicStatusesRef.current).some((status) => status.status === "connected");
+    return microphoneModeRef.current === "smartphone" && Object.values(remoteMicStatusesRef.current).some((status) => status.status === "connected");
   }
 
   async function startVoiceAudioInput(deviceId = selectedAudioDeviceId) {
     const service = voiceInputServiceRef.current;
-    if (!service || isSmartphoneMicConnected()) return;
+    if (!service || microphoneModeRef.current !== "pc") return false;
 
     setAudioInputError("");
 
     try {
       await service.startVoiceInput({ deviceId });
-      // A permission prompt can stay open while a smartphone connects.
-      if (isSmartphoneMicConnected() || voiceInputServiceRef.current !== service) {
+      // A permission prompt can outlive the selected mode or input service.
+      if (microphoneModeRef.current !== "pc" || voiceInputServiceRef.current !== service) {
         service.stopVoiceInput();
-        return;
+        return false;
       }
       setAudioInputRunning(true);
       void refreshAudioInputDevices();
+      return true;
     } catch (error) {
       console.warn("Voice audio input failed", error);
       setAudioInputRunning(false);
-      if (!isSmartphoneMicConnected()) {
+      if (microphoneModeRef.current === "pc") {
         setAudioInputError("PCのマイクを使用できません。ブラウザのマイク使用許可と入力デバイスを確認してください。");
       }
+      return false;
     }
   }
 
   async function beginPushToTalk() {
-    if (!sessionRef.current || busyAction === "start") return;
-    if (remoteMicrophoneConnected) return;
+    const currentSession = sessionRef.current;
+    if (!currentSession?.dialogue_started_at || currentSession.ended_at || busyAction) return;
+    if (microphoneModeRef.current !== "pc" || aiSpeechPlaybackRef.current || activePlaybackControlRef.current) return;
     if (!voiceInputServiceRef.current || pushToTalkStartingRef.current) return;
     if (pushToTalkActiveRef.current) return;
 
@@ -1272,12 +1311,18 @@ function SessionPageClient() {
       }
 
       if (!voiceInputServiceRef.current.isRunning()) return;
-      if (!pushToTalkPressedRef.current) return;
+      if (!pushToTalkPressedRef.current || microphoneModeRef.current !== "pc" ||
+          sessionRef.current?.id !== currentSession.id || sessionRef.current.ended_at ||
+          aiSpeechPlaybackRef.current || activePlaybackControlRef.current) return;
 
       const activeSpeaker = toAudioSpeaker(speakerRef.current);
       voiceInputServiceRef.current.startCapture(activeSpeaker);
+      if (!voiceInputServiceRef.current.isCapturing()) return;
       pushToTalkActiveRef.current = true;
       setPushToTalkActive(true);
+    } catch {
+      endPushToTalk();
+      setAudioInputError("PCマイクの録音を開始できませんでした。入力デバイスを確認してください。");
     } finally {
       pushToTalkStartingRef.current = false;
     }
@@ -1331,7 +1376,7 @@ function SessionPageClient() {
     }
 
     try {
-      setStatusText("スマートフォン音声を文字起こし中");
+      setStatusText("PC音声を文字起こし中");
       console.info("[pc-stt] transcription request", {
         speaker: chunk.speaker,
         blobSize: chunk.blob.size,
@@ -1756,6 +1801,7 @@ function SessionPageClient() {
     );
   }
   function getConnectedRemoteMicRoles(): SpeakerRole[] {
+    if (microphoneModeRef.current !== "smartphone") return [];
     return (["elder", "caregiver"] as const).filter(
       (role) => remoteMicStatusesRef.current[role]?.status === "connected",
     );
@@ -1815,6 +1861,8 @@ function SessionPageClient() {
     return { ...detail, utterances: persistedUtterances };
   }
   async function withPersistedConversation<T>(sessionId: string, run: () => Promise<T>) {
+    await voiceInputServiceRef.current?.stopCapture();
+    await Promise.all([...pendingVoiceChunksRef.current]);
     await commitLocalPendingUtterances();
     return withTranscriptDrain({
       sessionId,
@@ -1863,6 +1911,7 @@ function SessionPageClient() {
     let releaseRevision: number | null = null;
     let speechStateStarted = false;
     let ackTargetRoles: SpeakerRole[] = [];
+    endPushToTalk();
     aiSpeechPlaybackRef.current = {
       sessionId: currentSession.id,
       playbackId,
@@ -2131,7 +2180,7 @@ function SessionPageClient() {
       playbackEndedAt: input.playbackEndedAt,
       micsResumedAt: input.micsResumedAt,
       playbackStatus: input.playbackStatus,
-      speechEngine: "openai-realtime",
+      speechEngine: "voicevox",
       preparedAudioUsed: input.preparedAudioUsed,
       audioGenerationDurationMs: null,
       playbackErrorCode: input.playbackErrorCode,
@@ -2626,7 +2675,30 @@ function SessionPageClient() {
     }
   }
 
+  async function handleMicrophoneModeChange(next: MicrophoneMode) {
+    if (busyAction || dialogueStarted || next === microphoneModeRef.current) return;
+    setBusyAction("id");
+    stopVoiceAudioInput();
+    try {
+      if (next === "pc") await deactivateFixedRemoteMics();
+      microphoneModeRef.current = next;
+      setMicrophoneMode(next);
+      try { window.localStorage.setItem(MICROPHONE_MODE_STORAGE_KEY, next); } catch {}
+      setAudioInputError("");
+      setRemoteMicControlNotice(null);
+      setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+      setRemoteMicSessionMatches(null);
+      if (next === "smartphone") await handleConnectRemoteMics();
+      else setStatusText("PCマイクを選択しました");
+    } catch {
+      showTemporaryErrorPrompt({ title: "マイクを切り替えられません", body: "接続状態を確認して、もう一度選択してください。", tone: "error" });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleConnectRemoteMics(target = sessionRef.current) {
+    if (microphoneModeRef.current !== "smartphone") return true;
     if (!target?.id || target.ended_at) {
       setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
       return false;
@@ -2682,9 +2754,9 @@ function SessionPageClient() {
     primeRealtimeSpeech();
     stopVoiceAudioInput();
     setBusyAction("dialogue_start");
-    setRemoteMicConnecting(true);
+    setRemoteMicConnecting(microphoneModeRef.current === "smartphone");
     setRemoteMicControlNotice(null);
-    setStatusText("スマホマイクを接続しています");
+    setStatusText(microphoneModeRef.current === "smartphone" ? "スマホマイクを接続しています" : "PCマイクを確認しています");
     setIdError("");
 
     try {
@@ -2702,23 +2774,34 @@ function SessionPageClient() {
       setIdDraft(participantCodeInput);
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
 
-      const activated = await activateFixedRemoteMics(workingSession.id);
-      setRemoteMicSessionMatches(activated.sessionMatches);
-      setRemoteMicStatuses(activated.roles);
+      if (microphoneModeRef.current === "smartphone") {
+        const activated = await activateFixedRemoteMics(workingSession.id);
+        setRemoteMicSessionMatches(activated.sessionMatches);
+        setRemoteMicStatuses(activated.roles);
 
-      const ready = await waitForFixedRemoteMicsReady(workingSession.id);
-      setRemoteMicStatuses(ready.status.roles);
-      if (!ready.ok) {
-        const issue = getRemoteMicStartIssue(ready.status.roles);
-        setStatusText("スマホマイクを確認してください");
-        showRemoteMicControlError(
-          getRemoteMicStartIssueTitle(issue.roles, ready.status.roles),
-          issue.roles,
-          issue.reason,
-        );
-        return;
+        const ready = await waitForFixedRemoteMicsReady(workingSession.id);
+        setRemoteMicStatuses(ready.status.roles);
+        if (!ready.ok) {
+          const issue = getRemoteMicStartIssue(ready.status.roles);
+          setStatusText("スマホマイクを確認してください");
+          showRemoteMicControlError(
+            getRemoteMicStartIssueTitle(issue.roles, ready.status.roles),
+            issue.roles,
+            issue.reason,
+          );
+          return;
+        }
+      } else {
+        await deactivateFixedRemoteMics();
+        setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+        setRemoteMicSessionMatches(false);
+        if (!await startVoiceAudioInput()) {
+          setStatusText("PCマイクを確認してください");
+          return;
+        }
       }
 
+      try { window.localStorage.setItem(`${MICROPHONE_MODE_STORAGE_KEY}:${workingSession.id}`, microphoneModeRef.current); } catch {}
       const updated = await startDialogueSession(workingSession.id);
       sessionRef.current = updated;
       setSession(updated);
@@ -3210,10 +3293,28 @@ async function completeSession() {
                       disabled={Boolean(busyAction) || dialogueStarted}
                       className="min-h-8 rounded-md border border-stone-300 bg-white px-3 text-[12px] font-black text-stone-700 shadow-sm active:scale-[0.99] disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400"
                     >
-                      操作を練習する
+                      操作練習
                     </button>
                   </div>
                 </div>
+                <label className="mt-3 flex flex-wrap items-center gap-2 text-[12px] font-bold text-stone-700">
+                  使用するマイク
+                  <select
+                    aria-label="使用するマイク"
+                    value={microphoneMode}
+                    disabled={Boolean(busyAction) || dialogueStarted}
+                    onChange={(event) => void handleMicrophoneModeChange(event.target.value as MicrophoneMode)}
+                    className="min-h-9 rounded-md border border-stone-300 bg-white px-3 disabled:bg-stone-100"
+                  >
+                    <option value="smartphone">スマホマイク（本人用・介護者用）</option>
+                    <option value="pc">PCマイク（Spaceを押している間だけ録音）</option>
+                  </select>
+                </label>
+                <p className="mt-1 text-[11px] font-bold text-stone-500">
+                  {dialogueStarted ? "対話開始時に選んだマイクを使用しています。" : microphoneMode === "smartphone"
+                    ? "本人用・介護者用の両方のマイク接続を確認してから開始します。"
+                    : "スマホの接続は不要です。開始後、本人・介護者を選び、Spaceを押しながら話してください。"}
+                </p>
                 {idDraft.trim() && idDraft.trim() !== session?.participant_code ? (
                   <p className="mt-1 text-[12px] font-bold text-amber-900">
                     入力中の参加者IDは未確定です。「対話を開始」で保存先が切り替わります。
@@ -3353,33 +3454,11 @@ async function completeSession() {
             </section>
 
             <form onSubmit={handleSubmit}>
-              {audioInputError && !remoteMicrophoneConnected ? (
+              {audioInputError && microphoneMode === "pc" ? (
                 <p className="mb-2 rounded-md border border-red-100 bg-red-50 px-3 py-2 text-[12px] font-bold text-red-700">
                   {audioInputError}
                 </p>
               ) : null}
-              {remoteMicrophoneConnected ? (
-                <p className="mb-2 rounded-md border border-emerald-100 bg-emerald-50 px-3 py-2 text-[12px] font-bold text-emerald-800">
-                  スマートフォンマイク接続中です。PCローカルマイクは停止しています。
-                </p>
-              ) : null}
-              <div className="mb-2">
-                <select
-                  value={selectedAudioDeviceId}
-                  onChange={(event) => {
-                    void handleAudioDeviceChange(event.target.value);
-                  }}
-                  disabled={audioInputLoading || remoteMicrophoneConnected}
-                  className="min-h-9 w-full rounded-md border border-stone-300 bg-white px-3 text-[12px] font-bold text-stone-700 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100 disabled:text-stone-400"
-                >
-                  <option value="">既定のマイク</option>
-                  {audioInputDevices.map((device, index) => (
-                    <option key={`${device.deviceId}-${index}`} value={device.deviceId}>
-                      {device.label || `音声入力 ${index + 1}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <div className="grid grid-cols-2 gap-2">
                 <SpeakerButton
                   active={speaker === "elder"}
@@ -3394,13 +3473,6 @@ async function completeSession() {
                   onClick={() => setSpeaker("caregiver")}
                 />
               </div>
-              <p className="mt-1 text-[11px] font-bold text-stone-500">
-                {remoteMicrophoneConnected
-                  ? "本人用・介護者用スマートフォンの音声を自動で文字起こしします。"
-                  : pushToTalkActive
-                  ? "録音中です。Spaceを離すと自動で追加されます。"
-                  : "Spaceを押している間だけ、選択中の話者として録音します。手入力欄ではSpaceは通常入力・変換に使えます。"}
-              </p>
               <div className="mt-2 flex gap-2">
                 <textarea
                   value={draft}
@@ -3427,7 +3499,7 @@ async function completeSession() {
           </div>
 
           <div className="space-y-3">
-            <RemoteMicStartPanel
+            {microphoneMode === "smartphone" ? <RemoteMicStartPanel
               sessionMatches={remoteMicSessionMatches}
               participantCode={participantCode}
               connectDisabled={!session || Boolean(busyAction) || remoteMicConnecting || Boolean(session.ended_at)}
@@ -3439,7 +3511,11 @@ async function completeSession() {
               statuses={remoteMicStatuses}
               retryDisabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
               onRetry={() => void handleStartDialogue()}
-            />
+            /> : <aside className="rounded-md border border-emerald-200 bg-white p-3 text-[12px] font-bold text-stone-700">
+              <p className="font-black text-emerald-800">PCマイク</p>
+              <p className="mt-2">{dialogueStarted ? "本人・介護者を選び、Spaceを押している間だけ録音します。離すと文字起こしして保存します。" : "参加者IDを入力して「対話を開始」を押してください。スマホの接続確認は行いません。"}</p>
+              <p className="mt-2">話者ボタンを選んだ後、そのままSpaceで録音できます。文字入力中や読み上げ中は録音できません。</p>
+            </aside>}
 
             <DeveloperDialogueTopics
               slotStates={developerSlotStates}
@@ -3467,6 +3543,7 @@ async function completeSession() {
 
           </div>
         </div>
+        <SpeechCredit />
       </section>
     </main>
   );
@@ -3807,6 +3884,11 @@ function remoteMicStatusLabel(status: RemoteMicConnectionStatus) {
     default:
       return "切断";
   }
+}
+
+async function deactivateFixedRemoteMics() {
+  const response = await fetch("/api/remote-mic/fixed/active", { method: "DELETE" });
+  if (!response.ok) throw new Error("スマホマイクの接続先を解除できませんでした。");
 }
 
 async function activateFixedRemoteMics(sessionId: string) {
@@ -4594,6 +4676,8 @@ function SpeakerButton(props: {
   return (
     <button
       type="button"
+      data-push-to-talk="true"
+      aria-pressed={props.active}
       onClick={props.onClick}
       className={`min-h-12 rounded-md border px-3 py-2 text-[13px] font-black active:scale-[0.99] ${
         props.active
@@ -5072,7 +5156,7 @@ function shouldIgnorePushToTalkShortcut(target: EventTarget | null) {
     tagName === "input" ||
     tagName === "textarea" ||
     tagName === "select" ||
-    tagName === "button"
+    (tagName === "button" && target.dataset.pushToTalk !== "true")
   );
 }
 

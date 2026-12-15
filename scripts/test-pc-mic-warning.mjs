@@ -41,15 +41,15 @@ function recordingFixture() {
   let stopped = 0, refreshed = 0;
   const statuses = { elder: { status: "disconnected" }, caregiver: { status: "disconnected" } };
   const service = { async startVoiceInput(options) { requested.push(options.deviceId); }, stopVoiceInput() { stopped++; } };
-  const g = { console: { warn() {} }, selectedAudioDeviceId: "chosen-mic", remoteMicStatusesRef: { current: statuses },
+  const g = { microphoneModeRef: { current: "pc" }, console: { warn() {} }, selectedAudioDeviceId: "chosen-mic", remoteMicStatusesRef: { current: statuses },
     voiceInputServiceRef: { current: service }, setAudioInputError: value => errors.push(value),
     setAudioInputRunning: value => running.push(value), async refreshAudioInputDevices() { refreshed++; } };
   componentFunctions(page, ["startVoiceAudioInput", "isSmartphoneMicConnected"], g);
   return { g, service, errors, running, requested, statuses, stopped: () => stopped, refreshed: () => refreshed };
 }
 
-test("an already-connected smartphone prevents a PC microphone permission request", async () => {
-  const f = recordingFixture(); f.statuses.elder.status = "connected";
+test("smartphone mode prevents a PC microphone permission request", async () => {
+  const f = recordingFixture(); f.g.microphoneModeRef.current = "smartphone";
   await f.g.startVoiceAudioInput(); assert.deepEqual(f.requested, []); assert.deepEqual(f.errors, []);
 });
 
@@ -58,18 +58,18 @@ test("a PC permission error is shown when PC recording is explicitly requested",
   await f.g.startVoiceAudioInput(); assert.match(f.errors.at(-1), /PCのマイク.*使用許可/); assert.equal(f.running.at(-1), false);
 });
 
-test("late permission denial cannot restore the PC warning after a phone connects", async () => {
+test("late permission denial cannot restore the PC warning after switching to smartphone mode", async () => {
   const f = recordingFixture(); let reject;
   f.service.startVoiceInput = () => new Promise((_, fail) => { reject = fail; });
-  const run = f.g.startVoiceAudioInput(); f.statuses.elder.status = "connected";
+  const run = f.g.startVoiceAudioInput(); f.g.microphoneModeRef.current = "smartphone";
   reject(new Error("denied")); await run;
   assert.deepEqual(f.errors, [""]); assert.equal(f.running.at(-1), false);
 });
 
-test("late PC permission approval stops the PC input if a phone connected meanwhile", async () => {
+test("late PC permission approval stops the PC input if the mode changed meanwhile", async () => {
   const f = recordingFixture(); let grant;
   f.service.startVoiceInput = () => new Promise(resolve => { grant = resolve; });
-  const run = f.g.startVoiceAudioInput(); f.statuses.caregiver.status = "connected";
+  const run = f.g.startVoiceAudioInput(); f.g.microphoneModeRef.current = "smartphone";
   grant(); await run;
   assert.equal(f.stopped(), 1); assert.equal(f.running.includes(true), false); assert.deepEqual(f.errors, [""]);
 });
@@ -78,4 +78,10 @@ test("normal PC recording starts with the selected device and refreshes device l
   const f = recordingFixture(); await f.g.startVoiceAudioInput();
   assert.deepEqual(f.requested, ["chosen-mic"]); assert.equal(f.running.at(-1), true); assert.equal(f.refreshed(), 1);
   assert.deepEqual(f.errors, [""]);
+});
+
+ test("PC mode is not blocked by a stale smartphone connection indicator", async () => {
+  const f = recordingFixture(); f.statuses.elder.status = "connected";
+  assert.equal(await f.g.startVoiceAudioInput(), true);
+  assert.deepEqual(f.requested, ["chosen-mic"]);
 });

@@ -59,6 +59,10 @@ export type RemoteMicRoleStatusLike = {
   captureState?: "idle" | "listening" | "suppressed" | "reconnecting" | "error";
 };
 
+export function SpeechCredit() {
+  return <p className="mt-4 text-[11px] text-stone-500">音声：VOICEVOX:四国めたん</p>;
+}
+
 export function SessionShell(props: {
   topDetails?: ReactNode;
   header: ReactNode;
@@ -103,6 +107,7 @@ export function SessionShell(props: {
           </div>
           {props.rightPanel ? <div className="space-y-3">{props.rightPanel}</div> : null}
         </div>
+        <SpeechCredit />
       </section>
     </main>
   );

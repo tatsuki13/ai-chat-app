@@ -47,7 +47,7 @@ test("a mismatched browser snapshot cannot move the server topic backwards or fo
   assert.equal(getSessionTopicIndex({ current_topic_id: DISCUSSION_TOPICS[3].id, current_topic_index: 0 }), 3);
 });
 
-function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true } = {}) {
+function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true, microphoneMode = "smartphone", pcReady = true } = {}) {
   const clock = timer(); clock.reset(3);
   const old = { ...sessionAt(3), dialogue_started_at: null };
   const created = { ...sessionAt(0), id: "new-session", participant_code: "NEW", dialogue_started_at: null };
@@ -55,6 +55,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
   const spoken = [], prompts = [], activated = [], started = [], createdCodes = [];
   const g = {
     console: { warn() {} }, DISCUSSION_TOPICS, getSessionTopicIndex, restoreSessionTimer,
+    MICROPHONE_MODE_STORAGE_KEY: "mic-mode", microphoneModeRef: { current: microphoneMode },
     busyAction: null, dialogueStarted: false, idDraft: sameParticipant ? "OLD" : "NEW",
     currentTopic: DISCUSSION_TOPICS[3], sessionRef: { current: old }, utterancesRef: { current: [{ id: "old-log" }] },
     settledLiveTranscriptsRef: { current: new Set(["old-transcript"]) }, latestProcessingSlotRevisionRef: { current: 9 },
@@ -67,6 +68,8 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
     emptyFixedRemoteMicStatus: () => ({ roles: {} }),
     publishTimerSnapshot() {},
     async startSession(code) { createdCodes.push(code); if (rejectCreate) throw new Error("duplicate ID"); return created; },
+    async deactivateFixedRemoteMics() { g.deactivated = true; },
+    async startVoiceAudioInput() { g.pcChecked = true; return pcReady; },
     async activateFixedRemoteMics(id) { activated.push(id); return { roles: {} }; },
     async waitForFixedRemoteMicsReady() { return { ok: micReady, status: { roles: {} } }; },
     getRemoteMicStartIssue: () => ({ roles: [], reason: "not_ready" }), getRemoteMicStartIssueTitle: () => "not ready", showRemoteMicControlError() {},
@@ -114,6 +117,29 @@ test("a microphone retry reuses the newly created participant without returning 
   const f = startFixture({ micReady: false }); await f.g.handleStartDialogue(); await f.g.handleStartDialogue();
   assert.deepEqual(f.createdCodes, ["NEW"]); assert.equal(f.clock.snapshot().topicIndex, 0);
   assert.deepEqual(f.started, []);
+});
+
+test("PC mode starts without smartphones and clears their active destination", async () => {
+  const f = startFixture({ microphoneMode: "pc", micReady: false });
+  await f.g.handleStartDialogue();
+  assert.equal(f.g.deactivated, true); assert.equal(f.g.pcChecked, true);
+  assert.equal(f.storage.get("mic-mode:new-session"), "pc");
+  assert.deepEqual(f.activated, []); assert.deepEqual(f.started, ["new-session"]);
+  assert.deepEqual(f.spoken, [DISCUSSION_TOPICS[0].id]);
+});
+
+test("PC microphone permission failure cannot start dialogue or its timer", async () => {
+  const f = startFixture({ microphoneMode: "pc", pcReady: false });
+  await f.g.handleStartDialogue();
+  assert.deepEqual(f.started, []); assert.deepEqual(f.spoken, []);
+  assert.equal(f.clock.snapshot().started, false);
+});
+
+test("smartphone mode requires both microphones to be ready before starting", async () => {
+  const f = startFixture({ micReady: false });
+  await f.g.handleStartDialogue();
+  assert.deepEqual(f.started, []); assert.deepEqual(f.spoken, []);
+  assert.equal(f.clock.snapshot().started, false); assert.equal(f.g.pcChecked, undefined);
 });
 
 test("malformed browser JSON restores the server topic rather than topic 1", () => {

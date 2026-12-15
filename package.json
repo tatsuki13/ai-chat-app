@@ -22,6 +22,7 @@
     "test:realtime-speech": "node scripts/test-realtime-speech.mjs",
     "test:mic-routing": "node scripts/test-mic-routing.mjs",
     "test:mic-ui": "node scripts/test-mic-presentation.mjs",
+    "test:mic-selection": "node scripts/test-mic-selection.mjs",
     "test:pc-mic-warning": "node scripts/test-pc-mic-warning.mjs",
     "test:anonymization": "node scripts/test-anonymize-acp-text.mjs",
     "mic:setup": "node scripts/local-whisper.mjs --setup",

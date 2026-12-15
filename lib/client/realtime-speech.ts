@@ -55,7 +55,7 @@ export class RealtimeSpeechPlayer {
           const error = new Error(detail?.error || "読み上げ音声を取得できませんでした。");
           error.name = detail?.error_code || "speech_request_failed"; throw error;
         }
-        if (response.headers.get("X-Speech-Text-Verified") !== "true" || !response.headers.get("Content-Type")?.startsWith("audio/wav")) {
+        if (response.headers.get("X-Speech-Engine") !== "voicevox" || !response.headers.get("Content-Type")?.startsWith("audio/wav")) {
           throw new Error("読み上げ音声の内容を確認できませんでした。");
         }
         const bytes = await response.arrayBuffer();

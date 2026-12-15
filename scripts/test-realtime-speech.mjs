@@ -1,33 +1,32 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import { test } from "node:test";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-process.env.OPENAI_API_KEY = "test-no-network";
 
-function readerFixture(mode = "valid") {
-  const sockets = [], commands = [];
-  class Socket extends EventEmitter {
-    constructor(url, options) { super(); this.url = url; this.options = options; sockets.push(this); queueMicrotask(() => this.emit("message", JSON.stringify({ type: "session.created" }))); }
-    send(raw) {
-      const command = JSON.parse(raw); commands.push(command);
-      if (command.type === "session.update") queueMicrotask(() => this.emit("message", JSON.stringify({ type: "session.updated" })));
-      if (command.type !== "response.create" || mode === "pending") return;
-      const text = command.response.input[0].content[0].text;
-      const events = mode === "error" ? [{ type: "error", error: { code: "access_denied" } }]
-        : mode === "disconnect" ? [] : [
-          { type: "response.output_audio.delta", delta: Buffer.alloc(4800).toString("base64") },
-          { type: "response.output_audio_transcript.done", transcript: mode === "mismatch" ? "別の質問をします。" : text },
-          { type: "response.done", response: { status: mode === "incomplete" ? "incomplete" : "completed" } },
-        ];
-      queueMicrotask(() => { for (const event of events) this.emit("message", JSON.stringify(event)); if (mode === "disconnect") this.emit("close"); });
-    }
-    terminate() { this.terminated = true; this.emit("close"); }
-  }
-  const module = tsLoader({ ws: { __esModule: true, default: Socket } })("lib/server/speech/realtime-reader.ts");
-  return { module, sockets, commands };
+function wav() {
+  const audio = Buffer.alloc(48);
+  audio.write("RIFF"); audio.write("WAVE", 8);
+  return audio;
+}
+
+async function withReader(run, mode = "valid") {
+  const previousFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url: new URL(url), ...init });
+    if (mode === "pending") return new Promise((resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
+    if (mode === "offline") throw new TypeError("fetch failed");
+    const query = new URL(url).pathname === "/audio_query";
+    if ((mode === "query-error" && query) || (mode === "synthesis-error" && !query)) return new Response(null, { status: 500 });
+    if (query) return Response.json(mode === "invalid-query" ? {} : { accent_phrases: [], speedScale: 0.8 });
+    return new Response(mode === "invalid-audio" ? "not audio" : wav());
+  };
+  try { await run(tsLoader()("lib/server/speech/realtime-reader.ts"), calls); }
+  finally { globalThis.fetch = previousFetch; }
 }
 
 test("Terra is the default for both question classification and minutes", () => {
@@ -37,41 +36,57 @@ test("Terra is the default for both question classification and minutes", () => 
   finally { for (const [i, key] of ["OPENAI_DIALOGUE_MODEL", "OPENAI_MINUTES_MODEL"].entries()) { if (old[i] === undefined) delete process.env[key]; else process.env[key] = old[i]; } }
 });
 
-test("Realtime receives only the final text with no microphone input, tools or conversation history", async () => {
-  const f = readerFixture(); const text = "普段はどのように一日を過ごしていますか？";
-  const result = await f.module.generateReadAloud(text);
-  assert.equal(result.audio.subarray(0, 4).toString(), "RIFF"); assert.equal(result.audio.readUInt32LE(24), 24000);
-  const session = f.commands.find(c => c.type === "session.update").session;
-  assert.equal(session.audio.output.speed, 1);
-  assert.equal(session.audio.input.turn_detection, null); assert.deepEqual(session.tools, []); assert.equal(session.tool_choice, "none");
-  const response = f.commands.find(c => c.type === "response.create").response;
-  assert.equal(response.conversation, "none"); assert.equal(response.input.length, 1); assert.equal(response.input[0].content[0].text, text);
-  assert.equal(f.commands.some(c => c.type.includes("input_audio")), false); assert.equal(f.sockets[0].terminated, true);
+test("VOICEVOX receives the exact final text locally and returns WAV at fixed voice and speed", async () => {
+  await withReader(async (reader, calls) => {
+    const text = "普段はどのように一日を過ごしていますか？ & # +";
+    const result = await reader.generateReadAloud(text);
+    assert.equal(result.audio.subarray(0, 4).toString(), "RIFF");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0].url.origin, "http://127.0.0.1:50021");
+    assert.equal(calls[0].url.pathname, "/audio_query");
+    assert.equal(calls[0].url.searchParams.get("text"), text);
+    for (const call of calls) { assert.equal(call.method, "POST"); assert.equal(call.url.searchParams.get("speaker"), "2"); }
+    assert.equal(calls[1].url.pathname, "/synthesis");
+    assert.deepEqual(JSON.parse(calls[1].body), { accent_phrases: [], speedScale: 1, outputSamplingRate: 24000, outputStereo: false });
+  });
 });
 
-for (const [mode, code] of [["mismatch", "speech_text_mismatch"], ["incomplete", "incomplete_audio"], ["error", "access_denied"], ["disconnect", "realtime_disconnected"]]) {
-  test(`unsafe or failed Realtime output is never returned: ${mode}`, async () => {
-    const f = readerFixture(mode); await assert.rejects(f.module.generateReadAloud("元の質問ですか？"), error => error.code === code);
-    assert.equal(f.sockets[0].terminated, true);
+for (const [mode, code] of [["query-error", "voicevox_query_failed"], ["synthesis-error", "voicevox_synthesis_failed"], ["offline", "voicevox_unavailable"], ["invalid-query", "invalid_voicevox_query"], ["invalid-audio", "invalid_audio"]]) {
+  test(`failed VOICEVOX output is never returned: ${mode}`, async () => {
+    await withReader(async reader => {
+      await assert.rejects(reader.generateReadAloud("元の質問ですか？"), error => error.code === code);
+    }, mode);
   });
 }
 
-test("cancellation terminates the paid Realtime session while generation is pending", async () => {
-  const f = readerFixture("pending"), controller = new AbortController();
-  const run = f.module.generateReadAloud("質問です。", controller.signal); await tick(); controller.abort();
-  await assert.rejects(run, error => error.code === "cancelled"); assert.equal(f.sockets[0].terminated, true);
+test("cancellation aborts the pending local request", async () => {
+  await withReader(async (reader, calls) => {
+    const controller = new AbortController();
+    const run = reader.generateReadAloud("質問です。", controller.signal); await tick(); controller.abort();
+    await assert.rejects(run, error => error.code === "cancelled");
+    assert.equal(calls.length, 1); assert.equal(calls[0].signal.aborted, true);
+  }, "pending");
 });
 
-test("empty/oversized text is rejected before opening a Realtime socket", async () => {
-  const f = readerFixture(); for (const text of ["", "あ".repeat(1501)]) await assert.rejects(f.module.generateReadAloud(text), error => error.status === 400);
-  assert.equal(f.sockets.length, 0);
+test("generation timeout aborts the local request", async () => {
+  await withReader(async (reader, calls) => {
+    const previous = globalThis.setTimeout;
+    let timeout;
+    globalThis.setTimeout = (callback, ms) => { assert.equal(ms, 35000); timeout = callback; return previous(() => {}, 35000); };
+    try {
+      const run = reader.generateReadAloud("質問です。"); timeout();
+      await assert.rejects(run, error => error.code === "speech_timeout");
+      assert.equal(calls[0].signal.aborted, true);
+    } finally { globalThis.setTimeout = previous; }
+  }, "pending");
 });
 
-test("transcript verification ignores punctuation, not additions, omissions or negation", () => {
-  const { normalizeReadAloudText: normalize } = readerFixture().module;
-  assert.equal(normalize("「こんにちは」。\n"), normalize("こんにちは"));
-  assert.notEqual(normalize("希望します"), normalize("希望しません"));
-  assert.notEqual(normalize("花を見るのが好きですか？"), normalize("好きですか？"));
+test("empty/oversized text and pre-cancelled requests never reach VOICEVOX", async () => {
+  await withReader(async (reader, calls) => {
+    for (const text of ["", "あ".repeat(1501)]) await assert.rejects(reader.generateReadAloud(text), error => error.status === 400);
+    await assert.rejects(reader.generateReadAloud("質問", AbortSignal.abort()), error => error.code === "cancelled");
+    assert.equal(calls.length, 0);
+  });
 });
 
 function routeFixture({ ended = false, active = true, cancelAfter = false } = {}) {
@@ -80,7 +95,7 @@ function routeFixture({ ended = false, active = true, cancelAfter = false } = {}
     "lib/prisma.ts": { prisma: { session: { findUnique: async () => ({ endedAt: ended ? new Date() : null }) } } },
     "lib/ai/speech-state.ts": { getAiSpeechState: async () => ({ active: active && !(cancelAfter && ++reads > 1), playbackId: "p" }) },
     "lib/server/speech/realtime-reader.ts": { ReadAloudError: class extends Error {}, generateReadAloud: async text => {
-      calls++; return { audio: Buffer.alloc(48), model: "gpt-realtime-2.1-mini", generationMs: 5 };
+      calls++; return { audio: Buffer.alloc(48), generationMs: 5 };
     } },
   })("app/api/ai/read-aloud/route.ts");
   return { module, calls: () => calls };
@@ -92,9 +107,10 @@ for (const config of [{ ended: true }, { active: false }]) {
   });
 }
 
-test("the speech route serves verified WAV and rejects audio cancelled during generation", async () => {
+test("the speech route serves VOICEVOX WAV and rejects audio cancelled during generation", async () => {
   const f = routeFixture(); const response = await f.module.POST(speechRequest());
-  assert.equal(response.status, 200); assert.equal(response.headers.get("X-Speech-Text-Verified"), "true");
+  assert.equal(response.status, 200); assert.equal(response.headers.get("X-Speech-Engine"), "voicevox");
+  assert.equal(response.headers.get("X-Speech-Text-Verified"), null);
   assert.equal(response.headers.get("Content-Type"), "audio/wav"); assert.equal(response.headers.get("Cache-Control"), "no-store");
   assert.equal((await routeFixture({ cancelAfter: true }).module.POST(speechRequest())).status, 409);
 });
@@ -119,7 +135,7 @@ async function withPlayer(run, { autoEnd = true, response = "valid" } = {}) {
     stats.posted = JSON.parse(init.body);
     if (response === "pending") return new Promise(() => {});
     if (response === "error") return Response.json({ error: "生成に失敗しました。", error_code: "speech_failed" }, { status: 502 });
-    return new Response(new Uint8Array(48), { headers: { "Content-Type": "audio/wav", ...(response === "valid" ? { "X-Speech-Text-Verified": "true" } : {}) } });
+    return new Response(new Uint8Array(48), { headers: { "Content-Type": "audio/wav", ...(response === "valid" ? { "X-Speech-Engine": "voicevox" } : {}) } });
   };
   const { RealtimeSpeechPlayer } = tsLoader()("lib/client/realtime-speech.ts");
   const player = new RealtimeSpeechPlayer();
@@ -127,13 +143,13 @@ async function withPlayer(run, { autoEnd = true, response = "valid" } = {}) {
   finally { await player.close(); globalThis.fetch = previousFetch; if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; }
 }
 const input = { sessionId: "s", playbackId: "p", text: "確定済みの質問ですか？", onStart() {} };
-test("the player plays only verified audio for the exact displayed text", async () => {
+test("the player plays VOICEVOX audio for the displayed text", async () => {
   await withPlayer(async (player, stats) => {
     player.prime(); const result = await player.play(input);
     assert.equal(result.status, "completed"); assert.equal(stats.audibleStarts, 1); assert.equal(stats.posted.text, input.text);
   });
 });
-for (const response of ["unverified", "error"]) {
+for (const response of ["unknown-engine", "error"]) {
   test(`the player rejects ${response} audio and never starts playback`, async () => {
     await withPlayer(async (player, stats) => { const result = await player.play(input); assert.equal(result.status, "failed"); assert.equal(stats.audibleStarts, 0); }, { response });
   });
@@ -159,7 +175,7 @@ for (const fail of [false, true]) {
     const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
       sessionRef: { current: { id: "s" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
       setRetryableSpokenContent() {}, setPlaybackControlValue(value) { g.activePlaybackControlRef.current = value; }, setPlaybackPhase() {},
-      withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
+      endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
       updateAiSpeechState: async body => { actions.push(body.action); return { state: { revision: 1 } }; },
       getAiSpeechStateRevision: data => data.state.revision, getConnectedRemoteMicRoles: () => ["elder", "caregiver"],
       waitForRemoteMicCaptureState: async ({ captureState }) => { phases.push(captureState); return { ok: true }; },
@@ -178,7 +194,7 @@ test("cancellation while the start request is pending also releases its late mic
   const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
     sessionRef: { current: { id: "s" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
     setRetryableSpokenContent() {}, setPlaybackControlValue() {}, setPlaybackPhase() {},
-    withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
+    endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
     updateAiSpeechState: async body => {
       actions.push(body.action);
       if (body.action === "start") { await tick(); g.aiSpeechPlaybackRef.current = { playbackId: "newer" }; }
