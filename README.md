@@ -14,7 +14,7 @@
 
 音声認識・読み上げはローカルです。OpenAIを選ぶ場合はインターネット接続とAPIキーが必要です。下記のモデル別コマンドではOllamaを使用し、OpenAIへ自動で切り替わりません。
 
-以下は **macOSでの開発・利用手順** です。Windows/Linuxでの一式の動作は未検証で、特にWhisperのセットアップスクリプトはPython仮想環境の `bin/` などを前提としています。別OSでは、その環境に合わせたビルド・起動手順の調整が必要です。
+以下の初回準備は **macOS を例**にしています。Ubuntu 24.04（x86_64）でも、PostgreSQL 17 と Linux 版 VOICEVOX ENGINE の配置先を環境変数で指定し、`npm run dev:gemma` での一括起動を確認しています。Linux では PostgreSQL の Homebrew 用コマンドを利用環境に合わせて読み替えてください。Windows では、Whisper のセットアップスクリプトが Python 仮想環境の `bin/` を前提としているため、環境に合わせた調整が必要です。
 
 ## 初回の準備（PCごとに実施）
 

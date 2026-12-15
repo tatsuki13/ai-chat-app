@@ -41,7 +41,7 @@ OLLAMA_DIALOGUE_MODEL=gemma4:e4b npm run dev:llm
 
 スマホ用のTailscale Serve URLは、同じPCの `http://127.0.0.1:3000` へ転送します。各モデルの起動コマンドは共通の3000番を使用するので、PC・スマホのURLを変えずにモデルを切り替えられます。モデルを変更するときは、起動中のACPをCtrl+Cで停止し、次のモデルのコマンドを実行してください。PCとスマホのページを再読み込みして、新規セッションを開始します。既存セッションに固定されたモデルを変更することはできません。3000番が使用中の場合はエラーになり、別ポートへの自動移動は行いません。
 
-以前の3032番で起動しているACPも一度停止してから、更新後のコマンドで起動し直してください。`-- --port 3032` のような明示的なポート指定は引き続き可能ですが、その場合はスマホURLの転送先も同じポートに合わせる必要があります。`npm run mic:local` は別のターミナルで起動します。Gemmaなどの起動コマンドで音声認識サービスが起動することはありません。
+以前の3032番で起動しているACPも一度停止してから、更新後のコマンドで起動し直してください。`-- --port 3032` のようにポートを指定する場合は、スマホURLの転送先も同じポートに合わせます。初回準備を終えたWhisperは、モデル別の起動コマンドが起動します。起動済みのWhisperが正常に応答する場合は、そのまま再利用します。
 
 対話と議事録それぞれに `OLLAMA_DIALOGUE_`、`OLLAMA_MINUTES_` を接頭辞とする `TEMPERATURE`、`MAX_OUTPUT_TOKENS`、`NUM_CTX`、`THINK`、`KEEP_ALIVE`、`TIMEOUT_MS` を設定できます。共通の初期値は温度0.2、コンテキスト8192、Thinking無効です。出力上限は分類1536・質問512・議事録3072（質問は `OLLAMA_DIALOGUE_QUESTION_MAX_OUTPUT_TOKENS` で変更）、タイムアウトは対話150秒・議事録300秒です。プロンプトは共通です。Ollamaに伝えるJSON SchemaはProvider側で指定し、アプリは従来の質問制御と根拠検証を適用します。
 
@@ -52,10 +52,15 @@ Next.jsとは別に、同じ質問生成・分類・議事録関数を合成デ�
 ```sh
 npm run compare:llm -- gemma --fixture garden-values --stage question
 npm run compare:llm -- gemma swallow elyza
+npm run compare:llm -- gemma swallow elyza --fixture shopping-support-dialogue
 OLLAMA_DIALOGUE_MODEL=gemma4:e4b npm run compare:llm -- custom
 ```
 
+台本は [合成対話ファイル](../scripts/fixtures/local-llm-dialogues.mjs) にあります。`elder` が本人、`caregiver` が介護者です。`shopping-support-dialogue` では支援の条件と未決定事項、`quiet-morning-dialogue` では話者の区別と話題の保留を確認できます。`--fixture` で一つを選び、`--stage question`、`--stage slot_classification`、`--stage minutes` で測定対象を絞れます。
+
 合成結果と計測値はGit管理外の `logs/local-llm-*.json` に保存します。`--output` でも出力先を指定できます。質問、分類、議事録を分けて、初回採用率、拒否・再生成、推論エラー、応答時間、トークン数、JSON検証、安全上の却下を確認できます。出力上限で途切れたJSONは失敗として数えます。使用できないモデルはレポートに起動エラーを記録し、残りのモデルの評価を続けます。日本語の自然さ、文脈適合、質問・分類・議事録の妥当性は、レポートの期待条件を参照して人が判定します。Ollamaが報告する実行前後の常駐サイズを記録します。ピークメモリは別途計測してください。
+
+レポートの `fixtures` に評価した台本と期待条件、`profiles[].results` にモデルごとの結果が入ります。`result.question` は質問文、`result.decision` は質問・見送りなどの判定、`result.markdown` は議事録本文です。`elapsedMs` は処理全体、`loadTimings` は Ollama の推論単位の時間を記録します。
 
 分類は、生成結果を受け取れて、スロット候補がすべて既存の検証を通った試行を採用として数えます。却下された候補の数と理由は分類結果に記録します。
 

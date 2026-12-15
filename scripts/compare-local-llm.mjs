@@ -25,6 +25,7 @@ const { describeLlmConfiguration, inspectLocalLlmModels, sampleOllamaMemory, unl
 const report = {
   createdAt: new Date().toISOString(), hostMemoryBytes: totalmem(), architecture: arch(),
   syntheticOnly: true,
+  fixtures: selection,
   resourceMeasurement: { intervalMs: 2000, coldWarm: values["cold-warm"],
     headroomDefinition: "total minus active, wired and compressed physical memory; estimate only",
     audioRecognitionRunning: false, audioHeadroomAssessment: "manual_review_required" },
