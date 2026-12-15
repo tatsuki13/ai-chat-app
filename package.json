@@ -27,6 +27,7 @@
     "test:anonymization": "node scripts/test-anonymize-acp-text.mjs",
     "mic:setup": "node scripts/local-whisper.mjs --setup",
     "mic:local": "node scripts/local-whisper.mjs",
+    "test:pc-mic-local": "node scripts/test-pc-local-transcription.mjs",
     "test:mic-local": "node scripts/test-local-mic.mjs",
     "test:mic-noise": "node scripts/test-speech-filter.mjs",
     "test:db-config": "node scripts/test-db-config.mjs",

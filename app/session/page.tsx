@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
+import { preparePcAudioForWhisper } from "../../lib/client/pc-transcription";
 import { RealtimeSpeechPlayer } from "../../lib/client/realtime-speech";
 import { DialogueTimer } from "../../lib/dialogue-timer";
 import { fetchJsonResponse } from "../../lib/client/fetch-json";
@@ -543,6 +544,7 @@ function SessionPageClient() {
   const pushToTalkPressedRef = useRef(false);
   const pushToTalkStartingRef = useRef(false);
   const pushToTalkActiveRef = useRef(false);
+  const pcRecordingRef = useRef<{ key: string; sessionId: string } | null>(null);
   const sttEnabledRef = useRef(AUDIO_TRANSCRIPTION_ENABLED);
   const voiceInputServiceRef = useRef<SingleMicInputService | null>(null);
   const latestProcessingSlotRevisionRef = useRef<number | null>(null);
@@ -1318,6 +1320,16 @@ function SessionPageClient() {
       const activeSpeaker = toAudioSpeaker(speakerRef.current);
       voiceInputServiceRef.current.startCapture(activeSpeaker);
       if (!voiceInputServiceRef.current.isCapturing()) return;
+      const key = `pc:${currentSession.id}:${crypto.randomUUID()}`;
+      pcRecordingRef.current = { key, sessionId: currentSession.id };
+      setLiveTranscripts((current) => ({
+        ...current,
+        [key]: {
+          key, sessionId: currentSession.id, role: normalizeSpeaker(activeSpeaker),
+          streamId: "pc", transcriptId: key, revision: 0, text: "…", status: "partial",
+          startedAt: new Date().toISOString(),
+        },
+      }));
       pushToTalkActiveRef.current = true;
       setPushToTalkActive(true);
     } catch {
@@ -1330,7 +1342,16 @@ function SessionPageClient() {
 
   function endPushToTalk() {
     pushToTalkPressedRef.current = false;
-    voiceInputServiceRef.current?.stopCapture();
+    const recording = pcRecordingRef.current;
+    const stopped = voiceInputServiceRef.current?.stopCapture();
+    void Promise.resolve(stopped).then(() => {
+      // A valid audio chunk takes ownership of the bubble during recognition.
+      // Very short recordings produce no chunk and must remove it here.
+      if (recording && pcRecordingRef.current?.key === recording.key) {
+        pcRecordingRef.current = null;
+        removeVoicePendingTranscript(recording.key);
+      }
+    });
     pushToTalkActiveRef.current = false;
     setPushToTalkActive(false);
     setAudioInputLevels({ A: 0, B: 0 });
@@ -1353,11 +1374,29 @@ function SessionPageClient() {
     });
   }
 
+  function removeVoicePendingTranscript(key: string) {
+    setLiveTranscripts((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function handleVoiceAudioChunk(
     chunk: SingleMicAudioChunk,
     source: Extract<TopicTimerStartSource, "local_voice" | "remote_voice">,
   ) {
     const currentSession = sessionRef.current;
+    const recording = source === "local_voice" ? pcRecordingRef.current : null;
+    if (recording) pcRecordingRef.current = null;
+    const pendingKey = source === "local_voice"
+      ? recording?.key ?? `pc:${currentSession?.id}:${chunk.startedAt}:${chunk.sequence}`
+      : null;
+    if (recording && recording.sessionId !== currentSession?.id) {
+      removeVoicePendingTranscript(recording.key);
+      return;
+    }
     console.info("[pc-stt] eligibility", {
       hasSession: Boolean(currentSession),
       blobSize: chunk.blob.size,
@@ -1372,10 +1411,27 @@ function SessionPageClient() {
         sttEnabled: sttEnabledRef.current,
         speaker: chunk.speaker,
       });
+      if (pendingKey) removeVoicePendingTranscript(pendingKey);
       return;
     }
 
     try {
+      if (pendingKey) {
+        setLiveTranscripts((current) => current[pendingKey] ? current : ({
+          ...current,
+          [pendingKey]: {
+            key: pendingKey,
+            sessionId: currentSession.id,
+            role: normalizeSpeaker(chunk.speaker),
+            streamId: "pc",
+            transcriptId: pendingKey,
+            revision: 0,
+            text: "…",
+            status: "partial",
+            startedAt: new Date(chunk.startedAt).toISOString(),
+          },
+        }));
+      }
       setStatusText("PC音声を文字起こし中");
       console.info("[pc-stt] transcription request", {
         speaker: chunk.speaker,
@@ -1424,10 +1480,17 @@ function SessionPageClient() {
       setUtteranceTotal((current) => current + 1);
       markSessionUsed(currentSession.id);
       setStatusText("保存済み");
+      if (source === "local_voice") {
+        setSpeaker(normalizeSpeaker(utterance.speaker) === "elder" ? "caregiver" : "elder");
+      }
     } catch (error) {
       console.warn("Voice audio transcription failed", error);
       if (sessionRef.current?.id === currentSession.id && !isSmartphoneMicConnected()) {
-        setAudioInputError("PCの音声入力を確認してください。");
+        setAudioInputError(error instanceof Error ? error.message : "PCの音声入力を確認してください。");
+      }
+    } finally {
+      if (pendingKey) {
+        removeVoicePendingTranscript(pendingKey);
       }
     }
   }
@@ -5086,13 +5149,13 @@ async function sendAudioChunkToStt(
   chunkNumber: number,
 ): Promise<TranscribeUtteranceResponse> {
   const formData = new FormData();
-  const extension = getAudioFileExtension(mimeType);
+  const audio = await preparePcAudioForWhisper(blob);
 
   formData.append("speaker", normalizeSpeaker(speaker));
   formData.append(
     "audio",
-    blob,
-    `${speaker}-${Date.now()}-${chunkNumber}.${extension}`,
+    audio,
+    `${speaker}-${Date.now()}-${chunkNumber}.wav`,
   );
 
   const response = await fetch("/api/transcribe-utterance", {
@@ -5120,12 +5183,6 @@ async function sendAudioChunkToStt(
   });
 
   return data;
-}
-
-function getAudioFileExtension(mimeType: string) {
-  if (mimeType.includes("mp4")) return "mp4";
-  if (mimeType.includes("ogg")) return "ogg";
-  return "webm";
 }
 
 function normalizeSpeaker(value: string): Speaker {
@@ -5385,10 +5442,6 @@ function toUserFacingError(error: string) {
 
   if (error === "participant_code cannot be empty") {
     return "参加者IDを入力してください。";
-  }
-
-  if (error === "OPENAI_API_KEY is required for audio transcription") {
-    return "音声認識にはOPENAI_API_KEYが必要です。";
   }
 
   if (error === "Failed to transcribe utterance") {

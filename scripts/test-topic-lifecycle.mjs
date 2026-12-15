@@ -259,16 +259,17 @@ test("a late voice result stays with the old participant and cannot repopulate t
   const saved = [], updates = [];
   const old = sessionAt(3);
   const g = {
+    pcRecordingRef: { current: null },
     console: { info() {}, warn() {} }, sessionRef: { current: old }, sttEnabledRef: { current: true },
     currentTopic: DISCUSSION_TOPICS[3], currentTopicIndex: 3,
-    setStatusText() {}, sendAudioChunkToStt: () => new Promise(resolve => { finish = resolve; }),
+    setLiveTranscripts() {}, setStatusText() {}, sendAudioChunkToStt: () => new Promise(resolve => { finish = resolve; }),
     normalizeSpeaker: value => value,
     async addUtterance(id, speaker, text) { saved.push({ id, speaker, text }); return { id: "saved-old" }; },
     markTopicInteractionStarted() { updates.push("timer"); }, setUtterances() { updates.push("log"); },
     setUtteranceTotal() { updates.push("count"); }, markSessionUsed() { updates.push("used"); },
     setAudioInputError() { updates.push("error"); },
   };
-  componentFunctions(page, ["handleVoiceAudioChunk"], g);
+  componentFunctions(page, ["handleVoiceAudioChunk", "removeVoicePendingTranscript"], g);
   const run = g.handleVoiceAudioChunk({ blob: new Blob([new Uint8Array(1024)]), speaker: "elder", startedAt: 0, endedAt: 1000 }, "local_voice");
   g.sessionRef.current = { ...sessionAt(0), id: "new-session" };
   finish({ transcript: "前の参加者の発言" }); await run;

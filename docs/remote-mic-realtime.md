@@ -27,7 +27,7 @@ Audio data is sent only from the smartphone browser to OpenAI Realtime. The app 
 - `OPENAI_REALTIME_TRANSCRIBE_PROMPT`: optional prompt override.
 - `OPENAI_REALTIME_VAD_SILENCE_MS`: optional server VAD silence duration, default `700`.
 - `OPENAI_REALTIME_VAD_THRESHOLD`: optional server VAD threshold, default `0.5`.
-- `OPENAI_TRANSCRIBE_MODEL` / `OPENAI_TRANSCRIBE_PROMPT`: still used by the separate PC built-in microphone transcription path.
+- PC microphone transcription now uses local Whisper, like the smartphone UI. The former PC cloud model/prompt settings have been removed; see [microphone selection](./microphone-selection.md).
 - PC read-aloud uses the separate [Realtime reader](./realtime-read-aloud.md); the former browser speech toggle has been removed.
 - `NEXT_PUBLIC_AUDIO_TRANSCRIPTION`: optional PC built-in microphone transcription toggle.
 

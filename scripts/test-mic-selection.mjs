@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
+import { tsLoader } from "./test-helpers/load-ts.mjs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 const page = "app/session/page.tsx";
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function pushToTalkFixture() {
   let running = true, capturing = false;
   const captures = [];
+  let live = {};
   const service = { isRunning: () => running, isCapturing: () => capturing,
     startCapture(role) { captures.push(role); capturing = true; }, stopCapture() { capturing = false; return Promise.resolve(); } };
   const g = {
+    crypto: globalThis.crypto, pcRecordingRef: { current: null },
+    setLiveTranscripts(update) { live = update(live); },
+    normalizeSpeaker: role => role === "B" ? "caregiver" : "elder",
     busyAction: null, microphoneModeRef: { current: "pc" },
     sessionRef: { current: { id: "s", dialogue_started_at: "started", ended_at: null } },
     aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null },
@@ -18,8 +25,8 @@ function pushToTalkFixture() {
     toAudioSpeaker: role => role === "caregiver" ? "B" : "A", setPushToTalkActive() {}, setAudioInputLevels() {}, setAudioInputError() {},
     async startVoiceAudioInput() { running = true; },
   };
-  componentFunctions(page, ["beginPushToTalk", "endPushToTalk"], g);
-  return { g, captures, isCapturing: () => capturing, setRunning: value => { running = value; } };
+  componentFunctions(page, ["beginPushToTalk", "endPushToTalk", "removeVoicePendingTranscript"], g);
+  return { g, captures, live: () => live, isCapturing: () => capturing, setRunning: value => { running = value; } };
 }
 
 test("PC capture uses the selected speaker and stops on key release", async () => {
@@ -150,3 +157,116 @@ for (const fails of [false, true]) {
     assert.deepEqual(events, ["stop-pc", "disconnect-phones", fails ? "error" : "pc"]);
   });
 }
+
+function voiceSaveFixture({ speaker = "elder", transcript = "録音した発話", source = "local_voice", failSave = false } = {}) {
+  const switched = [], saved = [];
+  let finishSave;
+  let live = {}, displayed = [];
+  const g = {
+    pcRecordingRef: { current: null },
+    console: { info() {}, warn() {} }, sessionRef: { current: { id: "s" } }, sttEnabledRef: { current: true },
+    currentTopic: { id: "topic" }, currentTopicIndex: 0,
+    setStatusText() {}, async sendAudioChunkToStt() { return { transcript, speaker }; },
+    normalizeSpeaker: value => value === "B" || value === "caregiver" ? "caregiver" : "elder",
+    addUtterance(id, role, text) {
+      saved.push({ id, role, text });
+      return new Promise((resolve, reject) => { finishSave = () => failSave ? reject(new Error("offline")) : resolve({ id: "u", speaker: role, text, created_at: new Date(0).toISOString() }); });
+    },
+    setLiveTranscripts(update) { live = typeof update === "function" ? update(live) : update; },
+    setUtterances(update) { displayed = update(displayed); },
+    syncUtterancesRef: value => value, limitUtteranceState: value => value, compareUtterancesByTime: () => 0,
+    setUtteranceTotal() {}, markSessionUsed() {},
+    setSpeaker: value => switched.push(value), setAudioInputError() {}, isSmartphoneMicConnected: () => false,
+  };
+  componentFunctions(page, ["handleVoiceAudioChunk", "removeVoicePendingTranscript"], g);
+  const run = (sequence = 1) => g.handleVoiceAudioChunk({ sequence, blob: new Blob([new Uint8Array(1024)]), speaker, startedAt: 0, endedAt: 1000 }, source);
+  return { g, switched, saved, run, finish: () => finishSave(), live: () => live, displayed: () => displayed };
+}
+
+for (const [speaker, next] of [["elder", "caregiver"], ["caregiver", "elder"]]) {
+  test(`PC voice switches ${speaker} to ${next} only after successful save`, async () => {
+    const f = voiceSaveFixture({ speaker }); const pending = f.run(); await tick();
+    assert.deepEqual(f.switched, []); assert.equal(f.saved[0].role, speaker);
+    f.finish(); await pending; assert.deepEqual(f.switched, [next]);
+  });
+}
+for (const scenario of ["silence", "failed-save", "session-changed", "smartphone"]) {
+  test(`voice does not switch the selected role for ${scenario}`, async () => {
+    const f = voiceSaveFixture({ transcript: scenario === "silence" ? "" : "発話", failSave: scenario === "failed-save", source: scenario === "smartphone" ? "remote_voice" : "local_voice" });
+    const pending = f.run(); await tick();
+    if (scenario === "session-changed") f.g.sessionRef.current = { id: "other" };
+    if (scenario !== "silence") f.finish();
+    await pending; assert.deepEqual(f.switched, []); assert.equal(Object.keys(f.live()).length, 0);
+  });
+}
+
+
+test("PC recognition uses the smartphone waiting bubble until the final utterance is saved", async () => {
+  const f = voiceSaveFixture({ speaker: "caregiver" });
+  let recognize;
+  f.g.sendAudioChunkToStt = () => new Promise(resolve => { recognize = () => resolve({ transcript: "認識した発話", speaker: "caregiver" }); });
+  const run = f.run();
+  const ui = tsLoader()("app/session/session-ui.tsx");
+  let entries = ui.createConversationEntries(f.displayed(), Object.values(f.live()));
+  assert.equal(entries.length, 1); assert.equal(entries[0].kind, "live");
+  assert.equal(entries[0].transcript.role, "caregiver");
+  const html = renderToStaticMarkup(createElement(ui.RemoteMicConversationBubble, { entry: entries[0] }));
+  assert.match(html, /音声を認識しています/); assert.match(html, /…/); assert.match(html, /介護者/);
+  recognize(); await tick(); assert.equal(Object.values(f.live())[0].text, "…");
+  f.finish(); await run;
+  entries = ui.createConversationEntries(f.displayed(), Object.values(f.live()));
+  assert.equal(entries.length, 1); assert.equal(entries[0].kind, "final");
+  assert.equal(entries[0].utterance.text, "認識した発話");
+});
+
+test("recognition failure removes the PC waiting bubble", async () => {
+  const f = voiceSaveFixture();
+  f.g.sendAudioChunkToStt = async () => { throw new Error("recognition failed"); };
+  await f.run(); assert.equal(Object.keys(f.live()).length, 0); assert.deepEqual(f.saved, []);
+});
+
+test("concurrent PC recognition results remove only their own waiting bubbles", async () => {
+  const f = voiceSaveFixture(); const finish = [];
+  f.g.sendAudioChunkToStt = () => new Promise(resolve => finish.push(() => resolve({ transcript: "" })));
+  const first = f.run(1), second = f.run(2);
+  assert.equal(Object.keys(f.live()).length, 2);
+  finish[0](); await first;
+  assert.equal(Object.keys(f.live()).length, 1); assert.match(Object.keys(f.live())[0], /:2$/);
+  finish[1](); await second; assert.equal(Object.keys(f.live()).length, 0);
+});
+
+test("Space shows the waiting bubble immediately and removes it for recordings with no audio chunk", async () => {
+  const f = pushToTalkFixture();
+  await f.g.beginPushToTalk();
+  const bubbles = Object.values(f.live());
+  assert.equal(bubbles.length, 1); assert.equal(bubbles[0].text, "…");
+  assert.equal(bubbles[0].role, "caregiver");
+  f.g.endPushToTalk(); await tick();
+  assert.equal(Object.keys(f.live()).length, 0);
+});
+
+test("the same bubble remains from Space capture through recognition and is replaced after saving", async () => {
+  const recording = pushToTalkFixture(); const recognition = voiceSaveFixture({ speaker: "caregiver" });
+  recognition.g.pcRecordingRef = recording.g.pcRecordingRef;
+  recognition.g.setLiveTranscripts = recording.g.setLiveTranscripts;
+  await recording.g.beginPushToTalk();
+  const key = Object.keys(recording.live())[0];
+  const originalStop = recording.g.voiceInputServiceRef.current.stopCapture;
+  let pending;
+  recording.g.voiceInputServiceRef.current.stopCapture = () => {
+    const stopped = originalStop(); pending = recognition.run(); return stopped;
+  };
+  recording.g.endPushToTalk(); await tick();
+  assert.deepEqual(Object.keys(recording.live()), [key]);
+  assert.equal(recording.live()[key].text, "…");
+  recognition.finish(); await pending;
+  assert.equal(Object.keys(recording.live()).length, 0);
+  assert.equal(recognition.displayed().length, 1);
+});
+
+test("a failed capture start never leaves a waiting bubble", async () => {
+  const f = pushToTalkFixture();
+  f.g.voiceInputServiceRef.current.startCapture = () => { throw new Error("capture failed"); };
+  await f.g.beginPushToTalk(); await tick();
+  assert.equal(Object.keys(f.live()).length, 0);
+});
