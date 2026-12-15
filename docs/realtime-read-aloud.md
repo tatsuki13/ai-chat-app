@@ -2,7 +2,11 @@
 
 確定した質問文などの読み上げには、このPC上のVOICEVOXを使います。質問生成・発言分類・議事録作成と、PC内のWhisperによる文字起こしは従来どおりです。読み上げのためにOpenAIへ文章を送りません。
 
-## 起動方法
+## まとめて起動する
+
+初回配置後は `npm run dev:all` で、アプリ・Whisper・VOICEVOX ENGINE・設定したローカルPostgreSQLをまとめて起動できます。エディタの手動起動は不要です。配置先・再利用・終了の扱いは [README](../README.md) を参照してください。
+
+## 単独で起動する場合
 
 1. [公式サイト](https://voicevox.hiroshiba.jp/)からVOICEVOXをインストールし、アプリを起動します。
 2. `http://127.0.0.1:50021/version` が応答することを確認します。
