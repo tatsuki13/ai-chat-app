@@ -112,6 +112,43 @@ test("per-purpose overrides apply over the default for questions, classification
   assert.equal((await f.generate("minutes", structured)).provider, "ollama");
 });
 
+test("Swallow uses its own prompt on the question path while other Ollama models use the common prompt", async t => {
+  const model = "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M";
+  const question = "花を見るとき、どんなことが楽しいですか？";
+  const action = {
+    type: "ask_question", current_topic_id: "current_life_values", selected_slot_id: null,
+    question_type: "values", source_type: "utterance", evidence_utterance_ids: ["u1"],
+    support_for_utterance_id: null, transition_phrase: "", question,
+    decision_reason: "question_generated", model_reported_reason: "楽しみにしていることの理由を聞く",
+  };
+  const f = fixture(t, { LLM_PROVIDER: "ollama", OLLAMA_DIALOGUE_MODEL: model }, (path, body) => {
+    if (path !== "/api/chat") return undefined;
+    return complete(JSON.stringify({
+      next_action: action,
+      ...(body.format.properties.slot_updates ? { slot_updates: [], unmatchedUtteranceIds: ["u1"] } : {}),
+    }));
+  });
+  const acp = f.load("lib/acp-mvp.ts");
+  const llm = f.load("lib/llm.ts");
+  const utterances = [{ id: "u1", speaker: "elder", text: "毎朝、庭の花を見るのが楽しみです。", topic_id: "current_life_values" }];
+  const context = { currentTopic: "current_life_values", utterances, utterancesToClassify: utterances,
+    slotStates: acp.createEmptySlotStates() };
+  assert.equal((await llm.generateNextQuestionAction(context)).nextQuestion.question, question);
+  assert.equal((await llm.updateSlotsAndGenerateNextQuestionAction(context)).nextQuestion.question, question);
+  process.env.OLLAMA_DIALOGUE_MODEL = "gemma4:e4b-it-qat";
+  assert.equal((await llm.generateNextQuestionAction(context)).nextQuestion.question, question);
+
+  const requests = f.local.filter(call => call.path === "/api/chat").map(call => call.payload);
+  const prompts = requests.map(body => body.messages[0].content);
+  assert.match(prompts[0], /本人が一つの答えを返せる/);
+  assert.match(prompts[0], /発話分類は別の処理が行います/);
+  assert.match(prompts[1], /本人が一つの答えを返せる/);
+  assert.match(prompts[1], /分類の根拠はunprocessed_utterancesだけです/);
+  assert.match(prompts[2], /保存済みのスロット充足状態/);
+  assert.doesNotMatch(prompts[2], /本人が一つの答えを返せる/);
+  assert.equal(requests[0].model, model);
+});
+
 test("Ollama maps all formats and settings and logs metrics without private content", async t => {
   const f = fixture(t, {
     LLM_PROVIDER: "ollama", LLM_LOCAL_ONLY: "1", OLLAMA_DIALOGUE_MODEL: "qwen3.5:4b",

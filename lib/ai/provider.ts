@@ -95,7 +95,11 @@ function resolveTarget(purpose: Purpose) {
 }
 
 export function getDialogueLlmModel() {
-  return resolveTarget("dialogue").model;
+  return getDialogueLlmTarget().model;
+}
+
+export function getDialogueLlmTarget() {
+  return resolveTarget("dialogue");
 }
 
 function ollamaOptions(purpose: Purpose) {

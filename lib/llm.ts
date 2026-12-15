@@ -6,8 +6,10 @@ import {
   type QuestionHistoryItem,
 } from "./ai/question-policy";
 import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
+import { buildSwallowQuestionPrompt } from "./ai/swallow-question-prompt";
 import {
   generateLlm,
+  getDialogueLlmTarget,
   LlmError,
   logLlmValidation,
   matchesLlmSchema,
@@ -159,11 +161,16 @@ const SYSTEM_CLASSIFY_SLOT_UTTERANCES = [
   '{"classifications":[{"mainSlotId":"...","subSlotId":"...","relevantMentionPresent":true,"responsePresent":true,"specificContentPresent":true,"reasonPresent":false,"conditionPresent":false,"examplePresent":false,"ambiguityPresent":false,"conflictPresent":false,"responseMeaning":"preference_expressed | explicit_none | not_considered | unable_to_verbalize | declined | other_response | unknown","evidenceType":"direct_elder_statement | elder_confirmation | caregiver_report_with_elder_confirmation | caregiver_report_only | shared_statement | unknown","evidenceUtteranceIds":["..."],"classificationNote":"optional"}],"unmatchedUtteranceIds":["..."]}',
 ].join("\n");
 
-const AI_QUESTION_INSTRUCTIONS = [
-  "あなたは家族間プレACP対話の補助AIです。家族が主体であり、スロット充足率の最大化や意思決定が目的ではありません。ボタンが押された今回だけを支援してください。",
+const AI_QUESTION_CLASSIFICATION_INSTRUCTIONS = [
   "発話分類slot_updatesとnext_actionを同じJSONで返してください。分類は全sub_slot_definitionsを対象とし、質問候補candidate_slotsの最大2件に制限しないでください。",
   "分類の根拠はunprocessed_utterancesだけです。各未処理発話を分類するかunmatchedUtteranceIdsに入れてください。recent_contextやevidence_memoryは質問の背景であり新たな分類根拠にしないでください。",
   "分類フィールド: mainSlotId,subSlotId,relevantMentionPresent,responsePresent,specificContentPresent,reasonPresent,conditionPresent,examplePresent,ambiguityPresent,conflictPresent,responseMeaning,evidenceType,evidenceUtteranceIds。responseMeaningはpreference_expressed/explicit_none/not_considered/unable_to_verbalize/declined/other_response/unknown、evidenceTypeはdirect_elder_statement/elder_confirmation/caregiver_report_with_elder_confirmation/caregiver_report_only/shared_statement/unknown。既存状態を進行発話で上書きしないでください。家族の推測を本人の意思にせず、根拠発話IDを必ず示してください。",
+];
+const AI_QUESTION_ACTION_FORMAT =
+  "next_actionの形式: {type:'ask_question'|'advance_topic',current_topic_id,selected_slot_id:string|null,question_type:'experience'|'values'|'perspective'|null,source_type:'utterance'|'slot'|'both'|null,evidence_utterance_ids:string[],support_for_utterance_id:string|null,transition_phrase:string,question:string|null,decision_reason:'question_generated'|'no_useful_question'|'no_eligible_candidate',model_reported_reason:string}。advance_topicではquestionとselected_slot_idをnullにしてください。model_reported_reasonはモデルが出力する短い理由であり完全な内部判断過程の説明ではありません。";
+const AI_QUESTION_ROLE =
+  "あなたは家族間プレACP対話の補助AIです。家族が主体であり、スロット充足率の最大化や意思決定が目的ではありません。ボタンが押された今回だけを支援してください。";
+const AI_QUESTION_SELECTION_INSTRUCTIONS = [
   "優先順位: (1)本人が語った経験・希望・価値観の自然な深掘り (2)回答困難への簡単な経験想起 (3)現在テーマと発言に関連する未探索の観点 (4)適切な質問がなければadvance_topic。3種類を順番に消化する意味ではありません。",
   "question_typeは主目的でexperience(現在・過去の経験の想起)、values(本人が語った内容の理由・意味)、perspective(現在テーマに関連する未探索の観点)の一つ。質問は一つの問いだけにしてください。",
   "スロットは補助情報です。selected_slot_idはcandidate_slotsのIDまたはnull。スロットなしでも実際の発言から自然な質問を作れます。対応しないIDを無理に割り当てないでください。",
@@ -173,17 +180,29 @@ const AI_QUESTION_INSTRUCTIONS = [
   "dialogue_guardsのblockedEvidence/blockedSlots、明示的な拒否・保留の話題は追及しないでください。isDeferredは本人の保留と同義ではありません。未検討・言語化困難は拒否ではなく、未支援の場合のみexperienceで現在・過去に戻る簡単な質問を1回許可します。そのときsupport_for_utterance_idにdifficultyのIDを指定してください。支援済みの観点は追及しないでください。",
   "追加質問では質問文だけを提示します。transition_phraseは空文字にしてください。questionにテーマ紹介、挨拶、前置きを含めないでください。",
   "候補が残っていても適切な質問がなければadvance_topicを返してください。候補0件でも発言起点の質問を検討してください。テーマを自動変更・終了しないでください。",
-  "next_actionの形式: {type:'ask_question'|'advance_topic',current_topic_id,selected_slot_id:string|null,question_type:'experience'|'values'|'perspective'|null,source_type:'utterance'|'slot'|'both'|null,evidence_utterance_ids:string[],support_for_utterance_id:string|null,transition_phrase:string,question:string|null,decision_reason:'question_generated'|'no_useful_question'|'no_eligible_candidate',model_reported_reason:string}。advance_topicではquestionとselected_slot_idをnullにしてください。model_reported_reasonはモデルが出力する短い理由であり完全な内部判断過程の説明ではありません。",
-  "厳密なJSONオブジェクト{slot_updates:[],unmatchedUtteranceIds:[],next_action:{...}}のみを返してください。",
+  AI_QUESTION_ACTION_FORMAT,
 ];
-const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = AI_QUESTION_INSTRUCTIONS.join("\n");
+const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = [
+  AI_QUESTION_ROLE,
+  ...AI_QUESTION_CLASSIFICATION_INSTRUCTIONS,
+  ...AI_QUESTION_SELECTION_INSTRUCTIONS,
+  "厳密なJSONオブジェクト{slot_updates:[],unmatchedUtteranceIds:[],next_action:{...}}のみを返してください。",
+].join("\n");
 const SYSTEM_AI_QUESTION_ONLY = [
-  AI_QUESTION_INSTRUCTIONS[0],
-  ...AI_QUESTION_INSTRUCTIONS.slice(4, -1),
+  AI_QUESTION_ROLE,
+  ...AI_QUESTION_SELECTION_INSTRUCTIONS,
   "発話分類は別のバックグラウンド処理が行います。今回は質問の選択だけを行い、slot_updatesやunmatchedUtteranceIdsを出力しないでください。",
   "保存済みのスロット充足状態は参考情報で、直近の発言が未反映の場合があります。回答済みか、拒否・保留されているかは最新の会話とdialogue_guardsを優先して確認してください。",
   "厳密なJSONオブジェクト{next_action:{...}}のみを返してください。",
 ].join("\n");
+const SYSTEM_SWALLOW_QUESTION_WITH_SLOT_UPDATES = buildSwallowQuestionPrompt({
+  classificationInstructions: AI_QUESTION_CLASSIFICATION_INSTRUCTIONS,
+  actionFormat: AI_QUESTION_ACTION_FORMAT,
+});
+const SYSTEM_SWALLOW_QUESTION_ONLY = buildSwallowQuestionPrompt({
+  classificationInstructions: [],
+  actionFormat: AI_QUESTION_ACTION_FORMAT,
+});
 
 const SYSTEM_FINAL_MINUTES_FROM_STRUCTURED = [
   "あなたは、ACP対話のslot、sub-slot、aspect、根拠発話から、医療・介護従事者が後から理解できる話し合い記録を作成するAIです。",
@@ -694,6 +713,7 @@ export async function updateSlotsAndGenerateNextQuestionAction(
       {}, { type: "json_object" }, {
         operation: "question", disableRetries: true, regenerationCount: attempt - 1,
         ollamaSchema,
+        swallowQuestionPrompt: classify ? SYSTEM_SWALLOW_QUESTION_WITH_SLOT_UPDATES : SYSTEM_SWALLOW_QUESTION_ONLY,
         onCall: () => { policy.llm_call_count += 1; },
       });
     try {
@@ -2163,14 +2183,21 @@ async function requestJson<T>(
   payload: unknown,
   fallback: T,
   format: LlmFormat,
-  { endOfLifeMentioned, ...options }: Pick<Parameters<typeof generateLlm>[0],
-    "operation" | "disableRetries" | "onCall" | "regenerationCount" | "ollamaSchema"> & { endOfLifeMentioned?: boolean },
+  { endOfLifeMentioned, swallowQuestionPrompt, ...options }: Pick<Parameters<typeof generateLlm>[0],
+    "operation" | "disableRetries" | "onCall" | "regenerationCount" | "ollamaSchema"> & {
+    endOfLifeMentioned?: boolean;
+    swallowQuestionPrompt?: string;
+  },
 ): Promise<T> {
   try {
+    const dialogueTarget = swallowQuestionPrompt ? getDialogueLlmTarget() : undefined;
+    const questionPrompt = swallowQuestionPrompt && dialogueTarget?.provider === "ollama" &&
+      /(?:^|[-_])swallow(?=$|[-_.:])/i.test(dialogueTarget.model.split("/").at(-1) ?? "")
+      ? swallowQuestionPrompt : systemPrompt;
     const { content, provider, callId } = await generateLlm({
       ...options,
       messages: [
-        { role: "system", content: `${COMMON_AI_POLICY}\n\n${systemPrompt}` },
+        { role: "system", content: `${COMMON_AI_POLICY}\n\n${questionPrompt}` },
         { role: "user", content: buildAnonymizedAIUserContent(payload) },
       ],
       format,
