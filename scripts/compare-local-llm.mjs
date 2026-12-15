@@ -91,10 +91,12 @@ const stages = {
 const selectedStages = Object.entries(stages).filter(([stage]) => !values.stage || stage === values.stage);
 if (!selectedStages.length) throw new Error("Choose question, slot_classification, or minutes for --stage");
 
-const callerModels = [process.env.OLLAMA_DIALOGUE_MODEL, process.env.OLLAMA_MINUTES_MODEL];
+const profileEnvironmentKeys = [
+  "OLLAMA_DIALOGUE_MODEL", "OLLAMA_MINUTES_MODEL", "OLLAMA_DIALOGUE_THINK", "OLLAMA_MINUTES_THINK",
+];
+const callerEnvironment = profileEnvironmentKeys.map(key => [key, process.env[key]]);
 for (const name of profiles) {
-  for (const [index, key] of ["OLLAMA_DIALOGUE_MODEL", "OLLAMA_MINUTES_MODEL"].entries()) {
-    const value = callerModels[index];
+  for (const [key, value] of callerEnvironment) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }

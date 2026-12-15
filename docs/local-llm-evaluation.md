@@ -17,6 +17,9 @@ OLLAMA_HOST=127.0.0.1:11434 OLLAMA_NO_CLOUD=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_
 | `npm run dev:gemma` | `gemma4:e4b-it-qat` |
 | `npm run dev:swallow` | `hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M` |
 | `npm run dev:elyza` | `hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M` |
+| `npm run dev:gemma26` | `gemma4:26b-a4b-it-q4_K_M`（思考オフ） |
+| `npm run dev:qwen9` | `qwen3.5:9b-q4_K_M`（思考オフ） |
+| `npm run dev:gpt-oss-swallow` | `hf.co/sashisuseso/GPT-OSS-Swallow-20B-RL-v0.1-GGUF:Q4_K_M`（思考レベル `medium`） |
 | `npm run dev:llm` | `OLLAMA_DIALOGUE_MODEL` と、必要に応じて `OLLAMA_MINUTES_MODEL` で指定 |
 
 各 `dev:*` コマンドはモデルのローカル専用設定・導入済みモデルのdigest確認を行った後、`dev:all` と同じランチャーでアプリ・Whisper・VOICEVOX ENGINE・ローカルPostgreSQLをまとめて起動します。既定のポート3000、`--port` による変更、Ctrl+Cで自分が起動したサービスだけを終了する動作も共通です。`dev:llm` も同じ起動管理を使います。
@@ -29,7 +32,12 @@ Whisperのモデル準備、ENGINEの配置、DBの初期作成は [README](../R
 ollama pull gemma4:e4b-it-qat
 ollama pull hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M
 ollama pull hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M
+ollama pull gemma4:26b-a4b-it-q4_K_M
+ollama pull qwen3.5:9b-q4_K_M
+ollama pull hf.co/sashisuseso/GPT-OSS-Swallow-20B-RL-v0.1-GGUF:Q4_K_M
 ```
+
+GPT-OSS-Swallowは [開発元のRLモデル](https://huggingface.co/tokyotech-llm/GPT-OSS-Swallow-20B-RL-v0.1) を量子化した [コミュニティ配布のGGUF](https://huggingface.co/sashisuseso/GPT-OSS-Swallow-20B-RL-v0.1-GGUF) を使用します。上表に思考設定を示した3プロファイルは、対話と議事録の両方にその値を適用します。変更する場合は `dev:llm` でモデルと用途別の設定を指定してください。
 
 別のモデルを使う場合は、Ollamaに導入済みのタグをそのまま指定できます。
 
@@ -43,7 +51,7 @@ OLLAMA_DIALOGUE_MODEL=gemma4:e4b npm run dev:llm
 
 以前の3032番で起動しているACPも一度停止してから、更新後のコマンドで起動し直してください。`-- --port 3032` のようにポートを指定する場合は、スマホURLの転送先も同じポートに合わせます。初回準備を終えたWhisperは、モデル別の起動コマンドが起動します。起動済みのWhisperが正常に応答する場合は、そのまま再利用します。
 
-対話と議事録それぞれに `OLLAMA_DIALOGUE_`、`OLLAMA_MINUTES_` を接頭辞とする `TEMPERATURE`、`MAX_OUTPUT_TOKENS`、`NUM_CTX`、`THINK`、`KEEP_ALIVE`、`TIMEOUT_MS` を設定できます。共通の初期値は温度0.2、コンテキスト8192、Thinking無効です。出力上限は分類1536・質問512・議事録3072（質問は `OLLAMA_DIALOGUE_QUESTION_MAX_OUTPUT_TOKENS` で変更）、タイムアウトは対話150秒・議事録300秒です。プロンプトは共通です。Ollamaに伝えるJSON SchemaはProvider側で指定し、アプリは従来の質問制御と根拠検証を適用します。
+対話と議事録それぞれに `OLLAMA_DIALOGUE_`、`OLLAMA_MINUTES_` を接頭辞とする `TEMPERATURE`、`MAX_OUTPUT_TOKENS`、`NUM_CTX`、`THINK`、`KEEP_ALIVE`、`TIMEOUT_MS` を設定できます。共通の初期値は温度0.2、コンテキスト8192、Thinking無効です。出力上限は分類1536・質問512・議事録3072（質問は `OLLAMA_DIALOGUE_QUESTION_MAX_OUTPUT_TOKENS` で変更）、タイムアウトは対話150秒・議事録300秒です。現行のLlama 3.1 Swallowには専用の質問プロンプトを適用し、上表の追加3モデルは共通プロンプトを使います。Ollamaに伝えるJSON SchemaはProvider側で指定し、アプリは従来の質問制御と根拠検証を適用します。
 
 ## 同じ合成入力で再現する
 

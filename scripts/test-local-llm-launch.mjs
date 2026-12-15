@@ -34,13 +34,19 @@ function fixture(t, { failModel = false, args = [] } = {}) {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-for (const [profile, expected] of [
+for (const [profile, expected, think] of [
   ["gemma", "gemma4:e4b-it-qat"],
   ["swallow", "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M"],
   ["elyza", "hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M"],
+  ["gemma26", "gemma4:26b-a4b-it-q4_K_M", "false"],
+  ["qwen9", "qwen3.5:9b-q4_K_M", "false"],
+  ["gpt-oss-swallow", "hf.co/sashisuseso/GPT-OSS-Swallow-20B-RL-v0.1-GGUF:Q4_K_M", "medium"],
 ]) {
   test(`${profile} starts all services through the shared launcher with pinned local models`, async t => {
-    const f = fixture(t); const pending = f.run(profile); await tick();
+    const f = fixture(t);
+    process.env.OLLAMA_DIALOGUE_THINK = "high";
+    process.env.OLLAMA_MINUTES_THINK = "low";
+    const pending = f.run(profile); await tick();
     assert.deepEqual(f.order, ["environment", "inspect", "launch"]);
     const [command, args, options] = f.spawned[0];
     assert.equal(command, process.execPath); assert.match(args[0], /scripts\/start-system\.mjs$/);
@@ -49,6 +55,8 @@ for (const [profile, expected] of [
     assert.equal(options.env.DB_PROVIDER, "local"); assert.equal(options.env.DB_LOCAL_ONLY, "1");
     assert.equal(options.env.LLM_LOCAL_ONLY, "1"); assert.equal(options.env.OPENAI_API_KEY, "");
     assert.equal(options.env.OLLAMA_DIALOGUE_MODEL, expected); assert.equal(options.env.OLLAMA_MINUTES_MODEL, expected);
+    assert.equal(options.env.OLLAMA_DIALOGUE_THINK, think ?? "high");
+    assert.equal(options.env.OLLAMA_MINUTES_THINK, think ?? "low");
     assert.equal(options.env.ACP_OLLAMA_DIALOGUE_DIGEST, "installed-dialogue-digest");
     assert.equal(options.env.ACP_OLLAMA_MINUTES_DIGEST, "installed-minutes-digest");
     assert.equal(JSON.stringify(f.logs).includes("never-forward-this-key"), false);

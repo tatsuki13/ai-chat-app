@@ -6,7 +6,7 @@ import {
   type QuestionHistoryItem,
 } from "./ai/question-policy";
 import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
-import { buildSwallowQuestionPrompt } from "./ai/swallow-question-prompt";
+import { buildSwallowQuestionPrompt, softenSwallowQuestion } from "./ai/swallow-question-prompt";
 import {
   generateLlm,
   getDialogueLlmTarget,
@@ -2191,9 +2191,11 @@ async function requestJson<T>(
 ): Promise<T> {
   try {
     const dialogueTarget = swallowQuestionPrompt ? getDialogueLlmTarget() : undefined;
-    const questionPrompt = swallowQuestionPrompt && dialogueTarget?.provider === "ollama" &&
-      /(?:^|[-_])swallow(?=$|[-_.:])/i.test(dialogueTarget.model.split("/").at(-1) ?? "")
-      ? swallowQuestionPrompt : systemPrompt;
+    const modelName = dialogueTarget?.model.split("/").at(-1) ?? "";
+    const useLegacySwallowPrompt = dialogueTarget?.provider === "ollama" &&
+      /(?:^|[-_])swallow(?=$|[-_.:])/i.test(modelName) &&
+      !/(?:^|[-_])gpt[-_]oss(?=$|[-_.:])/i.test(modelName);
+    const questionPrompt = useLegacySwallowPrompt && swallowQuestionPrompt ? swallowQuestionPrompt : systemPrompt;
     const { content, provider, callId } = await generateLlm({
       ...options,
       messages: [
@@ -2203,6 +2205,10 @@ async function requestJson<T>(
       format,
     });
     const parsed = parseJson(content);
+    const action = parsed?.next_action;
+    if (useLegacySwallowPrompt && action && typeof action === "object" && "question" in action && typeof action.question === "string") {
+      action.question = softenSwallowQuestion(action.question);
+    }
     const validObject = parsed && typeof parsed === "object" && !Array.isArray(parsed);
     logLlmValidation(callId, "json", validObject ? "valid" : "invalid");
     const schema = format.type === "json_schema" ? format.json_schema.schema

@@ -114,7 +114,8 @@ test("per-purpose overrides apply over the default for questions, classification
 
 test("Swallow uses its own prompt on the question path while other Ollama models use the common prompt", async t => {
   const model = "hf.co/mmnga/Llama-3.1-Swallow-8B-Instruct-v0.5-gguf:Q4_K_M";
-  const question = "花を見るとき、どんなことが楽しいですか？";
+  const question = "花を見るとき、具体的にどのようなことが楽しいですか？";
+  const conversationalQuestion = "花を見るとき、どんなことが楽しいですか？";
   const action = {
     type: "ask_question", current_topic_id: "current_life_values", selected_slot_id: null,
     question_type: "values", source_type: "utterance", evidence_utterance_ids: ["u1"],
@@ -133,9 +134,11 @@ test("Swallow uses its own prompt on the question path while other Ollama models
   const utterances = [{ id: "u1", speaker: "elder", text: "毎朝、庭の花を見るのが楽しみです。", topic_id: "current_life_values" }];
   const context = { currentTopic: "current_life_values", utterances, utterancesToClassify: utterances,
     slotStates: acp.createEmptySlotStates() };
-  assert.equal((await llm.generateNextQuestionAction(context)).nextQuestion.question, question);
-  assert.equal((await llm.updateSlotsAndGenerateNextQuestionAction(context)).nextQuestion.question, question);
+  assert.equal((await llm.generateNextQuestionAction(context)).nextQuestion.question, conversationalQuestion);
+  assert.equal((await llm.updateSlotsAndGenerateNextQuestionAction(context)).nextQuestion.question, conversationalQuestion);
   process.env.OLLAMA_DIALOGUE_MODEL = "gemma4:e4b-it-qat";
+  assert.equal((await llm.generateNextQuestionAction(context)).nextQuestion.question, question);
+  configureLocalLlm("gpt-oss-swallow");
   assert.equal((await llm.generateNextQuestionAction(context)).nextQuestion.question, question);
 
   const requests = f.local.filter(call => call.path === "/api/chat").map(call => call.payload);
@@ -146,6 +149,8 @@ test("Swallow uses its own prompt on the question path while other Ollama models
   assert.match(prompts[1], /分類の根拠はunprocessed_utterancesだけです/);
   assert.match(prompts[2], /保存済みのスロット充足状態/);
   assert.doesNotMatch(prompts[2], /本人が一つの答えを返せる/);
+  assert.equal(prompts[3], prompts[2]);
+  assert.equal(requests[3].think, "medium");
   assert.equal(requests[0].model, model);
 });
 

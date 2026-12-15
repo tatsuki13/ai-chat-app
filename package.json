@@ -41,6 +41,9 @@
     "dev:gemma": "node scripts/dev-local-llm.mjs gemma",
     "dev:swallow": "node scripts/dev-local-llm.mjs swallow",
     "dev:elyza": "node scripts/dev-local-llm.mjs elyza",
+    "dev:gemma26": "node scripts/dev-local-llm.mjs gemma26",
+    "dev:qwen9": "node scripts/dev-local-llm.mjs qwen9",
+    "dev:gpt-oss-swallow": "node scripts/dev-local-llm.mjs gpt-oss-swallow",
     "dev:llm": "node scripts/dev-local-llm.mjs custom",
     "compare:llm": "node scripts/compare-local-llm.mjs"
   },
