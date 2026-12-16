@@ -4,6 +4,7 @@ const profiles = {
   elyza: { model: "hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M" },
   gemma26: { model: "gemma4:26b-a4b-it-q4_K_M", think: "false" },
   qwen9: { model: "qwen3.5:9b-q4_K_M", think: "false" },
+  qwen27: { model: "qwen3.5:27b-q4_K_M", think: "false" },
   "gpt-oss-swallow": {
     model: "hf.co/sashisuseso/GPT-OSS-Swallow-20B-RL-v0.1-GGUF:Q4_K_M",
     think: "medium",

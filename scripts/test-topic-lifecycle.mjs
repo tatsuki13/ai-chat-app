@@ -47,6 +47,66 @@ test("a mismatched browser snapshot cannot move the server topic backwards or fo
   assert.equal(getSessionTopicIndex({ current_topic_id: DISCUSSION_TOPICS[3].id, current_topic_index: 0 }), 3);
 });
 
+test("topic PATCH accepts the next topic and a retry, while rejecting stale, skipped, and invalid topics", async () => {
+  let session = {
+    id: "s", participantCode: "SYNTH", condition: null, startedAt: new Date(0),
+    dialogueStartedAt: new Date(0), endedAt: null,
+    currentTopicId: DISCUSSION_TOPICS[1].id, currentTopicIndex: 1,
+  };
+  let writes = 0;
+  const tx = { session: {
+    findUnique: async () => session,
+    update: async ({ data }) => { writes++; return session = { ...session, ...data }; },
+  } };
+  const route = tsLoader({
+    "lib/prisma.ts": { prisma: {} },
+    "lib/server/conversation-write.ts": {
+      withConversationLock: async (id, run) => { assert.equal(id, "s"); return run(tx); },
+    },
+  })("app/api/session/[id]/route.ts");
+  const patch = (index, topic = DISCUSSION_TOPICS[index].id) => route.PATCH({
+    json: async () => ({ update_current_topic: true, current_topic_index: index, current_topic_id: topic }),
+  }, { params: Promise.resolve({ id: "s" }) });
+
+  assert.equal((await patch(2, DISCUSSION_TOPICS[1].id)).status, 400);
+  assert.equal((await patch(3)).status, 409);
+  const advance = await patch(2);
+  assert.equal(advance.status, 200);
+  assert.equal((await advance.json()).session.current_topic_id, DISCUSSION_TOPICS[2].id);
+  assert.equal((await patch(2)).status, 200);
+  const stale = await patch(1);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).error_code, "topic_conflict");
+  session.endedAt = new Date(1000);
+  assert.equal((await patch(3)).status, 409);
+  assert.equal(writes, 1);
+  assert.equal(session.currentTopicIndex, 2);
+});
+
+test("a stale topic response restores the saved topic without advancing or reading a prompt", async () => {
+  class ApiRequestError extends Error {
+    status = 409;
+    errorCode = "topic_conflict";
+  }
+  const old = sessionAt(0), saved = sessionAt(3);
+  const restored = [], statuses = [];
+  const g = {
+    ApiRequestError, TranscriptDrainError: class extends Error {}, busyAction: null,
+    session: old, sessionRef: { current: old }, currentTopic: DISCUSSION_TOPICS[0],
+    currentTopicIndex: 0, nextTopic: DISCUSSION_TOPICS[1], primeRealtimeSpeech() {},
+    clearPromptRestoreTimeout() {}, setBusyAction() {}, setDeveloperSlotClassificationDebug() {},
+    setStatusText: text => statuses.push(text),
+    advanceToNextTopicNow: async () => { throw new ApiRequestError(); },
+    refreshPersistedConversation: async () => ({ session: saved }),
+    restoreTopicTiming: snapshot => restored.push(getSessionTopicIndex(snapshot)),
+    showTemporaryErrorPrompt: () => assert.fail("conflict should be resolved by refreshing"),
+  };
+  componentFunctions(page, ["handleSwitchTopicAction"], g);
+  await g.handleSwitchTopicAction();
+  assert.deepEqual(restored, [3]);
+  assert.equal(statuses.at(-1), "現在のテーマに更新しました");
+});
+
 function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true, microphoneMode = "smartphone", pcReady = true } = {}) {
   const clock = timer(); clock.reset(3);
   const old = { ...sessionAt(3), dialogue_started_at: null };
@@ -261,10 +321,10 @@ test("a late voice result stays with the old participant and cannot repopulate t
   const g = {
     pcRecordingRef: { current: null },
     console: { info() {}, warn() {} }, sessionRef: { current: old }, sttEnabledRef: { current: true },
-    currentTopic: DISCUSSION_TOPICS[3], currentTopicIndex: 3,
+    getSessionTopicIndex, DISCUSSION_TOPICS,
     setLiveTranscripts() {}, setStatusText() {}, sendAudioChunkToStt: () => new Promise(resolve => { finish = resolve; }),
     normalizeSpeaker: value => value,
-    async addUtterance(id, speaker, text) { saved.push({ id, speaker, text }); return { id: "saved-old" }; },
+    async addUtterance(id, speaker, text, timing) { saved.push({ id, topicId: timing.topicId, topicIndex: timing.topicIndex }); return { id: "saved-old" }; },
     markTopicInteractionStarted() { updates.push("timer"); }, setUtterances() { updates.push("log"); },
     setUtteranceTotal() { updates.push("count"); }, markSessionUsed() { updates.push("used"); },
     setAudioInputError() { updates.push("error"); },
@@ -273,7 +333,7 @@ test("a late voice result stays with the old participant and cannot repopulate t
   const run = g.handleVoiceAudioChunk({ blob: new Blob([new Uint8Array(1024)]), speaker: "elder", startedAt: 0, endedAt: 1000 }, "local_voice");
   g.sessionRef.current = { ...sessionAt(0), id: "new-session" };
   finish({ transcript: "前の参加者の発言" }); await run;
-  assert.equal(saved[0].id, old.id);
+  assert.deepEqual(saved, [{ id: old.id, topicId: DISCUSSION_TOPICS[3].id, topicIndex: 3 }]);
   assert.deepEqual(updates, []);
 });
 

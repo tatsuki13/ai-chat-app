@@ -40,6 +40,7 @@ for (const [profile, expected, think] of [
   ["elyza", "hf.co/elyza/Llama-3-ELYZA-JP-8B-GGUF:Q4_K_M"],
   ["gemma26", "gemma4:26b-a4b-it-q4_K_M", "false"],
   ["qwen9", "qwen3.5:9b-q4_K_M", "false"],
+  ["qwen27", "qwen3.5:27b-q4_K_M", "false"],
   ["gpt-oss-swallow", "hf.co/sashisuseso/GPT-OSS-Swallow-20B-RL-v0.1-GGUF:Q4_K_M", "medium"],
 ]) {
   test(`${profile} starts all services through the shared launcher with pinned local models`, async t => {

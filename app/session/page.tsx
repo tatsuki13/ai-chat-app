@@ -1415,6 +1415,10 @@ function SessionPageClient() {
       return;
     }
 
+    // The microphone listener is registered once. Snapshot the saved topic before recognition.
+    const topicIndex = getSessionTopicIndex(currentSession);
+    const topicId = DISCUSSION_TOPICS[topicIndex].id;
+
     try {
       if (pendingKey) {
         setLiveTranscripts((current) => current[pendingKey] ? current : ({
@@ -1467,8 +1471,8 @@ function SessionPageClient() {
           startedAt: new Date(chunk.startedAt).toISOString(),
           endedAt: new Date(chunk.endedAt).toISOString(),
           source,
-          topicId: currentTopic.id,
-          topicIndex: currentTopicIndex,
+          topicId,
+          topicIndex,
         },
       );
       if (sessionRef.current?.id !== currentSession.id) return;
@@ -2562,10 +2566,23 @@ function SessionPageClient() {
 
       showEndConfirmation("最後のテーマまで提示済みです。終了してよいか確認してください。");
     } catch (error) {
+      if (error instanceof ApiRequestError && error.errorCode === "topic_conflict") {
+        try {
+          const refreshed = await refreshPersistedConversation(previousSessionId);
+          if (sessionRef.current?.id !== previousSessionId) return;
+          restoreTopicTiming(refreshed.session);
+          setStatusText("現在のテーマに更新しました");
+          return;
+        } catch (refreshError) {
+          console.warn("[session topic refresh failed]", refreshError);
+        }
+      }
       setStatusText("保存エラー");
       showTemporaryErrorPrompt({
         title: "話題転換を実行できません",
-        body: error instanceof TranscriptDrainError ? error.message : "通信状態またはデータベース接続を確認してください。",
+        body: error instanceof TranscriptDrainError || (error instanceof ApiRequestError && error.status === 409)
+          ? error.message
+          : "通信状態またはデータベース接続を確認してください。",
         tone: "error",
       });
     } finally {
