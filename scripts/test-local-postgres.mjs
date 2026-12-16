@@ -110,9 +110,13 @@ test("real PostgreSQL persists Japanese speech, questions, slot progress and min
             response = { done: true, done_reason: "unload" };
           } else {
             assert.equal(url.pathname, "/api/chat");
-            response = { done: true, message: { content: JSON.stringify(inference({
-              messages: data.messages, schema: typeof data.format === "object" ? data.format : undefined,
-            })) } };
+            const result = inference({
+              messages: data.messages, schema: data.format?.properties?.narratives ? data.format : undefined,
+            });
+            response = { done: true, message: { content: JSON.stringify(
+              data.format?.properties?.next_action && !data.format.properties.slot_updates
+                ? { next_action: result.next_action } : result,
+            ) } };
           }
           receive({ statusCode: 200, async *[Symbol.asyncIterator]() { yield Buffer.from(JSON.stringify(response)); } });
         };

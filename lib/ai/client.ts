@@ -4,9 +4,11 @@ export function createOpenAIClient(input: {
   apiKey: string;
   timeout?: number;
   maxRetries?: number;
+  logLevel?: "off";
 }) {
   return new OpenAI({
     apiKey: input.apiKey,
+    ...(input.logLevel === undefined ? {} : { logLevel: input.logLevel }),
     ...(input.maxRetries === undefined ? {} : { maxRetries: input.maxRetries }),
     ...(input.timeout === undefined ? {} : { timeout: input.timeout }),
   });

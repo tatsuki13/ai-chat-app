@@ -15,7 +15,7 @@ const request = (audio, speaker = "elder") => {
 
 async function withLocalRecognizer(run, { offline = false } = {}) {
   const previous = globalThis.fetch, key = process.env.OPENAI_API_KEY, origin = process.env.LOCAL_WHISPER_URL;
-  delete process.env.OPENAI_API_KEY; process.env.LOCAL_WHISPER_URL = "http://127.0.0.1:8178";
+  delete process.env.OPENAI_API_KEY; const localOnly = process.env.LLM_LOCAL_ONLY; process.env.LLM_LOCAL_ONLY = "1"; process.env.LOCAL_WHISPER_URL = "http://127.0.0.1:8178";
   const calls = [];
   globalThis.fetch = async (url, init) => {
     calls.push({ url, init });
@@ -25,6 +25,7 @@ async function withLocalRecognizer(run, { offline = false } = {}) {
   try { await run(calls); }
   finally {
     globalThis.fetch = previous;
+    if (localOnly === undefined) delete process.env.LLM_LOCAL_ONLY; else process.env.LLM_LOCAL_ONLY = localOnly;
     if (key === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = key;
     if (origin === undefined) delete process.env.LOCAL_WHISPER_URL; else process.env.LOCAL_WHISPER_URL = origin;
   }

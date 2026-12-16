@@ -1,3 +1,4 @@
+import { assertSessionLlmProfile, LLM_PROFILE_ACTION } from "./ai/session-profile";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import {
@@ -32,12 +33,19 @@ export async function getSessionContext(sessionId: string) {
       },
       slotStates: true,
       subSlotStates: true,
+      aiActionEvents: {
+        where: { actionType: LLM_PROFILE_ACTION },
+        select: { metadata: true },
+        take: 1,
+      },
     },
   });
 
   if (!session) {
     throw new Error("Session not found");
   }
+
+  assertSessionLlmProfile(session.aiActionEvents?.[0]?.metadata);
 
   const slotUpdates = session.slotStates.map((slot) => ({
     slot_name: slot.slotName,

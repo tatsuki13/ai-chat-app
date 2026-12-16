@@ -48,7 +48,10 @@
     "test:stereo-enhancement": "node scripts/test-stereo-enhancement.mjs",
     "evaluate:stereo-enhancement": "node scripts/evaluate-stereo-enhancement.mjs",
     "test:session-stereo": "node scripts/test-session-stereo.mjs",
-    "evaluate:stereo-onset": "node scripts/evaluate-stereo-onset-regression.mjs"
+    "evaluate:stereo-onset": "node scripts/evaluate-stereo-onset-regression.mjs",
+    "dev:gemma26": "node scripts/dev-local-llm.mjs gemma26",
+    "test:local-llm-launch": "node --test scripts/test-local-llm-launch.mjs",
+    "test:llm-provider": "node scripts/test-llm-provider.mjs"
   },
   "dependencies": {
     "@next/env": "16.2.4",

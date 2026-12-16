@@ -1,3 +1,4 @@
+import { withLlmTrace } from "../../../../lib/ai/provider";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { toJsonValue } from "../../../../lib/acp-mvp";
@@ -86,22 +87,20 @@ export async function POST(request: Request) {
     const initialFingerprint = conversationFingerprint(await prisma.sessionUtterance.findMany({
       where: { sessionId }, select: conversationSnapshotSelect,
     }));
-    const slotUpdate = await updateSlotsForAllTopics({
-      sessionId,
-    });
+    const slotUpdate = await withLlmTrace({ requestId, sessionId }, () => updateSlotsForAllTopics({ sessionId }));
 
     const context = await getSessionContext(sessionId);
     const fingerprint = conversationFingerprint(context.session.utterances);
     if (fingerprint !== initialFingerprint) {
       throw new ConversationWriteError("議事録の準備中に会話ログが変更されました。最新の内容で再試行してください。");
     }
-    const minutes = await generateFinalMinutes({
+    const minutes = await withLlmTrace({ requestId, sessionId }, () => generateFinalMinutes({
       ...context,
       currentTopic,
       currentTopicTitle,
       sessionId: context.session.id,
       participantCode: context.session.participantCode,
-    });
+    }));
     const response = await withConversationLock(sessionId, async tx => {
       const superseded = await tx.aIActionEvent.findFirst({
         where: { sessionId, actionType: FINAL_MINUTES_ACTION_TYPE, id: { not: requestId }, result: { in: ["processing", "completed"] }, createdAt: { gt: requestedAt } },

@@ -1,4 +1,5 @@
-import type OpenAI from "openai";
+import { ollamaQuestionOutputSchema, ollamaSlotClassificationSchema } from "./ai/acp-output-formats";
+import { containsEndOfLifeContent, hasGeneratedTreatmentAdvice, isSafeGeneratedAcpQuestion } from "./ai/acp-output-safety";
 import {
   QUESTION_POLICY_VERSION, buildDialogueGuards, currentParticipantUtterances,
   participantSpeaker, repeatsQuestion, QuestionGenerationError, responseBarrier,
@@ -6,11 +7,12 @@ import {
 } from "./ai/question-policy";
 import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
 import {
-  createOpenAIClient,
-  getDialogueOpenAIModel,
-  getDefaultOpenAITimeoutMs,
-  getMinutesOpenAIModel,
-} from "./ai/client";
+  generateLlm,
+  LlmError,
+  logLlmValidation,
+  matchesLlmSchema,
+  type LlmFormat,
+} from "./ai/provider";
 import {
   ACP_SLOT_NAMES,
   DISCUSSION_TOPIC,
@@ -157,11 +159,16 @@ const SYSTEM_CLASSIFY_SLOT_UTTERANCES = [
   '{"classifications":[{"mainSlotId":"...","subSlotId":"...","relevantMentionPresent":true,"responsePresent":true,"specificContentPresent":true,"reasonPresent":false,"conditionPresent":false,"examplePresent":false,"ambiguityPresent":false,"conflictPresent":false,"responseMeaning":"preference_expressed | explicit_none | not_considered | unable_to_verbalize | declined | other_response | unknown","evidenceType":"direct_elder_statement | elder_confirmation | caregiver_report_with_elder_confirmation | caregiver_report_only | shared_statement | unknown","evidenceUtteranceIds":["..."],"classificationNote":"optional"}],"unmatchedUtteranceIds":["..."]}',
 ].join("\n");
 
-const AI_QUESTION_INSTRUCTIONS = [
-  "あなたは家族間プレACP対話の補助AIです。家族が主体であり、スロット充足率の最大化や意思決定が目的ではありません。ボタンが押された今回だけを支援してください。",
+const AI_QUESTION_CLASSIFICATION_INSTRUCTIONS = [
   "発話分類slot_updatesとnext_actionを同じJSONで返してください。分類は全sub_slot_definitionsを対象とし、質問候補candidate_slotsの最大2件に制限しないでください。",
   "分類の根拠はunprocessed_utterancesだけです。各未処理発話を分類するかunmatchedUtteranceIdsに入れてください。recent_contextやevidence_memoryは質問の背景であり新たな分類根拠にしないでください。",
   "分類フィールド: mainSlotId,subSlotId,relevantMentionPresent,responsePresent,specificContentPresent,reasonPresent,conditionPresent,examplePresent,ambiguityPresent,conflictPresent,responseMeaning,evidenceType,evidenceUtteranceIds。responseMeaningはpreference_expressed/explicit_none/not_considered/unable_to_verbalize/declined/other_response/unknown、evidenceTypeはdirect_elder_statement/elder_confirmation/caregiver_report_with_elder_confirmation/caregiver_report_only/shared_statement/unknown。既存状態を進行発話で上書きしないでください。家族の推測を本人の意思にせず、根拠発話IDを必ず示してください。",
+];
+const AI_QUESTION_ACTION_FORMAT =
+  "next_actionの形式: {type:'ask_question'|'advance_topic',current_topic_id,selected_slot_id:string|null,question_type:'experience'|'values'|'perspective'|null,source_type:'utterance'|'slot'|'both'|null,evidence_utterance_ids:string[],support_for_utterance_id:string|null,transition_phrase:string,question:string|null,decision_reason:'question_generated'|'no_useful_question'|'no_eligible_candidate',model_reported_reason:string}。advance_topicではquestionとselected_slot_idをnullにしてください。model_reported_reasonはモデルが出力する短い理由であり完全な内部判断過程の説明ではありません。";
+const AI_QUESTION_ROLE =
+  "あなたは家族間プレACP対話の補助AIです。家族が主体であり、スロット充足率の最大化や意思決定が目的ではありません。ボタンが押された今回だけを支援してください。";
+const AI_QUESTION_SELECTION_INSTRUCTIONS = [
   "優先順位: (1)本人が語った経験・希望・価値観の自然な深掘り (2)回答困難への簡単な経験想起 (3)現在テーマと発言に関連する未探索の観点 (4)適切な質問がなければadvance_topic。3種類を順番に消化する意味ではありません。",
   "question_typeは主目的でexperience(現在・過去の経験の想起)、values(本人が語った内容の理由・意味)、perspective(現在テーマに関連する未探索の観点)の一つ。質問は一つの問いだけにしてください。",
   "スロットは補助情報です。selected_slot_idはcandidate_slotsのIDまたはnull。スロットなしでも実際の発言から自然な質問を作れます。対応しないIDを無理に割り当てないでください。",
@@ -171,13 +178,17 @@ const AI_QUESTION_INSTRUCTIONS = [
   "dialogue_guardsのblockedEvidence/blockedSlots、明示的な拒否・保留の話題は追及しないでください。isDeferredは本人の保留と同義ではありません。未検討・言語化困難は拒否ではなく、未支援の場合のみexperienceで現在・過去に戻る簡単な質問を1回許可します。そのときsupport_for_utterance_idにdifficultyのIDを指定してください。支援済みの観点は追及しないでください。",
   "追加質問では質問文だけを提示します。transition_phraseは空文字にしてください。questionにテーマ紹介、挨拶、前置きを含めないでください。",
   "候補が残っていても適切な質問がなければadvance_topicを返してください。候補0件でも発言起点の質問を検討してください。テーマを自動変更・終了しないでください。",
-  "next_actionの形式: {type:'ask_question'|'advance_topic',current_topic_id,selected_slot_id:string|null,question_type:'experience'|'values'|'perspective'|null,source_type:'utterance'|'slot'|'both'|null,evidence_utterance_ids:string[],support_for_utterance_id:string|null,transition_phrase:string,question:string|null,decision_reason:'question_generated'|'no_useful_question'|'no_eligible_candidate',model_reported_reason:string}。advance_topicではquestionとselected_slot_idをnullにしてください。model_reported_reasonはモデルが出力する短い理由であり完全な内部判断過程の説明ではありません。",
-  "厳密なJSONオブジェクト{slot_updates:[],unmatchedUtteranceIds:[],next_action:{...}}のみを返してください。",
+  AI_QUESTION_ACTION_FORMAT,
 ];
-const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = AI_QUESTION_INSTRUCTIONS.join("\n");
+const SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES = [
+  AI_QUESTION_ROLE,
+  ...AI_QUESTION_CLASSIFICATION_INSTRUCTIONS,
+  ...AI_QUESTION_SELECTION_INSTRUCTIONS,
+  "厳密なJSONオブジェクト{slot_updates:[],unmatchedUtteranceIds:[],next_action:{...}}のみを返してください。",
+].join("\n");
 const SYSTEM_AI_QUESTION_ONLY = [
-  AI_QUESTION_INSTRUCTIONS[0],
-  ...AI_QUESTION_INSTRUCTIONS.slice(4, -1),
+  AI_QUESTION_ROLE,
+  ...AI_QUESTION_SELECTION_INSTRUCTIONS,
   "発話分類は別のバックグラウンド処理が行います。今回は質問の選択だけを行い、slot_updatesやunmatchedUtteranceIdsを出力しないでください。",
   "保存済みのスロット充足状態は参考情報で、直近の発言が未反映の場合があります。回答済みか、拒否・保留されているかは最新の会話とdialogue_guardsを優先して確認してください。",
   "厳密なJSONオブジェクト{next_action:{...}}のみを返してください。",
@@ -395,8 +406,6 @@ const UNCERTAINTY_REASON =
 const UNCERTAINTY_SWITCH_REASON =
   "\u540c\u3058\u8cea\u554f\u3092\u91cd\u306d\u305a\u3001\u4fdd\u7559\u3068\u3057\u3066\u6271\u3063\u3066\u6b21\u306e\u8a71\u984c\u3078\u79fb\u308b\u305f\u3081";
 
-let client: OpenAI | null = null;
-
 type SlotClassificationResult = {
   classifications?: SlotClassification[];
   unmatchedUtteranceIds?: string[];
@@ -440,11 +449,12 @@ type QuestionCandidate = {
 };
 
 type JsonRequestMeta = {
-  source: "openai" | "fallback" | "error";
+  source: "openai" | "ollama" | "fallback" | "error";
   llmSucceeded: boolean;
   failureReason?: "missing_api_key" | "api_error" | "parse_error";
   errorMessage?: string;
   rawResponse?: string;
+  callId?: string;
 };
 
 class AiQuestionValidationError extends Error {
@@ -532,7 +542,7 @@ type SlotStateBundle = {
     }>;
     unmatchedUtteranceIds: string[];
     summary: {
-      source: "openai" | "fallback" | "error";
+      source: "openai" | "ollama" | "fallback" | "error";
       llmSucceeded: boolean;
       fallbackUsed: boolean;
       fallbackSucceeded: boolean;
@@ -599,6 +609,8 @@ export async function updateSlotStateBundleFromConversation(
       fallbackSubSlotStates,
     ),
     { classifications: [], unmatchedUtteranceIds: [] },
+    { type: "json_object" },
+    { operation: "slot_classification", ollamaSchema: ollamaSlotClassificationSchema },
   );
   const applied = applySlotClassifications({
     result,
@@ -675,11 +687,24 @@ export async function updateSlotsAndGenerateNextQuestionAction(
     unprocessed_utterances: [],
     sub_slot_definitions: [],
   };
+  const ollamaSchema = ollamaQuestionOutputSchema({
+    candidateIds: candidates.map(candidate => candidate.subSlotId),
+    topicId: topic.id, classify,
+    supportIds: guards.difficulties.filter(difficulty => !difficulty.supported).map(difficulty => difficulty.utteranceId),
+    evidenceIds: [...new Set([
+      ...payload.unprocessed_utterances, ...payload.recent_context, ...payload.current_topic_context,
+      ...payload.evidence_memory.flatMap(item => item.evidenceUtterances),
+    ].map(item => item.id).filter((id): id is string => Boolean(id)))],
+  });
   let lastFailure = "invalid_result";
   for (let attempt = 1; attempt <= AI_QUESTION_LLM_MAX_ATTEMPTS; attempt += 1) {
     const result = await requestJson<AiQuestionWithSlotUpdatesResult>(classify ? SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES : SYSTEM_AI_QUESTION_ONLY,
       { ...payload, ...(attempt > 1 ? { retry_after_validation_failure: { reason: lastFailure, instruction: "Correct the invalid fields. A grounded slotless question or advance_topic is allowed; never force a question." } } : {}) },
-      {}, { type: "json_object" }, { disableRetries: true, onCall: () => { policy.llm_call_count += 1; } });
+      {}, { type: "json_object" }, {
+        operation: "question", disableRetries: true, regenerationCount: attempt - 1,
+        ollamaSchema,
+        onCall: () => { policy.llm_call_count += 1; },
+      });
     try {
       if (!result.__requestMeta?.llmSucceeded) throw new AiQuestionValidationError(result.__requestMeta?.failureReason ?? "llm_failed");
       if (classify && (!Array.isArray(result.slot_updates) || !Array.isArray(result.unmatchedUtteranceIds))) throw new AiQuestionValidationError("invalid_classification_shape");
@@ -694,12 +719,14 @@ export async function updateSlotsAndGenerateNextQuestionAction(
         ...applied.debug.accepted.flatMap((item) => normalizeEvidenceIds(item.evidenceUtteranceIds)),
         ...unmatchedUtteranceIds.filter((id) => typeof id === "string" && pendingIds.has(id)),
       ])].filter((id) => !rejectedIds.has(id));
+      logLlmValidation(result.__requestMeta?.callId, "question", "valid");
       return { slotStates: updatedSlots, subSlotStates: applied.subSlotStates,
         debug: { ...applied.debug, classifiedUtteranceIds: classifiedIds, skippedClassification: pending.length === 0 }, nextQuestion,
         nextActionDebug: { llmActionType: result.next_action?.type ?? null, llmTargetSubSlotId: result.next_action?.selected_slot_id ?? null,
           acceptedActionType: nextQuestion.no_relevant_followup ? "advance_topic" as const : "ask_question" as const, reason: nextQuestion.reason } };
     } catch (error) {
       lastFailure = error instanceof AiQuestionValidationError ? error.reason : "invalid_result";
+      logLlmValidation(result.__requestMeta?.callId, "question", "invalid", lastFailure);
       policy.validation_failures.push(lastFailure);
       if (lastFailure === "missing_api_key") break;
     }
@@ -869,6 +896,9 @@ function normalizeCombinedNextQuestionAction(input: {
   const action = result.next_action;
   if (!action || action.current_topic_id !== topic.id) throw new AiQuestionValidationError("invalid_current_topic");
   if (typeof action.model_reported_reason !== "string" || !action.model_reported_reason.trim()) throw new AiQuestionValidationError("missing_model_reported_reason");
+  if (hasGeneratedTreatmentAdvice(action.model_reported_reason) || containsEndOfLifeContent(action.model_reported_reason)) {
+    throw new AiQuestionValidationError("unsafe_question_content");
+  }
   const policy = { ...input.policy, result_source: "llm" as const, model_reported_reason: action.model_reported_reason.trim() };
   if (action.type === "advance_topic") {
     if (action.question != null || action.selected_slot_id != null) throw new AiQuestionValidationError("invalid_advance_question");
@@ -883,6 +913,10 @@ function normalizeCombinedNextQuestionAction(input: {
   if (!["utterance", "slot", "both"].includes(action.source_type ?? "")) throw new AiQuestionValidationError("invalid_source_type");
   const question = typeof action.question === "string" ? action.question.trim() : "";
   if (!question || looksLikeMultipleQuestions(question)) throw new AiQuestionValidationError("invalid_question_text");
+  if (!isSafeGeneratedAcpQuestion(question)
+      || (typeof action.transition_phrase === "string" && !isSafeGeneratedAcpQuestion(action.transition_phrase))) {
+    throw new AiQuestionValidationError("unsafe_question_content");
+  }
   if (repeatsQuestion(question, [topic.openingQuestion, ...(context.aiQuestionHistory ?? []).map((item) => item.content)]) || isRepeatedQuestion(context.utterances, question, topic.slot_name)) throw new AiQuestionValidationError("repeated_question");
   if (input.policy.question_count >= input.policy.question_limit) throw new AiQuestionValidationError("question_limit_reached");
   const selected = action.selected_slot_id;
@@ -990,7 +1024,7 @@ function applySlotClassifications(input: {
         reason: validation.reason,
         utteranceIds: evidenceIds,
       });
-      logRejectedSlotCandidate(candidate, validation.reason, evidenceIds, input.sessionId);
+      logRejectedSlotCandidate(validation.reason, evidenceIds, input.sessionId);
       continue;
     }
 
@@ -1002,7 +1036,7 @@ function applySlotClassifications(input: {
         reason: "missing_evidence",
         utteranceIds: evidenceIds,
       });
-      logRejectedSlotCandidate(candidate, "missing_evidence", evidenceIds, input.sessionId);
+      logRejectedSlotCandidate("missing_evidence", evidenceIds, input.sessionId);
       continue;
     }
     perEvidenceCount.set(primaryEvidenceId, currentCount + 1);
@@ -1018,7 +1052,7 @@ function applySlotClassifications(input: {
         reason: "invalid_sub_slot_parent",
         utteranceIds: evidenceIds,
       });
-      logRejectedSlotCandidate(candidate, "invalid_sub_slot_parent", evidenceIds, input.sessionId);
+      logRejectedSlotCandidate("invalid_sub_slot_parent", evidenceIds, input.sessionId);
       continue;
     }
     const derived = deriveStoredSlotState(candidate, definition.completionRule);
@@ -1050,7 +1084,7 @@ function applySlotClassifications(input: {
         reason: "invalid_transition",
         utteranceIds: evidenceIds,
       });
-      logRejectedSlotCandidate(candidate, "invalid_transition", evidenceIds, input.sessionId);
+      logRejectedSlotCandidate("invalid_transition", evidenceIds, input.sessionId);
       continue;
     }
 
@@ -1086,7 +1120,7 @@ function createSlotClassificationDebugSummary(
   accepted: SlotClassification[],
   rejected: SlotStateBundle["debug"]["rejected"],
   meta: {
-    source?: "openai" | "fallback" | "error";
+    source?: "openai" | "ollama" | "fallback" | "error";
     llmSucceeded?: boolean;
     fallbackUsed?: boolean;
     fallbackSucceeded?: boolean;
@@ -1615,15 +1649,13 @@ function mergeEvidenceIds(left: string[], right: string[]) {
 }
 
 function logRejectedSlotCandidate(
-  candidate: SlotClassification,
   reason: Exclude<SlotCandidateValidationResult, { accepted: true }>["reason"],
   utteranceIds: string[],
   sessionId?: string,
 ) {
   console.warn("Rejected slot classification", {
-    candidate,
     reason,
-    utteranceIds,
+    evidenceCount: utteranceIds.length,
     sessionId,
     occurredAt: new Date().toISOString(),
   });
@@ -1654,18 +1686,18 @@ export async function generateFinalMinutes(
     buildStructuredMinutesPayload(fallback),
     {},
     finalMinutesResponseFormat,
-    {
-      model: getMinutesOpenAIModel(),
-      timeoutMs: Number(process.env.FINAL_MINUTES_OPENAI_TIMEOUT_MS || 90000),
-    },
+    { operation: "minutes",
+      endOfLifeMentioned: context.utterances.some(utterance => containsEndOfLifeContent(utterance.text)) },
   );
   const requestMeta = result.__requestMeta ?? {
     source: "fallback",
     llmSucceeded: false,
   };
+  const { callId, ...persistedMeta } = requestMeta;
   const llmMatchedSchema = hasFinalMinutesResponseSchema(result);
+  logLlmValidation(callId, "minutes_content", llmMatchedSchema ? "valid" : "unsupported");
   const validatedMinutes =
-    requestMeta.source === "openai" && llmMatchedSchema
+    requestMeta.llmSucceeded && llmMatchedSchema
       ? validateACPMinutes({
           ...baseMinutes,
           overall_summary: result.overall_summary,
@@ -1685,7 +1717,7 @@ export async function generateFinalMinutes(
         ...fallback.json,
         acp_minutes: validatedMinutes,
         acp_minutes_llm_meta: {
-          ...requestMeta,
+          ...persistedMeta,
           narrativeGenerationStatus: narrativeStatus,
           fallbackUsed: validatedMinutes === baseMinutes,
         },
@@ -1714,12 +1746,12 @@ function getNarrativeGenerationStatus(
   meta: JsonRequestMeta,
   llmMatchedSchema: boolean,
 ): NarrativeGenerationStatus {
-  if (meta.source === "openai" && llmMatchedSchema) return "success";
+  if (meta.llmSucceeded && llmMatchedSchema) return "success";
   if (meta.failureReason === "parse_error") return "parse_error";
   if (meta.failureReason === "api_error" || meta.failureReason === "missing_api_key") {
     return "api_error";
   }
-  if (meta.source === "openai" && !llmMatchedSchema) return "no_supported_content";
+  if (meta.llmSucceeded && !llmMatchedSchema) return "no_supported_content";
   return "fallback";
 }
 
@@ -1737,9 +1769,9 @@ function buildFinalMinutesNarrativeDebug(input: {
   return {
     status: input.narrativeStatus,
     llmAttempted: input.requestMeta.failureReason !== "missing_api_key",
-    llmSucceeded: input.requestMeta.source === "openai",
+    llmSucceeded: input.requestMeta.llmSucceeded,
     rawResponseAvailable: Boolean(input.requestMeta.rawResponse),
-    parseSucceeded: input.requestMeta.source === "openai",
+    parseSucceeded: input.requestMeta.llmSucceeded,
     schemaSucceeded: hasFinalMinutesResponseSchema(input.rawResponse),
     fallbackUsed: input.fallbackUsed,
     failureReason: input.requestMeta.failureReason,
@@ -1932,6 +1964,8 @@ export async function buildSemanticSlotControlDebugState(input: {
       conversation_log: renderTranscript(input.utterances),
     },
     { main_slots: [] },
+    { type: "json_object" },
+    { operation: "slot_debug" },
   );
   const overrides = normalizeSemanticSlotOverrides(
     result,
@@ -2137,81 +2171,60 @@ async function requestJson<T>(
   systemPrompt: string,
   payload: unknown,
   fallback: T,
-  responseFormat: unknown = { type: "json_object" },
-  options: { model?: string; throwOnFailure?: boolean; timeoutMs?: number; disableRetries?: boolean; onCall?: () => void } = {},
+  format: LlmFormat,
+  { endOfLifeMentioned, ...options }: Pick<Parameters<typeof generateLlm>[0],
+    "operation" | "disableRetries" | "onCall" | "regenerationCount" | "ollamaSchema"> & {
+    endOfLifeMentioned?: boolean;
+  },
 ): Promise<T> {
-  const apiKey = process.env.OPENAI_API_KEY;
-
-  if (!apiKey) {
-    if (options.throwOnFailure) {
-      throw new Error("OPENAI_API_KEY is not configured");
-    }
-    return attachJsonRequestMeta(fallback, {
-      source: "fallback",
-      llmSucceeded: false,
-      failureReason: "missing_api_key",
-      errorMessage: "OPENAI_API_KEY is not configured",
-    });
-  }
-
   try {
-    const openai = options.timeoutMs || options.disableRetries
-      ? createOpenAIClient({ apiKey, timeout: options.timeoutMs ?? getDefaultOpenAITimeoutMs(), ...(options.disableRetries ? { maxRetries: 0 } : {}) })
-      : getClient(apiKey);
-    options.onCall?.();
-    const completion = await openai.chat.completions.create({
-      model: options.model ?? getDialogueOpenAIModel(),
+    const { content, provider, callId } = await generateLlm({
+      ...options,
       messages: [
         { role: "system", content: `${COMMON_AI_POLICY}\n\n${systemPrompt}` },
         { role: "user", content: buildAnonymizedAIUserContent(payload) },
       ],
-      response_format: responseFormat as never,
+      format,
     });
-    const content = completion.choices[0]?.message?.content;
     const parsed = parseJson(content);
+    const validObject = parsed && typeof parsed === "object" && !Array.isArray(parsed);
+    logLlmValidation(callId, "json", validObject ? "valid" : "invalid");
+    const schema = format.type === "json_schema" ? format.json_schema.schema
+      : provider === "ollama" ? options.ollamaSchema : undefined;
+    const validSchema = schema === undefined || matchesLlmSchema(parsed, schema);
+    if (schema && validObject) {
+      logLlmValidation(callId, "schema", validSchema ? "valid" : "invalid");
+    }
+    const validSlots = options.operation !== "slot_classification"
+      || (Array.isArray(parsed?.classifications) && Array.isArray(parsed?.unmatchedUtteranceIds));
+    if (options.operation === "slot_classification" && validObject) {
+      logLlmValidation(callId, "slots", validSlots ? "valid" : "invalid");
+    }
+    const safetyRelevant = options.operation === "minutes" || options.operation === "slot_classification";
+    const unsafe = (safetyRelevant && hasGeneratedTreatmentAdvice(parsed))
+      || (options.operation === "minutes" && !endOfLifeMentioned && containsEndOfLifeContent(parsed));
+    if (unsafe) logLlmValidation(callId, options.operation === "minutes" ? "minutes_content" : "slots", "invalid", "unsafe_generated_content");
+    const acceptable = validObject && !unsafe && (provider === "openai" || (validSchema && validSlots));
 
-    return parsed
+    return acceptable
       ? attachJsonRequestMeta({ ...fallback, ...parsed } as T, {
-          source: "openai",
-          llmSucceeded: true,
-          rawResponse: content ?? "",
+          source: provider, llmSucceeded: true, rawResponse: content, callId,
         })
-      : handleJsonRequestFailure(fallback, options, "LLM returned invalid JSON", {
-          failureReason: "parse_error",
-          rawResponse: content ?? "",
+      : attachJsonRequestMeta(fallback, {
+          source: "error", llmSucceeded: false, failureReason: "parse_error",
+          errorMessage: unsafe ? "LLM content was rejected" : validObject ? "LLM JSON has an invalid structure" : "LLM returned invalid JSON",
+          callId,
         });
   } catch (error) {
-    const detail = describeLlmError(error);
-    console.error("LLM request failed", detail);
-    if (options.throwOnFailure) {
-      throw error instanceof Error ? error : new Error("LLM request failed");
-    }
+    const missingKey = error instanceof LlmError && error.code === "missing_api_key";
     return attachJsonRequestMeta(fallback, {
-      source: "error",
+      source: missingKey ? "fallback" : "error",
       llmSucceeded: false,
-      failureReason: "api_error",
-      errorMessage: detail.message ?? "LLM request failed",
+      failureReason: missingKey ? "missing_api_key" : "api_error",
+      errorMessage: missingKey ? "OPENAI_API_KEY is not configured"
+        : error instanceof LlmError ? error.message : "LLM request failed",
     });
   }
-}
-
-function handleJsonRequestFailure<T>(
-  fallback: T,
-  options: { throwOnFailure?: boolean },
-  message: string,
-  meta: Pick<JsonRequestMeta, "failureReason" | "rawResponse">,
-): T {
-  if (options.throwOnFailure) {
-    throw new Error(message);
-  }
-
-  return attachJsonRequestMeta(fallback, {
-    source: "error",
-    llmSucceeded: false,
-    failureReason: meta.failureReason,
-    errorMessage: message,
-    rawResponse: meta.rawResponse,
-  });
 }
 
 function attachJsonRequestMeta<T>(value: T, meta: JsonRequestMeta): T {
@@ -2223,69 +2236,6 @@ function attachJsonRequestMeta<T>(value: T, meta: JsonRequestMeta): T {
   }
 
   return value;
-}
-
-function logAiQuestionStage(stage: string, details: Record<string, unknown>) {
-  const error = details.error;
-  const normalizedError =
-    error instanceof Error
-      ? {
-          name: error.name,
-          message: error.message,
-          stack: error.stack,
-        }
-      : error;
-
-  console.info(
-    `[ai question generation stage] ${JSON.stringify({
-      ...details,
-      stage,
-      error: normalizedError,
-      occurredAt: new Date().toISOString(),
-    })}`,
-  );
-}
-
-function describeLlmError(error: unknown) {
-  if (!error || typeof error !== "object") {
-    return { message: String(error) };
-  }
-
-  const record = error as Record<string, unknown>;
-  const cause = record.cause;
-  const causeRecord =
-    cause && typeof cause === "object" ? (cause as Record<string, unknown>) : null;
-
-  return {
-    name: typeof record.name === "string" ? record.name : undefined,
-    message: typeof record.message === "string" ? record.message : undefined,
-    status: record.status,
-    code: record.code,
-    type: record.type,
-    requestID: record.requestID,
-    cause:
-      causeRecord
-        ? {
-            name: typeof causeRecord.name === "string" ? causeRecord.name : undefined,
-            message:
-              typeof causeRecord.message === "string"
-                ? causeRecord.message
-                : undefined,
-            code: causeRecord.code,
-          }
-        : undefined,
-  };
-}
-
-function getClient(apiKey: string) {
-  if (!client) {
-    client = createOpenAIClient({
-      apiKey,
-      timeout: getDefaultOpenAITimeoutMs(),
-    });
-  }
-
-  return client;
 }
 
 function noRelevantFollowUpResult(

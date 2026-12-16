@@ -116,6 +116,7 @@ function minutesFixture() {
   const g = { ...helper, prisma: db, Date, console: { error() {} },
     FINAL_MINUTES_ACTION_TYPE: "FINAL_MINUTES_REQUEST", FINAL_MINUTES_PROCESSING_TIMEOUT_MS: 180000,
     keepAiRequestLeaseAlive: () => () => {},
+    withLlmTrace: (_context, run) => run(),
     NextResponse: { json: (body, init) => Response.json(body, init) }, requiredString: v => typeof v === "string" ? v.trim() : "", optionalString: v => v,
     claimFinalMinutesRequest: async () => ({ status: "claimed" }), updateSlotsForAllTopics: async () => ({ updated: [], results: [] }),
     getSessionContext: async () => ({ session: { ...session, utterances: live.map(r => ({ ...r })) }, utterances: live.map(r => ({ ...r })), slotStates: [], subSlotStates: [] }),

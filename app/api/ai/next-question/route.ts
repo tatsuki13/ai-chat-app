@@ -1,3 +1,4 @@
+import { withLlmTrace } from "../../../../lib/ai/provider";
 import { after, NextResponse } from "next/server";
 import { generateAiQuestionForTopic } from "../../../../lib/server/ai-question";
 import { updateSlotsForTopic } from "../../../../lib/server/slot-processing";
@@ -35,13 +36,13 @@ export async function POST(request: Request) {
       after(async () => {
         const startedAt = Date.now();
         try {
-          const classification = await updateSlotsForTopic({
+          const classification = await withLlmTrace({ requestId, sessionId }, () => updateSlotsForTopic({
             sessionId,
             waitForExisting: false,
             topicId: optionalString(body.current_topic_id ?? body.currentTopicId),
             currentTopic: optionalString(body.current_topic ?? body.currentTopic),
             currentTopicTitle: optionalString(body.current_topic_title ?? body.currentTopicTitle),
-          });
+          }));
           console.info("[ai background classification completed]", {
             requestId, sessionId, outcome: classification.outcome,
             durationMs: Date.now() - startedAt,
