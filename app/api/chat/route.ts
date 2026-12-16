@@ -1,7 +1,5 @@
-import {
-  createOpenAIClient,
-  getDialogueOpenAIModel,
-} from "../../../lib/ai/client";
+import { generateLlm, LlmError } from "../../../lib/ai/provider";
+import { isSafeGeneratedAcpQuestion } from "../../../lib/ai/acp-output-safety";
 import { buildAnonymizedAIUserContent } from "../../../lib/ai/anonymized-input";
 
 export const runtime = "nodejs";
@@ -117,20 +115,10 @@ export async function POST(req: Request) {
       });
     }
 
-    if (!process.env.OPENAI_API_KEY) {
-      return Response.json({
-        reply: fallbackReply,
-        source: "fallback",
-      });
-    }
-
-    const client = createOpenAIClient({
-      apiKey: process.env.OPENAI_API_KEY,
-    });
-
-    const response = await client.responses.create({
-      model: getDialogueOpenAIModel(),
-      input: [
+    const response = await generateLlm({
+      operation: "moderator",
+      format: { type: "text" },
+      messages: [
         {
           role: "system",
           content: [
@@ -184,15 +172,18 @@ export async function POST(req: Request) {
           ),
         },
       ],
-      max_output_tokens: 160,
+      maxOutputTokens: 160,
     });
 
+    const safe = isSafeGeneratedAcpQuestion(response.content);
     return Response.json({
-      reply: clampReply(response.output_text, fallbackReply),
-      source: "openai",
+      reply: safe ? clampReply(response.content, fallbackReply) : fallbackReply,
+      source: safe ? response.provider : "fallback",
     });
   } catch (error) {
-    console.error(error);
+    if (error instanceof LlmError && error.code === "missing_api_key") {
+      return Response.json({ reply: fallbackReply, source: "fallback" });
+    }
 
     return Response.json({
       reply: fallbackReply,

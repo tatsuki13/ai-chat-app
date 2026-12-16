@@ -107,6 +107,18 @@ for (const config of [{ ended: true }, { active: false }]) {
   });
 }
 
+test("local-only model profiles can use local VOICEVOX without a cloud audio exception", async () => {
+  const previous = process.env.LLM_LOCAL_ONLY;
+  process.env.LLM_LOCAL_ONLY = "1";
+  try {
+    const response = await routeFixture().module.POST(speechRequest());
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("X-Speech-Engine"), "voicevox");
+  } finally {
+    if (previous === undefined) delete process.env.LLM_LOCAL_ONLY; else process.env.LLM_LOCAL_ONLY = previous;
+  }
+});
+
 test("the speech route serves VOICEVOX WAV and rejects audio cancelled during generation", async () => {
   const f = routeFixture(); const response = await f.module.POST(speechRequest());
   assert.equal(response.status, 200); assert.equal(response.headers.get("X-Speech-Engine"), "voicevox");

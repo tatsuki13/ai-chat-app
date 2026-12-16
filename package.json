@@ -35,7 +35,10 @@
     "test:mic-noise": "node scripts/test-speech-filter.mjs",
     "test:db-config": "node scripts/test-db-config.mjs",
     "db:test:migrate": "node scripts/migrate-test-db.mjs",
-    "test:local-postgres": "node scripts/test-local-postgres.mjs"
+    "test:local-postgres": "node scripts/test-local-postgres.mjs",
+    "dev:gemma26": "node scripts/dev-local-llm.mjs gemma26",
+    "test:local-llm-launch": "node --test scripts/test-local-llm-launch.mjs",
+    "test:llm-provider": "node scripts/test-llm-provider.mjs"
   },
   "dependencies": {
     "@next/env": "16.2.4",

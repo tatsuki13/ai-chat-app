@@ -1,3 +1,4 @@
+import { isLocalLlmOnly } from "../../../../../lib/ai/local-only";
 import { NextResponse } from "next/server";
 import { getFixedRemoteMicActiveSession } from "../../../../../lib/remote-mic/active-session-db";
 import { parseRemoteMicRole } from "../../../../../lib/remote-mic/config";
@@ -11,6 +12,10 @@ import {
 export const runtime = "nodejs";
 
 export async function POST(request: Request) {
+  if (isLocalLlmOnly()) {
+    return NextResponse.json({ error: "ローカル検証中は外部の音声処理を利用できません。", error_code: "cloud_audio_disabled" }, { status: 503 });
+  }
+
   const body = (await request.json().catch(() => null)) as {
     sessionId?: unknown;
     role?: unknown;

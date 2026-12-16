@@ -7,6 +7,8 @@ import {
 import { prisma } from "../../../../lib/prisma";
 import { clearFixedRemoteMicActiveSession } from "../../../../lib/remote-mic/active-session-db";
 import { clearFixedRemoteMicRoleStates } from "../../../../lib/remote-mic/fixed-role-state-db";
+import { getSessionTopicIndex } from "../../../../lib/session-topic";
+import { withConversationLock } from "../../../../lib/server/conversation-write";
 
 export const runtime = "nodejs";
 
@@ -153,14 +155,44 @@ export async function PATCH(request: Request, context: RouteContext) {
         );
       }
 
-      const session = await prisma.session.update({
-        where: { id },
-        data: {
-          currentTopicId: topicId,
-          currentTopicIndex: topicIndex,
-        },
+      if (DISCUSSION_TOPICS[topicIndex]?.id !== topicId) {
+        return NextResponse.json({ error: "テーマの指定が正しくありません。" }, { status: 400 });
+      }
+
+      const update = await withConversationLock(id, async (tx) => {
+        const current = await tx.session.findUnique({ where: { id } });
+        if (!current) return { status: "not_found" as const };
+        if (current.endedAt) return { status: "ended" as const };
+        const currentIndex = getSessionTopicIndex({
+          current_topic_id: current.currentTopicId,
+          current_topic_index: current.currentTopicIndex,
+        });
+        if (topicIndex !== currentIndex && topicIndex !== currentIndex + 1) {
+          return { status: "conflict" as const };
+        }
+        const session =
+          current.currentTopicId === topicId && current.currentTopicIndex === topicIndex
+            ? current
+            : await tx.session.update({
+                where: { id },
+                data: { currentTopicId: topicId, currentTopicIndex: topicIndex },
+              });
+        return { status: "saved" as const, session };
       });
 
+      if (update.status === "not_found") {
+        return NextResponse.json({ error: "Session not found" }, { status: 404 });
+      }
+      if (update.status === "ended") {
+        return NextResponse.json({ error: "終了した対話のテーマは変更できません。" }, { status: 409 });
+      }
+      if (update.status === "conflict") {
+        return NextResponse.json(
+          { error: "現在のテーマが切り替わっています。", error_code: "topic_conflict" },
+          { status: 409 },
+        );
+      }
+      const { session } = update;
       return NextResponse.json({
         session: {
           id: session.id,

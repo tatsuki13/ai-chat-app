@@ -177,6 +177,9 @@ test("a real temporary PostgreSQL cluster is started, reused, and cleanly stoppe
   const borrower = new Supervisor(f.config, new AbortController(), () => {});
   try {
     execFileSync(join(dirname(binary), "initdb"), ["-D", f.config.pgData, "--auth=trust", "--encoding=UTF8", "--locale=C"], { stdio: "pipe" });
+    // Packaged Linux PostgreSQL may default to an unavailable /var/run/postgresql.
+    writeFileSync(join(f.config.pgData, "postgresql.conf"),
+      `\nunix_socket_directories = '${f.root.replaceAll("'", "''")}'\n`, { flag: "a" });
     await ensureDatabase(f.config, owner);
     assert.equal(await portOpen("127.0.0.1", port), true);
     await ensureDatabase(f.config, borrower);

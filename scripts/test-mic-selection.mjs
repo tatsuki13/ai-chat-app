@@ -6,6 +6,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 const page = "app/session/page.tsx";
 const tick = () => new Promise(resolve => setImmediate(resolve));
+const load = tsLoader();
+const { DISCUSSION_TOPICS } = load("lib/acp-mvp.ts");
+const { getSessionTopicIndex } = load("lib/session-topic.ts");
 
 function pushToTalkFixture() {
   let running = true, capturing = false;
@@ -165,11 +168,11 @@ function voiceSaveFixture({ speaker = "elder", transcript = "録音した発話"
   const g = {
     pcRecordingRef: { current: null },
     console: { info() {}, warn() {} }, sessionRef: { current: { id: "s" } }, sttEnabledRef: { current: true },
-    currentTopic: { id: "topic" }, currentTopicIndex: 0,
+    getSessionTopicIndex, DISCUSSION_TOPICS,
     setStatusText() {}, async sendAudioChunkToStt() { return { transcript, speaker }; },
     normalizeSpeaker: value => value === "B" || value === "caregiver" ? "caregiver" : "elder",
-    addUtterance(id, role, text) {
-      saved.push({ id, role, text });
+    addUtterance(id, role, text, timing) {
+      saved.push({ id, role, text, timing });
       return new Promise((resolve, reject) => { finishSave = () => failSave ? reject(new Error("offline")) : resolve({ id: "u", speaker: role, text, created_at: new Date(0).toISOString() }); });
     },
     setLiveTranscripts(update) { live = typeof update === "function" ? update(live) : update; },
@@ -182,6 +185,27 @@ function voiceSaveFixture({ speaker = "elder", transcript = "録音した発話"
   const run = (sequence = 1) => g.handleVoiceAudioChunk({ sequence, blob: new Blob([new Uint8Array(1024)]), speaker, startedAt: 0, endedAt: 1000 }, source);
   return { g, switched, saved, run, finish: () => finishSave(), live: () => live, displayed: () => displayed };
 }
+
+test("the mounted PC microphone handler uses the saved topic after a topic change", async () => {
+  const f = voiceSaveFixture();
+  const first = f.run();
+  await tick();
+  f.finish();
+  await first;
+
+  f.g.sessionRef.current = {
+    id: "s", current_topic_id: DISCUSSION_TOPICS[1].id, current_topic_index: 1,
+  };
+  const second = f.run(2);
+  await tick();
+  f.finish();
+  await second;
+
+  assert.deepEqual(f.saved.map(({ timing }) => [timing.topicId, timing.topicIndex]), [
+    [DISCUSSION_TOPICS[0].id, 0],
+    [DISCUSSION_TOPICS[1].id, 1],
+  ]);
+});
 
 for (const [speaker, next] of [["elder", "caregiver"], ["caregiver", "elder"]]) {
   test(`PC voice switches ${speaker} to ${next} only after successful save`, async () => {

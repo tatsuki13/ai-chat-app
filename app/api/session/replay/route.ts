@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { createInitialSlotStates, getSessionContext } from "../../../../lib/acp-store";
 import { normalizeConversationSpeaker } from "../../../../lib/acp-mvp";
 import { prisma } from "../../../../lib/prisma";
+import { localLlmSessionData } from "../../../../lib/ai/session-profile";
 
 export const runtime = "nodejs";
 
@@ -88,6 +89,7 @@ export async function POST(request: Request) {
 
     const session = await prisma.session.create({
       data: {
+        ...localLlmSessionData(),
         protocolVersion: DIALOGUE_PROTOCOL_VERSION,
         aiPolicyVersion: QUESTION_POLICY_VERSION,
         participantCode: replayParticipantCode,
