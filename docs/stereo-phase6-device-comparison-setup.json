@@ -1,0 +1,28 @@
+{
+  "kind": "real_device_comparison_setup_not_results",
+  "createdDate": "2026-12-17",
+  "phoneSessionId": "cmxrk3con00s5h9jue7owor8i",
+  "phoneParticipantCode": "MIC-COMPARE-PHONE-20261217214922",
+  "stereoSessionId": null,
+  "whisperModel": "small",
+  "references": {
+    "elder": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+    "caregiver": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。"
+  },
+  "conditions": [
+    "本人のみ・普通の声",
+    "介護者のみ・普通の声",
+    "本人のみ・小声",
+    "介護者のみ・小声",
+    "二人同時・普通の声",
+    "二人同時・本人は普通、介護者は小声"
+  ],
+  "status": "cancelled_by_user",
+  "results": null,
+  "candidatePhoneOrigins": [
+    "https://tatsukipc.tail929296.ts.net",
+    "https://macbook-pro.tail929296.ts.net"
+  ],
+  "originVerification": "Both origins fail DNS in execution environment; tatsukipc also fails DNS in IAB. This does not prove either is unreachable on the physical phones.",
+  "cancellationReason": "使用者がマイクを使わず追加評価は不要と指示"
+}

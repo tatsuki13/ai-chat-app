@@ -145,3 +145,101 @@ test('legacy segmenter evaluation: starts on a single frame and uses a fixed thr
   legacy.flush(); assert.equal(segments.length, 0); assert.deepEqual(discarded, ['legacy']);
   // Existing class remains unchanged; Phase 2 uses the independent detector above.
 });
+
+
+const { protectQuietOnset } = load('lib/client/stereo-mic/quiet-onset.ts');
+test('quiet recognition prefix crossfades back without changing ordinary, faint, or continuation audio', () => {
+  const samples = new Float32Array(48000).fill(.02), alternative = new Float32Array(48000).fill(.06);
+  const options = { samples, alternative, raw: new Float32Array(48000).fill(.004), sampleRate: 48000, speechStart: 4800, speechEnd: 24000, eligible: true };
+  const quiet = protectQuietOnset(options);
+  assert.equal(quiet.enhanced, true); assert.equal(quiet.samples.length, samples.length);
+  assert.ok(quiet.samples[4800] > samples[4800]);
+  assert.deepEqual(quiet.samples.slice(24000), samples.slice(24000));
+  for (const rms of [.0005, .04]) assert.equal(protectQuietOnset({ ...options, raw: new Float32Array(48000).fill(rms) }).samples, samples);
+  assert.equal(protectQuietOnset({ ...options, eligible: false }).samples, samples);
+  assert.equal(protectQuietOnset({ ...options, alternative: undefined }).samples, samples);
+  const slow = new Float32Array(48000); slow.fill(.03, 4800, 9600);
+  assert.equal(protectQuietOnset({ ...options, raw: slow, speechEnd: 48000 }).samples, samples, 'Ordinary short syllables with long pauses must stay original');
+});
+test('quiet alternate PCM affects recognition onset only; detection, raw WAV and ordinary simultaneous voice are identical', () => {
+  function run(enhanced) {
+    const segments = [];
+    const detector = new StereoUtteranceSegmenter({ sampleRate: 48000, mapping: DEFAULT_CHANNEL_MAPPING, settings: DEFAULT_DETECTION_SETTINGS, onSegment: item => segments.push(item) });
+    const length = 48000 * 3;
+    for (let offset = 0; offset < length; offset += 733) {
+      const count = Math.min(733, length - offset);
+      const wave = amplitude => Float32Array.from({ length: count }, (_, i) => offset+i>=9600 && offset+i<48000 ? amplitude*Math.sin((offset+i)*Math.PI*440/48000) : 0);
+      detector.push({ firstFrame: offset, sampleRate: 48000, left: wave(.04), right: wave(.04), rawLeft: wave(.004), rawRight: wave(.04),
+        ...(enhanced ? { quietLeft: wave(.08), quietRight: wave(.08) } : {}) });
+    }
+    detector.close(); return segments;
+  }
+  const before = run(false), after = run(true);
+  assert.equal(before.length, 2); assert.equal(after.length, 2);
+  for (let i = 0; i < 2; i++) {
+    for (const key of ['firstFrame','endFrame','speechStartedAtMs','speechEndedAtMs','speaker','channel','reason']) assert.equal(after[i][key], before[i][key]);
+    assert.deepEqual(after[i].rawWav, before[i].rawWav);
+  }
+  assert.equal(after[0].onsetEnhanced, true); assert.equal(after[1].onsetEnhanced, false);
+  assert.notDeepEqual(after[0].wav, before[0].wav); assert.deepEqual(after[1].wav, before[1].wav);
+  assert.deepEqual(after[0].wav.slice(44 + 16000 * 2), before[0].wav.slice(44 + 16000 * 2));
+});
+test('quiet onset is applied only to the first chunk of a long utterance', () => {
+  const segments = [], detector = new StereoUtteranceSegmenter({ sampleRate: 48000, mapping: DEFAULT_CHANNEL_MAPPING,
+    settings: { ...DEFAULT_DETECTION_SETTINGS, maxDurationMs: 2000 }, onSegment: item => segments.push(item) });
+  for (let offset = 0; offset < 48000 * 3; offset += 960) {
+    const wave = amplitude => Float32Array.from({ length: 960 }, (_, i) => amplitude * Math.sin((offset+i)*Math.PI*440/48000));
+    detector.push({ firstFrame: offset, sampleRate: 48000, left: wave(.04), right: wave(0), rawLeft: wave(.004), rawRight: wave(0), quietLeft: wave(.08), quietRight: wave(0) });
+  }
+  detector.close(); assert.equal(segments.length, 2);
+  assert.equal(segments[0].onsetEnhanced, true); assert.equal(segments[1].onsetEnhanced, false);
+  assert.equal(segments[0].utteranceId, segments[1].utteranceId); assert.equal(segments[0].endFrame, segments[1].firstFrame);
+});
+
+test('a quiet delayed onset retains earlier syllables while ordinary simultaneous PCM stays unchanged', () => {
+  function run(quietPath) {
+    const result = [], detector = new StereoUtteranceSegmenter({ sampleRate: 48000, mapping: DEFAULT_CHANNEL_MAPPING,
+      settings: DEFAULT_DETECTION_SETTINGS, onSegment: item => result.push(item) });
+    const length = 48000 * 4;
+    for (let offset = 0; offset < length; offset += 733) {
+      const count = Math.min(733, length - offset);
+      const wave = getLevel => Float32Array.from({ length: count }, (_, i) => getLevel((offset+i)/48000)*Math.sin((offset+i)*Math.PI*440/48000));
+      const voice = amplitude => time => time>=1 && time<2 ? amplitude : 0;
+      detector.push({firstFrame:offset,sampleRate:48000,
+        left:wave(time=>time>=1 && time<1.45?.002:time>=1.45 && time<2?.04:0),right:wave(voice(.04)),
+        rawLeft:wave(voice(.004)),rawRight:wave(voice(.04)),
+        ...(quietPath?{quietLeft:wave(voice(.08)),quietRight:wave(voice(.08))}:{})});
+    }
+    detector.close(); return result;
+  }
+  const before = run(false), after = run(true);
+  const leftBefore = before.find(item=>item.channel==='left'), leftAfter = after.find(item=>item.channel==='left');
+  const rightBefore = before.find(item=>item.channel==='right'), rightAfter = after.find(item=>item.channel==='right');
+  assert.equal(leftBefore.speechStartedAtMs,leftAfter.speechStartedAtMs);
+  assert.ok(leftBefore.firstFrame>48000,'Short baseline pre-roll misses initial quiet audio');
+  assert.ok(leftAfter.firstFrame<48000,'Quiet history covers the physical speech start');
+  assert.equal(rightBefore.firstFrame,rightAfter.firstFrame); assert.deepEqual(rightBefore.wav,rightAfter.wav);
+  assert.equal(before.length,2); assert.equal(after.length,2);
+});
+
+test('quiet history does not prepend silence or a short noise prefix when the ordinary context suffices', () => {
+  function run(quietPath, delay) {
+    const result = [], detector = new StereoUtteranceSegmenter({ sampleRate: 48000, mapping: DEFAULT_CHANNEL_MAPPING,
+      settings: DEFAULT_DETECTION_SETTINGS, onSegment: item => result.push(item) });
+    for (let offset = 0; offset < 48000 * 4; offset += 960) {
+      const wave = getLevel => Float32Array.from({ length: 960 }, (_, i) => getLevel((offset+i)/48000) * Math.sin((offset+i)*Math.PI*440/48000));
+      const quiet = time => time >= 1 && time < 2 ? .004 : .0003;
+      const speech = time => time >= 1+delay && time < 2 ? .04 : .002;
+      detector.push({ firstFrame: offset, sampleRate: 48000, left: wave(speech), right: wave(() => 0), rawLeft: wave(quiet), rawRight: wave(() => 0),
+        ...(quietPath ? {quietLeft: wave(() => .08), quietRight: wave(() => 0)} : {}) });
+    }
+    detector.close(); return result;
+  }
+  for (const delay of [.1, .3]) {
+    const [before] = run(false, delay), [after] = run(true, delay);
+    assert.equal(after.firstFrame, before.firstFrame);
+    assert.equal(after.speechStartedAtMs, before.speechStartedAtMs);
+    assert.deepEqual(after.rawWav, before.rawWav);
+    assert.equal(after.onsetEnhanced, true);
+  }
+});

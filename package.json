@@ -47,7 +47,8 @@
     "audio:prepare": "node scripts/prepare-stereo-audio.mjs",
     "test:stereo-enhancement": "node scripts/test-stereo-enhancement.mjs",
     "evaluate:stereo-enhancement": "node scripts/evaluate-stereo-enhancement.mjs",
-    "test:session-stereo": "node scripts/test-session-stereo.mjs"
+    "test:session-stereo": "node scripts/test-session-stereo.mjs",
+    "evaluate:stereo-onset": "node scripts/evaluate-stereo-onset-regression.mjs"
   },
   "dependencies": {
     "@next/env": "16.2.4",

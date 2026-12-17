@@ -155,3 +155,39 @@ test('each microphone can have a different automatic boost limit without changin
   assert.ok(frames.every(frame => frame.enhancement.right.gainDb <= .00001));
   assert.ok(frames.some(frame => frame.enhancement.left.gainDb > 12));
 });
+
+test('model input normalization restores each delayed frame level across quiet/loud transitions', () => {
+  const modelPeaks = [];
+  const identityModel = { frameSize: 480, createDenoiseState() {
+    const history = [];
+    return { processFrame(frame) {
+      modelPeaks.push(Math.max(...frame.map(Math.abs)) / 32768);
+      history.push(frame.slice()); frame.fill(0); if (history.length > 2) frame.set(history.shift()); return 1;
+    }, destroy() {} };
+  } };
+  const source = Float32Array.from({ length: 480 * 24 + 137 }, (_, i) => (Math.floor(i / (480 * 3)) % 2 ? .6 : .005) * Math.sin(2 * Math.PI * 220 * i / 48000));
+  const frames = [], engine = new StereoEnhancementEngine(identityModel, { ...DEFAULT_ENHANCEMENT_OPTIONS, autoGain: false }, frame => frames.push(frame));
+  for (let i = 0; i < source.length; i += 733) engine.push({ left: source.slice(i, i + 733), right: new Float32Array(Math.min(733, source.length - i)), firstFrame: 90000 + i, sampleRate: 48000 });
+  engine.finish(); const output = join(frames, 'left'), quietOutput = join(frames, 'quietLeft');
+  let previousX = 0, previousY = 0; const pole = Math.exp(-2 * Math.PI * 60 / 48000);
+  for (let i = 0; i < source.length; i++) {
+    const filtered = source[i] - previousX + pole * previousY; previousX = source[i]; previousY = filtered;
+    assert.ok(Math.abs(output[i] - filtered) < .000001, `wrong standard frame at sample ${i}`);
+    assert.ok(Math.abs(quietOutput[i] - filtered) < .000001, `wrong quiet gain compensation at sample ${i}`);
+  }
+  assert.ok(modelPeaks.every(value => value <= .900001));
+  assert.ok(modelPeaks.some(value => value > .015 && value < .03), 'Quiet frames are rescaled internally');
+  assert.equal(output.length, source.length); assert.equal(frames[0].firstFrame, 90000);
+  assert.ok(frames.every(frame => frame.right.every(value => value === 0)));
+});
+
+
+test('partial allocation failure releases every ordinary and quiet denoiser state', () => {
+  let created = 0, destroyed = 0;
+  const failingModel = { frameSize: 480, createDenoiseState() {
+    if (++created === 4) throw new Error('allocation failed');
+    return { processFrame() { return 0; }, destroy() { destroyed++; } };
+  } };
+  assert.throws(() => new StereoEnhancementEngine(failingModel, DEFAULT_ENHANCEMENT_OPTIONS, assert.fail), /allocation failed/);
+  assert.equal(destroyed, 3);
+});

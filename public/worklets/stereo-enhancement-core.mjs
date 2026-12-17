@@ -3,6 +3,8 @@
 export const PROCESSING_RATE = 48000;
 export const RNN_FRAME = 480;
 export const RNN_DELAY = 960;
+// Internal model scale only. Restore the aligned frame's level before mixing or AGC.
+export const MODEL_INPUT_GAIN = 4;
 
 function rms(samples) {
   let sum = 0;
@@ -26,20 +28,24 @@ class ChannelEnhancer {
       const y = input[i] - this.previousX + pole * this.previousY;
       this.previousX = input[i]; this.previousY = y;
       filtered[i] = y;
-      pcm16[i] = y * 32768;
     }
+    let modelPeak = 0;
+    for (const value of filtered) modelPeak = Math.max(modelPeak, Math.abs(value));
+    // Leave headroom for ordinary/loud speech; never clip to obtain the model scale.
+    const modelGain = this.options.noiseSuppression ? Math.max(1, Math.min(this.options.modelInputGain ?? 1, .9 / Math.max(.000001, modelPeak))) : 1;
+    for (let i = 0; i < RNN_FRAME; i++) pcm16[i] = filtered[i] * 32768 * modelGain;
     const speechProbability = this.state.processFrame(pcm16);
-    this.history.push({ raw: input.slice(), filtered, firstFrame, validLength });
+    this.history.push({ raw: input.slice(), filtered, firstFrame, validLength, modelGain });
     if (this.history.length <= RNN_DELAY / RNN_FRAME) return null;
     const delayed = this.history.shift();
     const mixed = new Float32Array(RNN_FRAME);
     for (let i = 0; i < RNN_FRAME; i++) {
       const strength = this.options.noiseSuppression ? this.options.strength : 0;
       // Keep an aligned dry component so uncertain/quiet syllables are never hard-gated.
-      mixed[i] = pcm16[i] / 32768 * strength + delayed.filtered[i] * (1 - strength);
+      mixed[i] = pcm16[i] / 32768 / delayed.modelGain * strength + delayed.filtered[i] * (1 - strength);
     }
     const inputRms = rms(delayed.filtered), outputRms = rms(mixed);
-    const retainedSpeech = rms(pcm16) / 32768 / Math.max(.000001, inputRms);
+    const retainedSpeech = rms(pcm16) / 32768 / delayed.modelGain / Math.max(.000001, inputRms);
     // A VAD score alone can be high for steady noise. Do not amplify the protected dry residual.
     if (speechProbability >= .25 && retainedSpeech >= .2) this.hold = 25; // 250ms; no other channel influences this decision.
     else this.hold = Math.max(0, this.hold - 1);
@@ -75,16 +81,24 @@ export class StereoEnhancementEngine {
     this.reset();
   }
   reset() {
-    const left = new ChannelEnhancer(this.model, { ...this.options, maxGainDb: this.options.maxGainDbByChannel?.left ?? this.options.maxGainDb });
-    try { this.channels = { left, right: new ChannelEnhancer(this.model, { ...this.options, maxGainDb: this.options.maxGainDbByChannel?.right ?? this.options.maxGainDb }) }; }
-    catch (error) { left.destroy(); throw error; }
+    const allocated = [];
+    const create = (channel, modelInputGain) => {
+      const enhancer = new ChannelEnhancer(this.model, { ...this.options, modelInputGain,
+        maxGainDb: this.options.maxGainDbByChannel?.[channel] ?? this.options.maxGainDb });
+      allocated.push(enhancer); return enhancer;
+    };
+    try {
+      // Detection/live levels always use the original path. The second path is recognition-only.
+      this.channels = { left: create('left', 1), right: create('right', 1) };
+      this.quietChannels = this.options.noiseSuppression && this.options.strength > 0 ? { left: create('left', MODEL_INPUT_GAIN), right: create('right', MODEL_INPUT_GAIN) } : undefined;
+    } catch (error) { for (const channel of allocated) channel.destroy(); throw error; }
     this.input = { left: new Float32Array(RNN_FRAME), right: new Float32Array(RNN_FRAME) };
     this.inputCount = 0; this.inputFirstFrame = 0;
     this.outputCount = 0; this.outputFirstFrame = 0;
     this.output = this.allocateOutput();
     this.lastMetrics = {};
   }
-  allocateOutput() { return { left: new Float32Array(2048), right: new Float32Array(2048), rawLeft: new Float32Array(2048), rawRight: new Float32Array(2048) }; }
+  allocateOutput() { return { left: new Float32Array(2048), right: new Float32Array(2048), rawLeft: new Float32Array(2048), rawRight: new Float32Array(2048), ...(this.quietChannels ? { quietLeft: new Float32Array(2048), quietRight: new Float32Array(2048) } : {}) }; }
   push(frame) {
     if (this.closed) return;
     if (frame.sampleRate !== PROCESSING_RATE || frame.left.length !== frame.right.length ||
@@ -106,6 +120,8 @@ export class StereoEnhancementEngine {
   processBlock(validLength) {
     const left = this.channels.left.process(this.input.left, this.inputFirstFrame, validLength);
     const right = this.channels.right.process(this.input.right, this.inputFirstFrame, validLength);
+    const quietLeft = this.quietChannels?.left.process(this.input.left, this.inputFirstFrame, validLength);
+    const quietRight = this.quietChannels?.right.process(this.input.right, this.inputFirstFrame, validLength);
     if (!left || !right || !left.validLength) return;
     this.lastMetrics = { left: { gainDb: left.gainDb, speechProbability: left.speechProbability },
       right: { gainDb: right.gainDb, speechProbability: right.speechProbability } };
@@ -113,7 +129,7 @@ export class StereoEnhancementEngine {
     while (offset < left.validLength) {
       if (!this.outputCount) this.outputFirstFrame = left.firstFrame + offset;
       const count = Math.min(2048 - this.outputCount, left.validLength - offset);
-      for (const [key, samples] of [['left', left.output], ['right', right.output], ['rawLeft', left.raw], ['rawRight', right.raw]]) {
+      for (const [key, samples] of [['left', left.output], ['right', right.output], ['rawLeft', left.raw], ['rawRight', right.raw], ...(quietLeft && quietRight ? [['quietLeft', quietLeft.output], ['quietRight', quietRight.output]] : [])]) {
         this.output[key].set(samples.subarray(offset, offset + count), this.outputCount);
       }
       this.outputCount += count; offset += count;
@@ -142,7 +158,7 @@ export class StereoEnhancementEngine {
     }
     this.emit();
   }
-  destroyChannels() { this.channels.left.destroy(); this.channels.right.destroy(); }
+  destroyChannels() { this.channels.left.destroy(); this.channels.right.destroy(); this.quietChannels?.left.destroy(); this.quietChannels?.right.destroy(); }
   finish() {
     if (this.closed) return;
     this.drain(); this.destroyChannels(); this.closed = true;

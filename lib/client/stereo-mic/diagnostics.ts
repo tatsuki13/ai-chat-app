@@ -7,6 +7,8 @@ export type StereoFrame = {
   sampleRate: number;
   rawLeft?: Float32Array;
   rawRight?: Float32Array;
+  quietLeft?: Float32Array;
+  quietRight?: Float32Array;
   enhancement?: Record<'left' | 'right', { inputRms: number; outputRms: number; peak: number; gainDb: number; speechProbability: number }>;
 };
 

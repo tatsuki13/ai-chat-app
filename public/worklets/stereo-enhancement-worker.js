@@ -7,7 +7,7 @@ self.onmessage = async event => {
     if (message.type === 'init') {
       const model = await Rnnoise.load();
       engine = new StereoEnhancementEngine(model, message.options, frame => {
-        self.postMessage({ type: 'frame', frame }, [frame.left.buffer, frame.right.buffer, frame.rawLeft.buffer, frame.rawRight.buffer]);
+        self.postMessage({ type: 'frame', frame }, [frame.left.buffer, frame.right.buffer, frame.rawLeft.buffer, frame.rawRight.buffer, ...(frame.quietLeft ? [frame.quietLeft.buffer, frame.quietRight.buffer] : [])]);
       });
       self.postMessage({ type: 'ready' });
     } else if (message.type === 'pcm') {

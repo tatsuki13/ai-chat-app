@@ -5,6 +5,8 @@ import { StereoTranscriptionQueue, checkStereoWhisper } from './transcription';
 import { levels, type StereoFrame } from './diagnostics';
 import type { ChannelMapping } from './channel-mapping';
 
+export type StereoMeasurement = { id: string; speaker: 'elder' | 'caregiver'; status: 'saved' | 'skipped' | 'error'; recognitionMs?: number; queueElapsedMs?: number; saveMs?: number; speechToSavedMs?: number };
+
 export type SessionStereoSettings = { mapping: ChannelMapping; detection: DetectionSettings; enhancement: EnhancementOptions };
 export type StereoContext = { sessionId: string; topicId: string; topicIndex: number };
 export type SessionStereoSegment = { segment: StereoUtterance; context: StereoContext; startedAt: string; endedAt: string; text?: string };
@@ -25,6 +27,7 @@ export class SessionStereoInput {
   private originFrame?: number;
   private work = new Map<string, SessionStereoSegment>();
   private saving = new Set<string>();
+  private recognitionTimings = new Map<string, { recognitionMs?: number; queueElapsedMs?: number }>();
   private failures = new Set<string>();
   private idleWaiters = new Set<() => void>();
   private pausePromise?: Promise<void>;
@@ -38,6 +41,7 @@ export class SessionStereoInput {
     onPending: (count: number) => void;
     onMeter: (levels: Record<'left' | 'right', number>) => void;
     onProcessedMeter?: (levels: Record<'left' | 'right', number>) => void;
+    onMeasurement?: (measurement: StereoMeasurement) => void;
     onTranscriptPending?: (id: string, item: SessionStereoSegment | null) => void;
   }) {
     this.queue = new StereoTranscriptionQueue({
@@ -45,9 +49,9 @@ export class SessionStereoInput {
       onUpdate: (id, result) => {
         const item = this.work.get(id);
         if (!item || this.disposed) return;
-        if (result.status === 'done') { item.text = result.text; void this.persist(id); }
-        else if (result.status === 'skipped') { this.options.onTranscriptPending?.(id, null); this.work.delete(id); this.notify(); }
-        else if (result.status === 'error') { this.options.onTranscriptPending?.(id, null); this.failures.add(id); this.fail(new Error(result.error || '文字起こしに失敗しました。')); this.notify(); }
+        if (result.status === 'done') { item.text = result.text; this.recognitionTimings.set(id, { recognitionMs: result.processingMs, queueElapsedMs: result.elapsedMs }); void this.persist(id); }
+        else if (result.status === 'skipped') { this.options.onMeasurement?.({ id, speaker: item.segment.speaker, status: 'skipped', recognitionMs: result.processingMs, queueElapsedMs: result.elapsedMs }); this.options.onTranscriptPending?.(id, null); this.work.delete(id); this.notify(); }
+        else if (result.status === 'error') { this.options.onMeasurement?.({ id, speaker: item.segment.speaker, status: 'error', recognitionMs: result.processingMs, queueElapsedMs: result.elapsedMs }); this.options.onTranscriptPending?.(id, null); this.failures.add(id); this.fail(new Error(result.error || '文字起こしに失敗しました。')); this.notify(); }
       },
     });
   }
@@ -169,8 +173,14 @@ export class SessionStereoInput {
   private async persist(id: string) {
     const item = this.work.get(id);
     if (!item || this.saving.has(id) || this.disposed) return;
+    const saveStarted = performance.now();
     this.saving.add(id); this.options.onTranscriptPending?.(id, item);
-    try { await this.options.save(item); if (!this.disposed) { this.work.delete(id); this.options.onTranscriptPending?.(id, null); } }
+    try { await this.options.save(item); if (!this.disposed) { this.work.delete(id); this.options.onTranscriptPending?.(id, null);
+      const speechEnded = Date.parse(item.startedAt) + item.segment.speechEndedAtMs - item.segment.startedAtMs;
+      this.options.onMeasurement?.({ id, speaker: item.segment.speaker, status: 'saved', ...this.recognitionTimings.get(id),
+        saveMs: performance.now() - saveStarted, speechToSavedMs: Math.max(0, Date.now() - speechEnded) });
+      this.recognitionTimings.delete(id);
+    } }
     catch (error) { if (!this.disposed) { this.options.onTranscriptPending?.(id, null); this.failures.add(id); this.fail(asError(error)); } }
     finally { this.saving.delete(id); this.notify(); }
   }
@@ -194,7 +204,7 @@ export class SessionStereoInput {
     this.disposed = true; this.accepting = false; this.monitoring = false; this.epoch++;
     this.controller.abort(); this.capture?.close(); this.capture = undefined;
     this.processor?.dispose(); this.processor = undefined; this.detector = undefined;
-    this.queue.dispose(); for (const id of this.work.keys()) this.options.onTranscriptPending?.(id, null); this.work.clear(); this.failures.clear(); this.notify();
+    this.queue.dispose(); for (const id of this.work.keys()) this.options.onTranscriptPending?.(id, null); this.work.clear(); this.recognitionTimings.clear(); this.failures.clear(); this.notify();
   }
 }
 function asError(error: unknown) { return error instanceof Error ? error : new Error(String(error)); }

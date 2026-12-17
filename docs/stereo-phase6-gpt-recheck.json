@@ -1,0 +1,112 @@
+{
+  "kind": "synthetic_configured_GPT_HTTP_latency",
+  "dialogueModel": "gpt-6.1-terra",
+  "minutesModel": "gpt-6.1-terra",
+  "script": [
+    [
+      "elder",
+      "朝は七時に起きて、朝食の後に近くの公園を散歩しています。雨の日は家で本を読みます。"
+    ],
+    [
+      "caregiver",
+      "夕食は家族で一緒に食べています。本人が散歩から帰ったら、お茶を飲みながら話を聞いています。"
+    ],
+    [
+      "elder",
+      "これからも自分のペースで散歩を続けたいです。家族と夕食を食べる時間も大切にしたいです。"
+    ],
+    [
+      "caregiver",
+      "散歩の時間は本人の希望を聞いて決めています。出かけるときは、帰る時間を一緒に確認しています。"
+    ]
+  ],
+  "results": [
+    {
+      "round": 1,
+      "kind": "next-question",
+      "sessionId": "cmxrhl04900jqh9julaux36tn",
+      "requestId": "fc39a157-37d5-4de5-866b-ffd07dd73966",
+      "status": 502,
+      "elapsedMs": 1025,
+      "success": false,
+      "error": "Question generation failed. Please try again.",
+      "data": {
+        "error": "Question generation failed. Please try again.",
+        "error_code": "ai_generation_error"
+      }
+    },
+    {
+      "round": 1,
+      "kind": "final-minutes",
+      "sessionId": "cmxrhl04900jqh9julaux36tn",
+      "requestId": "ec882476-d268-4bcd-bd21-32ad1a1d881f",
+      "status": 500,
+      "elapsedMs": 278,
+      "success": false,
+      "error": "Failed to generate final minutes",
+      "data": {
+        "error": "Failed to generate final minutes"
+      }
+    },
+    {
+      "round": 2,
+      "kind": "next-question",
+      "sessionId": "cmxrhl17f00lhh9jufnn1y4py",
+      "requestId": "c8e271c4-f317-4c16-9685-8ce43ef332cf",
+      "status": 502,
+      "elapsedMs": 797,
+      "success": false,
+      "error": "Question generation failed. Please try again.",
+      "data": {
+        "error": "Question generation failed. Please try again.",
+        "error_code": "ai_generation_error"
+      }
+    },
+    {
+      "round": 2,
+      "kind": "final-minutes",
+      "sessionId": "cmxrhl17f00lhh9jufnn1y4py",
+      "requestId": "8e785b44-3908-4596-b071-c527f24f887f",
+      "status": 500,
+      "elapsedMs": 265,
+      "success": false,
+      "error": "Failed to generate final minutes",
+      "data": {
+        "error": "Failed to generate final minutes"
+      }
+    },
+    {
+      "round": 3,
+      "kind": "next-question",
+      "sessionId": "cmxrhl23i00n8h9ju6fqtp71z",
+      "requestId": "dbca6748-b871-490c-bb43-71e557501bc4",
+      "status": 502,
+      "elapsedMs": 610,
+      "success": false,
+      "error": "Question generation failed. Please try again.",
+      "data": {
+        "error": "Question generation failed. Please try again.",
+        "error_code": "ai_generation_error"
+      }
+    },
+    {
+      "round": 3,
+      "kind": "final-minutes",
+      "sessionId": "cmxrhl23i00n8h9ju6fqtp71z",
+      "requestId": "4cb03c04-5359-4a4f-8b86-dea4bf7ef66e",
+      "status": 500,
+      "elapsedMs": 309,
+      "success": false,
+      "error": "Failed to generate final minutes",
+      "data": {
+        "error": "Failed to generate final minutes"
+      }
+    }
+  ],
+  "limits": [
+    "HTTP latency includes local DB and classification work",
+    "Three trials are exploratory, not a robust latency distribution",
+    "No human medical dialogue or user audio is used",
+    "Report does not measure OpenAI server CPU/memory or human-rated question/minutes quality"
+  ]
+}

@@ -9,7 +9,7 @@ const { StereoTranscriptionQueue } = baseLoad('lib/client/stereo-mic/transcripti
 const { DEFAULT_DETECTION_SETTINGS } = baseLoad('lib/client/stereo-mic/segmentation.ts');
 const settings = { mapping: { left: 'elder', right: 'caregiver' }, detection: DEFAULT_DETECTION_SETTINGS, enhancement: { noiseSuppression: true, autoGain: true, strength: .7, maxGainDb: 18 } };
 function fixture(options = {}) {
-  const captures = [], processors = [], saved = [], errors = [], counts = [], requests = [], processedMeters = [], waiting = new Map();
+  const captures = [], processors = [], saved = [], errors = [], counts = [], requests = [], processedMeters = [], waiting = new Map(), measurements = [];
   let context = { sessionId: 's', topicId: 't1', topicIndex: 0 };
   const load = tsLoader({
     'lib/client/stereo-mic/capture.ts': { connectStereoInput: async opts => {
@@ -30,13 +30,13 @@ function fixture(options = {}) {
   const { SessionStereoInput } = load('lib/client/stereo-mic/session-input.ts');
   const service = new SessionStereoInput({ getContext: () => context,
     save: async item => { saved.push(item); await options.save?.(item); },
-    onError: error => errors.push(error), onPending: n => counts.push(n), onMeter() {}, onProcessedMeter: meter => processedMeters.push(meter), onTranscriptPending: (id, item) => { if (item) waiting.set(id, item); else waiting.delete(id); },
+    onError: error => errors.push(error), onPending: n => counts.push(n), onMeter() {}, onMeasurement: item => measurements.push(item), onProcessedMeter: meter => processedMeters.push(meter), onTranscriptPending: (id, item) => { if (item) waiting.set(id, item); else waiting.delete(id); },
   });
   let cursor = 0;
   function push(left = .1, right = .1, length = 9600) {
     const frame = { firstFrame: cursor, sampleRate: 48000, left: new Float32Array(length).fill(left), right: new Float32Array(length).fill(right) }; cursor += length; captures.at(-1).opts.onFrame(frame);
   }
-  return { service, captures, processors, saved, errors, counts, requests, processedMeters, waiting, push, setContext: value => { context = value; } };
+  return { service, captures, processors, saved, errors, counts, requests, processedMeters, waiting, measurements, push, setContext: value => { context = value; } };
 }
 
 test('both speakers drain DSP, recognition and DB saves before pause resolves; pause excludes AI audio', async () => {
@@ -48,6 +48,9 @@ test('both speakers drain DSP, recognition and DB saves before pause resolves; p
   tail.resolve(); await tick(); assert.equal(f.waiting.size, 2); assert.equal(f.requests.length, 1); assert.equal(done, false);
   recognition.resolve(); await tick(); assert.equal(f.saved.length, 2); assert.equal(done, false);
   saving.resolve(); await stopping; assert.equal(f.waiting.size, 0);
+  assert.equal(f.measurements.length, 2);
+  assert.ok(f.measurements.every(item => item.status === 'saved' && item.recognitionMs >= 0 && item.queueElapsedMs >= item.recognitionMs && item.saveMs >= 0 && item.speechToSavedMs >= 0));
+  assert.ok(f.measurements.every(item => !('text' in item) && !('audio' in item)));
   assert.deepEqual(f.saved.map(item => item.segment.speaker), ['elder', 'caregiver']);
   assert.ok(f.saved.every(item => item.segment.wav.byteLength > 44 && item.context.topicId === 't1'));
   assert.equal(f.counts.at(-1), 0); assert.equal(f.service.isListening, false);

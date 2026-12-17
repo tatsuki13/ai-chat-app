@@ -1281,6 +1281,7 @@ function SessionPageClient() {
         save: saveStereoUtterance,
         onError: error => { if (stereoInputRef.current?.service === service) { setStereoError(error.message); setStereoListening(false); if (!service.info) setStereoInfo(null); } },
         onPending: count => { if (stereoInputRef.current?.service === service) setStereoPending(count); },
+        onMeasurement: measurement => { if (stereoInputRef.current?.service === service) console.info("[stereo timing]", measurement); },
         onTranscriptPending: (id, item) => { if (stereoInputRef.current?.service === service) updateStereoPendingTranscript(id, item); },
         onProcessedMeter: meter => { if (stereoInputRef.current?.service === service) setStereoProcessedMeter(meter); },
         onMeter: meter => { if (stereoInputRef.current?.service === service) setStereoMeter(meter); },
