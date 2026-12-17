@@ -71,33 +71,31 @@ export type SingleMicInputService = {
   startVoiceInput: (options?: SingleMicInputStartOptions | null) => Promise<void>;
   stopVoiceInput: () => void;
   startCapture: (speaker: StereoSpeaker) => void;
-  stopCapture: () => void;
+  stopCapture: () => Promise<void>;
   onChunk: (callback: SingleMicChunkCallback) => () => void;
   onLevel: (callback: SingleMicLevelCallback) => () => void;
   isRunning: () => boolean;
   isCapturing: () => boolean;
 };
 
-export async function loadAudioInputs() {
-  if (!navigator.mediaDevices?.getUserMedia) {
+export async function loadAudioInputs(options: { requestPermission?: boolean } = {}) {
+  if (!navigator.mediaDevices?.enumerateDevices) {
     throw new Error("audio input is not available in this browser");
   }
 
-  const permissionStream = await navigator.mediaDevices.getUserMedia({
-    audio: true,
-    video: false,
-  });
-
-  for (const track of permissionStream.getTracks()) {
-    track.stop();
+  if (options.requestPermission !== false) {
+    if (!navigator.mediaDevices.getUserMedia) {
+      throw new Error("audio input is not available in this browser");
+    }
+    const permissionStream = await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: false,
+    });
+    for (const track of permissionStream.getTracks()) track.stop();
   }
 
   const devices = await navigator.mediaDevices.enumerateDevices();
-  const audioInputs = devices.filter((device) => device.kind === "audioinput");
-
-  console.log("audioInputs", audioInputs);
-
-  return audioInputs;
+  return devices.filter((device) => device.kind === "audioinput");
 }
 
 export function readSavedAudioInputConfig(): AudioInputStartOptions | null {
@@ -156,6 +154,8 @@ export function createSingleMicInputService(): SingleMicInputService {
   let chunkStartedAt = 0;
   let activeSpeaker: StereoSpeaker = "A";
   let activeMimeType = "";
+  let captureStopped: Promise<void> = Promise.resolve();
+  let resolveCaptureStopped: (() => void) | null = null;
   const chunkCallbacks = new Set<SingleMicChunkCallback>();
   const levelCallbacks = new Set<SingleMicLevelCallback>();
 
@@ -179,6 +179,7 @@ export function createSingleMicInputService(): SingleMicInputService {
       ? new MediaStream(options.stream.getAudioTracks().map((track) => track.clone()))
       : await startSingleMicStream(options?.deviceId || "");
     const track = stream.getAudioTracks()[0];
+    for (const audioTrack of stream.getAudioTracks()) audioTrack.enabled = false;
     console.log("single mic settings:", track?.getSettings());
 
     const context = new AudioContextClass();
@@ -208,19 +209,19 @@ export function createSingleMicInputService(): SingleMicInputService {
       const blob = new Blob(chunks, { type: mimeType || chunks[0]?.type });
       chunks = [];
 
-      if (blob.size < 512 || !chunkStartedAt) return;
-
-      chunkCallbacks.forEach((callback) =>
-        callback({
-          speaker: activeSpeaker,
-          blob,
-          mimeType: activeMimeType,
-          startedAt: chunkStartedAt,
-          endedAt,
-          sequence: ++sequence,
-        }),
-      );
+      const startedAt = chunkStartedAt;
       chunkStartedAt = 0;
+      try {
+        if (blob.size >= 512 && startedAt) {
+          chunkCallbacks.forEach((callback) => callback({
+            speaker: activeSpeaker, blob, mimeType: activeMimeType,
+            startedAt, endedAt, sequence: ++sequence,
+          }));
+        }
+      } finally {
+        resolveCaptureStopped?.();
+        resolveCaptureStopped = null;
+      }
     };
     recorder.onerror = (event) => {
       console.warn("single mic recorder error", event);
@@ -247,22 +248,36 @@ export function createSingleMicInputService(): SingleMicInputService {
   }
 
   function startCapture(speaker: StereoSpeaker) {
-    if (!handle || handle.recorder.state !== "inactive") return;
+    if (!handle || handle.recorder.state !== "inactive" || resolveCaptureStopped) return;
 
     chunks = [];
     activeSpeaker = speaker;
     chunkStartedAt = Date.now();
-    handle.recorder.start();
+    captureStopped = new Promise<void>((resolve) => { resolveCaptureStopped = resolve; });
+    for (const track of handle.stream.getAudioTracks()) track.enabled = true;
+    try {
+      handle.recorder.start();
+    } catch (error) {
+      for (const track of handle.stream.getAudioTracks()) track.enabled = false;
+      resolveCaptureStopped?.();
+      resolveCaptureStopped = null;
+      chunkStartedAt = 0;
+      throw error;
+    }
   }
 
   function stopCapture() {
-    if (!handle || handle.recorder.state !== "recording") return;
+    if (!handle || handle.recorder.state !== "recording") return captureStopped;
 
     try {
       handle.recorder.stop();
     } catch {
-      // Recorder may already be stopping after a device disconnect.
+      resolveCaptureStopped?.();
+      resolveCaptureStopped = null;
+    } finally {
+      for (const track of handle.stream.getAudioTracks()) track.enabled = false;
     }
+    return captureStopped;
   }
 
   function stopVoiceInput() {

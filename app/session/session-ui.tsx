@@ -15,6 +15,7 @@ export type PromptPanelState = {
   body: string;
   tone: PromptTone;
   hints?: string[];
+  topicIntroduction?: string;
 };
 
 export type LiveTranscriptLike = {
@@ -62,6 +63,10 @@ export type RemoteMicRoleStatusLike = {
   realtimeConnected?: boolean;
   captureState?: "idle" | "listening" | "suppressed" | "reconnecting" | "error";
 };
+
+export function SpeechCredit() {
+  return <p className="mt-4 text-[11px] text-stone-500">音声：VOICEVOX:四国めたん</p>;
+}
 
 export function SessionShell(props: {
   topDetails?: ReactNode;
@@ -132,6 +137,7 @@ export function SessionShell(props: {
         </div>
         </div>
         {props.rightPanel ? <aside aria-label="接続とセッションの状況" className="mt-5 grid gap-3 lg:grid-cols-2">{props.rightPanel}</aside> : null}
+        <SpeechCredit />
       </div>
     </main>
   );
@@ -144,6 +150,7 @@ export function PromptPanel(props: {
   topicCount: number;
   aiSpeechActive: boolean;
   topicAccessory?: ReactNode;
+  topicIntroduction?: string;
 }) {
   const toneClass =
     props.prompt?.tone === "error"
@@ -169,7 +176,7 @@ export function PromptPanel(props: {
     ? "\n"
     : props.prompt?.tone === "question" ? "\n\n" : null;
   const introductionEnd = introductionSeparator ? mainText.indexOf(introductionSeparator) : -1;
-  const introduction = introductionEnd >= 0 ? mainText.slice(0, introductionEnd) : null;
+  const introduction = props.topicIntroduction ?? props.prompt?.topicIntroduction ?? (introductionEnd >= 0 ? mainText.slice(0, introductionEnd) : null);
   const questionText = introductionEnd >= 0
     ? mainText.slice(introductionEnd + introductionSeparator!.length)
     : mainText;
@@ -199,7 +206,8 @@ export function PromptPanel(props: {
         ) : null}
         {isQuestion ? <p className="book-question-label">問いかけ</p> : null}
         {introduction ? <p className="book-introduction">{introduction}</p> : null}
-        <p className="book-question whitespace-pre-wrap break-words text-[22px] font-bold leading-relaxed text-stone-950">
+        <p className="text-[11px] text-stone-500">読み上げはAIが生成した音声です。</p>
+        <p aria-live="polite" aria-atomic="true" className="book-question whitespace-pre-wrap break-words text-[22px] font-bold leading-relaxed text-stone-950">
           {questionText}
         </p>
         {examples || questionHints.length > 0 ? (
@@ -301,6 +309,7 @@ export function RemoteMicConversationBubble(props: {
 export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLike }) {
   const isSpeakerB = props.transcript.role === "caregiver";
   const isPartial = props.transcript.status === "partial";
+  const isWaiting = isPartial && props.transcript.text === "…";
 
   return (
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
@@ -319,7 +328,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
           >
             {speakerLabel(props.transcript.role)}
           </div>
-          {isPartial ? (
+          {isPartial && !isWaiting ? (
             <div
               className={`rounded-md px-2 py-0.5 text-[10px] font-black ${
                 isSpeakerB
@@ -331,7 +340,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
             </div>
           ) : null}
         </div>
-        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">
+        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug" aria-label={isWaiting ? "音声を認識しています" : undefined}>
           {props.transcript.text}
         </p>
         <time

@@ -1,0 +1,1715 @@
+{
+  "kind": "exploratory_followups_not_final_validation",
+  "notes": [
+    "The high-threshold first run regressed unequal simultaneous speech.",
+    "Shortening the correction, model gain 3, disabling the alternative, and the context profile did not recover the other voice prefix consistently.",
+    "The final change preserves ordinary context unless the added history contains 80ms of quiet candidates. No profile/model-gain change was adopted.",
+    "Other-voice prefix recovery is reported as an observation; all quiet, normal, and simultaneous CER comparisons remain validation gates."
+  ],
+  "reports": {
+    "stereo-prefix-cap400": {
+      "kind": "synthetic_onset_regression_not_hardware_guarantee",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "detection": {
+        "thresholdDb": {
+          "left": -28,
+          "right": -28
+        },
+        "noiseMarginDb": 10,
+        "silenceMs": 1600,
+        "maxDurationMs": 30000
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_original",
+            "indices": [
+              0,
+              null
+            ],
+            "levels": [
+              0.004,
+              0
+            ],
+            "noise": 0.003,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで3本に出かけます",
+                "cer": 0.2,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで3本に出かけます",
+                    "firstFrame": 19200,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "92a6dab5f5cc34f8bbb4daee0a75dd2a44b3dbe880393881c0446bcfe02470aa"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0.04,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "6dbf3b3cf3ff3b3f95563809590360db7033fa7e83ab14b3274f1fdd697eee29"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "quiet_other_voice",
+            "indices": [
+              null,
+              1
+            ],
+            "levels": [
+              0,
+              0.004
+            ],
+            "noise": 0.003,
+            "seed": 31
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "530121214abbf834b82f9bd821a4472e66685550c1e66078cd095f44272ee2be"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 0,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "f7db8e34f266612d8792adc1cc249db65811e7c884fdab89f068feca792bd062"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "indices": [
+              0,
+              1
+            ],
+            "levels": [
+              0.04,
+              0.0045
+            ],
+            "noise": 0.002,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "30d7352af7c7a23f5a754c6539493e2a5028dabd7ef7b91c3343ee518eeea6a2"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "母語は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "母語は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 0,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "6ae32616862a465b7339acb0a16d0bace2050a16c3c121bda2940238d4142787"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "checks": {
+        "originalQuietPrefixRecovered": true,
+        "otherQuietPrefixRecovered": true,
+        "ordinaryRecognitionPcmUnchanged": true,
+        "normalAndSimultaneousNoWorse": false,
+        "noNewFalsePositiveChannels": true
+      },
+      "baselineCoreSha256": "5fd7fec6d958e96214904c7db1e9c69989317caf9d31c2ff8cb72e355ae7c630",
+      "currentCoreSha256": "e5cd5554af920fddffe5d73de5bfa62158f72c874a714a87fd65ea094e1ffab8"
+    },
+    "stereo-prefix-standard-history": {
+      "kind": "synthetic_onset_regression_not_hardware_guarantee",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "detection": {
+        "thresholdDb": {
+          "left": -28,
+          "right": -28
+        },
+        "noiseMarginDb": 10,
+        "silenceMs": 1600,
+        "maxDurationMs": 30000
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_original",
+            "indices": [
+              0,
+              null
+            ],
+            "levels": [
+              0.004,
+              0
+            ],
+            "noise": 0.003,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで3本に出かけます",
+                "cer": 0.2,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで3本に出かけます",
+                    "firstFrame": 19200,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "92a6dab5f5cc34f8bbb4daee0a75dd2a44b3dbe880393881c0446bcfe02470aa"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで散歩に出かけます",
+                "cer": 0.12,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで散歩に出かけます",
+                    "firstFrame": 0,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "3d259db6376868025bc5577f36b12fcf7bc5342c6badd79822854a5e2435c41f"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "quiet_other_voice",
+            "indices": [
+              null,
+              1
+            ],
+            "levels": [
+              0,
+              0.004
+            ],
+            "noise": 0.003,
+            "seed": 31
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "530121214abbf834b82f9bd821a4472e66685550c1e66078cd095f44272ee2be"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 0,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "0952a7b9f98eeee96dcf78af3f5310e124a24388cfe26d694352a9ff05212d5e"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "indices": [
+              0,
+              1
+            ],
+            "levels": [
+              0.04,
+              0.0045
+            ],
+            "noise": 0.002,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "30d7352af7c7a23f5a754c6539493e2a5028dabd7ef7b91c3343ee518eeea6a2"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "保護は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "保護は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 0,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "8efca460273ddc4121606642cf3cf8d2327bd7a62542ca4f67ded85790a1977f"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "checks": {
+        "originalQuietPrefixRecovered": false,
+        "otherQuietPrefixRecovered": false,
+        "ordinaryRecognitionPcmUnchanged": true,
+        "normalAndSimultaneousNoWorse": false,
+        "noNewFalsePositiveChannels": true
+      },
+      "baselineCoreSha256": "5fd7fec6d958e96214904c7db1e9c69989317caf9d31c2ff8cb72e355ae7c630",
+      "currentCoreSha256": "e5cd5554af920fddffe5d73de5bfa62158f72c874a714a87fd65ea094e1ffab8"
+    },
+    "stereo-prefix-history-guard": {
+      "kind": "synthetic_onset_regression_not_hardware_guarantee",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "detection": {
+        "thresholdDb": {
+          "left": -28,
+          "right": -28
+        },
+        "noiseMarginDb": 10,
+        "silenceMs": 1600,
+        "maxDurationMs": 30000
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_original",
+            "indices": [
+              0,
+              null
+            ],
+            "levels": [
+              0.004,
+              0
+            ],
+            "noise": 0.003,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで3本に出かけます",
+                "cer": 0.2,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで3本に出かけます",
+                    "firstFrame": 19200,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "92a6dab5f5cc34f8bbb4daee0a75dd2a44b3dbe880393881c0446bcfe02470aa"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0.04,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "dec2eae6d4223011d49f697d37914b32d7e85360282c6dc45d0078aa96d758b3"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "quiet_other_voice",
+            "indices": [
+              null,
+              1
+            ],
+            "levels": [
+              0,
+              0.004
+            ],
+            "noise": 0.003,
+            "seed": 31
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "530121214abbf834b82f9bd821a4472e66685550c1e66078cd095f44272ee2be"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "e40459bc39992803bbf197ceab55a9ead2057d2c4aae6207aa692a7236d5b192"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "indices": [
+              0,
+              1
+            ],
+            "levels": [
+              0.04,
+              0.0045
+            ],
+            "noise": 0.002,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "30d7352af7c7a23f5a754c6539493e2a5028dabd7ef7b91c3343ee518eeea6a2"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "母語は家に戻って家族とお茶を飲みながら 明日の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "母語は家に戻って家族とお茶を飲みながら 明日の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "614ccd44bc8826a8d6b2f97cc9e149b9b821c702711fc081a1a14fecf924a6b9"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "checks": {
+        "originalQuietPrefixRecovered": true,
+        "otherQuietPrefixRecovered": false,
+        "ordinaryRecognitionPcmUnchanged": true,
+        "normalAndSimultaneousNoWorse": true,
+        "noNewFalsePositiveChannels": true
+      },
+      "baselineCoreSha256": "5fd7fec6d958e96214904c7db1e9c69989317caf9d31c2ff8cb72e355ae7c630",
+      "currentCoreSha256": "e5cd5554af920fddffe5d73de5bfa62158f72c874a714a87fd65ea094e1ffab8"
+    },
+    "stereo-prefix-gain3-high": {
+      "kind": "synthetic_onset_regression_not_hardware_guarantee",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "detection": {
+        "thresholdDb": {
+          "left": -28,
+          "right": -28
+        },
+        "noiseMarginDb": 10,
+        "silenceMs": 1600,
+        "maxDurationMs": 30000
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_original",
+            "indices": [
+              0,
+              null
+            ],
+            "levels": [
+              0.004,
+              0
+            ],
+            "noise": 0.003,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで3本に出かけます",
+                "cer": 0.2,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで3本に出かけます",
+                    "firstFrame": 19200,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "92a6dab5f5cc34f8bbb4daee0a75dd2a44b3dbe880393881c0446bcfe02470aa"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0.04,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "3696c20c3060d9eb7dae468809b3df3ddefa99c93d4a6ba46ba904889ff5572f"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "quiet_other_voice",
+            "indices": [
+              null,
+              1
+            ],
+            "levels": [
+              0,
+              0.004
+            ],
+            "noise": 0.003,
+            "seed": 31
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "530121214abbf834b82f9bd821a4472e66685550c1e66078cd095f44272ee2be"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "98d4d86935b08858d1dae51b367b516fd9cb2a65daaf0ce31706c8dfa34aa8a9"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "indices": [
+              0,
+              1
+            ],
+            "levels": [
+              0.04,
+              0.0045
+            ],
+            "noise": 0.002,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "30d7352af7c7a23f5a754c6539493e2a5028dabd7ef7b91c3343ee518eeea6a2"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "母語は家に戻って家族とお茶を飲みながら 明日の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "母語は家に戻って家族とお茶を飲みながら 明日の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "0e53836a831ecb72f18a19abe937231c988d7d8f91b5c04fb4b962fbfbd9c5b7"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "checks": {
+        "originalQuietPrefixRecovered": true,
+        "otherQuietPrefixRecovered": false,
+        "ordinaryRecognitionPcmUnchanged": true,
+        "normalAndSimultaneousNoWorse": true,
+        "noNewFalsePositiveChannels": true
+      },
+      "baselineCoreSha256": "5fd7fec6d958e96214904c7db1e9c69989317caf9d31c2ff8cb72e355ae7c630",
+      "currentCoreSha256": "e5cd5554af920fddffe5d73de5bfa62158f72c874a714a87fd65ea094e1ffab8"
+    },
+    "stereo-onset-context-high": {
+      "kind": "synthetic_onset_regression_not_hardware_guarantee",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "detection": {
+        "thresholdDb": {
+          "left": -28,
+          "right": -28
+        },
+        "noiseMarginDb": 10,
+        "silenceMs": 1600,
+        "maxDurationMs": 30000
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_original",
+            "indices": [
+              0,
+              null
+            ],
+            "levels": [
+              0.004,
+              0
+            ],
+            "noise": 0.003,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで3本に出かけます",
+                "cer": 0.2,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで3本に出かけます",
+                    "firstFrame": 19200,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "92a6dab5f5cc34f8bbb4daee0a75dd2a44b3dbe880393881c0446bcfe02470aa"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は元気が良いので、近くの公園まで散歩に出かけます",
+                "cer": 0.04,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は元気が良いので、近くの公園まで散歩に出かけます",
+                    "firstFrame": 0,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "dec2eae6d4223011d49f697d37914b32d7e85360282c6dc45d0078aa96d758b3"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "quiet_other_voice",
+            "indices": [
+              null,
+              1
+            ],
+            "levels": [
+              0,
+              0.004
+            ],
+            "noise": 0.003,
+            "seed": 31
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "530121214abbf834b82f9bd821a4472e66685550c1e66078cd095f44272ee2be"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら明日の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら明日の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "e40459bc39992803bbf197ceab55a9ead2057d2c4aae6207aa692a7236d5b192"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "indices": [
+              0,
+              1
+            ],
+            "levels": [
+              0.04,
+              0.0045
+            ],
+            "noise": 0.002,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "30d7352af7c7a23f5a754c6539493e2a5028dabd7ef7b91c3343ee518eeea6a2"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "母語は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "母語は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "614ccd44bc8826a8d6b2f97cc9e149b9b821c702711fc081a1a14fecf924a6b9"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "checks": {
+        "originalQuietPrefixRecovered": true,
+        "otherQuietPrefixRecovered": false,
+        "ordinaryRecognitionPcmUnchanged": true,
+        "normalAndSimultaneousNoWorse": true,
+        "noNewFalsePositiveChannels": true
+      },
+      "baselineCoreSha256": "5fd7fec6d958e96214904c7db1e9c69989317caf9d31c2ff8cb72e355ae7c630",
+      "currentCoreSha256": "e5cd5554af920fddffe5d73de5bfa62158f72c874a714a87fd65ea094e1ffab8"
+    },
+    "stereo-onset-duration200-high": {
+      "kind": "synthetic_onset_regression_not_hardware_guarantee",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "detection": {
+        "thresholdDb": {
+          "left": -28,
+          "right": -28
+        },
+        "noiseMarginDb": 10,
+        "silenceMs": 1600,
+        "maxDurationMs": 30000
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_original",
+            "indices": [
+              0,
+              null
+            ],
+            "levels": [
+              0.004,
+              0
+            ],
+            "noise": 0.003,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "天気が良いので、近くの公園まで3本に出かけます",
+                "cer": 0.2,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "天気が良いので、近くの公園まで3本に出かけます",
+                    "firstFrame": 19200,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "92a6dab5f5cc34f8bbb4daee0a75dd2a44b3dbe880393881c0446bcfe02470aa"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0.04,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は元気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 290880,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "dbd741069838c79dfe74d097dda054a33bed346906e512366008e1aa7d077296"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "quiet_other_voice",
+            "indices": [
+              null,
+              1
+            ],
+            "levels": [
+              0,
+              0.004
+            ],
+            "noise": 0.003,
+            "seed": 31
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "530121214abbf834b82f9bd821a4472e66685550c1e66078cd095f44272ee2be"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "",
+                "text": "",
+                "cer": null,
+                "falsePositive": false,
+                "segments": []
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                "cer": 0.13333333333333333,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "ボボは家に戻って家族とお茶を飲みながら、下の予定を相談します。",
+                    "firstFrame": 1920,
+                    "endFrame": 304320,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "20673a4261af1e85eb346de0ea6847e9a8a99880cc698f96295b1e26ac02fe65"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "indices": [
+              0,
+              1
+            ],
+            "levels": [
+              0.04,
+              0.0045
+            ],
+            "noise": 0.002,
+            "seed": 17
+          },
+          "results": {
+            "before": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "午後は家に戻って家族とお茶を飲みながら下の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "30d7352af7c7a23f5a754c6539493e2a5028dabd7ef7b91c3343ee518eeea6a2"
+                  }
+                ]
+              }
+            ],
+            "after": [
+              {
+                "channel": "left",
+                "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                "cer": 0,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "left",
+                    "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+                    "firstFrame": 0,
+                    "endFrame": 295680,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": false,
+                    "wavSha256": "c1fe3f7d78aa07b882d3d299b651c19b519769c99946da81b9f8731f5300041e"
+                  }
+                ]
+              },
+              {
+                "channel": "right",
+                "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+                "text": "母語は家に戻って家族とお茶を飲みながら 明日の予定を相談します",
+                "cer": 0.06666666666666667,
+                "falsePositive": false,
+                "segments": [
+                  {
+                    "channel": "right",
+                    "text": "母語は家に戻って家族とお茶を飲みながら 明日の予定を相談します",
+                    "firstFrame": 1920,
+                    "endFrame": 305280,
+                    "provider": "local-whisper",
+                    "model": "small",
+                    "onsetEnhanced": true,
+                    "wavSha256": "e6e0110da212fc10fde5a6781b86226be57514685d395ba71281c68925e20758"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "checks": {
+        "originalQuietPrefixRecovered": true,
+        "otherQuietPrefixRecovered": false,
+        "ordinaryRecognitionPcmUnchanged": true,
+        "normalAndSimultaneousNoWorse": true,
+        "noNewFalsePositiveChannels": true
+      },
+      "baselineCoreSha256": "5fd7fec6d958e96214904c7db1e9c69989317caf9d31c2ff8cb72e355ae7c630",
+      "currentCoreSha256": "e5cd5554af920fddffe5d73de5bfa62158f72c874a714a87fd65ea094e1ffab8"
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { prisma } from "../../../../../lib/prisma";
 import { getFixedRemoteMicActiveSession } from "../../../../../lib/remote-mic/active-session-db";
 import { parseRemoteMicRole } from "../../../../../lib/remote-mic/config";
 import { UTTERANCE_ANALYSIS_VERSION } from "../../../../../lib/server/utterance-metadata";
+import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../../../lib/server/conversation-write";
 import {
   createUtteranceTiming,
   pickUtteranceTimingBase,
@@ -40,6 +41,7 @@ type FinalTranscriptRequest = {
   finalizedAt?: string;
   eventId?: string;
   model?: string | null;
+  provider: "local-whisper" | "openai-realtime";
   blockedAtCapture: boolean;
   aiPlaybackIdAtCapture?: string | null;
 };
@@ -160,6 +162,7 @@ export async function POST(request: Request) {
       });
     });
   } catch (error) {
+    if (error instanceof ConversationWriteError) return NextResponse.json({ error: error.message }, { status: error.status });
     if (isUniqueConstraintError(error)) {
       if (parsedRequest) {
         const existing = await findExistingRealtimeUtterance(parsedRequest);
@@ -265,6 +268,7 @@ function parseFinalTranscriptRequest(body: Record<string, unknown> | null):
       finalizedAt,
       eventId: optionalString(body?.eventId),
       model: optionalString(body?.model) ?? null,
+      provider: body?.provider === "local-whisper" ? "local-whisper" : "openai-realtime",
       blockedAtCapture: body.blockedAtCapture,
       aiPlaybackIdAtCapture: optionalString(body?.aiPlaybackIdAtCapture) ?? null,
     },
@@ -310,30 +314,33 @@ async function createRealtimeUtterance(
   },
 ) {
   try {
-    return await prisma.sessionUtterance.create({
-      data: {
-        sessionId: input.sessionId,
-        participantCode: context.participantCode,
-        speaker: input.role,
-        text: input.text,
-        source: `remote_realtime:${input.streamId}:${input.transcriptId}`,
-        topicId: context.topicId,
-        topicIndex: context.topicIndex,
-        sourceGroupId: input.transcriptId,
-        asrProvider: "openai-realtime",
-        asrModel: input.model,
-        remoteStreamId: input.streamId,
-        remoteTranscriptId: input.transcriptId,
-        captureEpoch: input.captureEpoch,
-        capturedDuringAiSpeech:
-          input.blockedAtCapture || Boolean(input.aiPlaybackIdAtCapture),
-        aiPlaybackIdAtCapture: input.aiPlaybackIdAtCapture,
-        firstPartialAt: parseDate(input.firstPartialAt),
-        finalizedAt: parseDate(input.finalizedAt),
-        startMs: context.timing.startMs,
-        endMs: context.timing.endMs,
-        analysisVersion: UTTERANCE_ANALYSIS_VERSION,
-      },
+    return await withConversationLock(input.sessionId, async tx => {
+      await assertConversationOpen(tx, input.sessionId);
+      return tx.sessionUtterance.create({
+        data: {
+          sessionId: input.sessionId,
+          participantCode: context.participantCode,
+          speaker: input.role,
+          text: input.text,
+          source: `remote_realtime:${input.streamId}:${input.transcriptId}`,
+          topicId: context.topicId,
+          topicIndex: context.topicIndex,
+          sourceGroupId: input.transcriptId,
+          asrProvider: input.provider,
+          asrModel: input.model,
+          remoteStreamId: input.streamId,
+          remoteTranscriptId: input.transcriptId,
+          captureEpoch: input.captureEpoch,
+          capturedDuringAiSpeech:
+            input.blockedAtCapture || Boolean(input.aiPlaybackIdAtCapture),
+          aiPlaybackIdAtCapture: input.aiPlaybackIdAtCapture,
+          firstPartialAt: parseDate(input.firstPartialAt),
+          finalizedAt: parseDate(input.finalizedAt),
+          startMs: context.timing.startMs,
+          endMs: context.timing.endMs,
+          analysisVersion: UTTERANCE_ANALYSIS_VERSION,
+        },
+      });
     });
   } catch (error) {
     if (isUniqueConstraintError(error)) {
@@ -477,11 +484,9 @@ function isLikelySameTranscript(normalizedText: string, candidateText: string) {
     return false;
   }
 
-  return (
-    normalizedText === normalizedCandidate ||
-    normalizedText.includes(normalizedCandidate) ||
-    normalizedCandidate.includes(normalizedText)
-  );
+  // A matching fragment can be a quoted answer followed by a clarification or refusal.
+  // Only suppress an identical normalized transcript from the other microphone.
+  return normalizedText === normalizedCandidate;
 }
 
 function normalizeTranscriptForCrosstalk(value: string) {

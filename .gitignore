@@ -9,3 +9,13 @@ repomix-output.xml
 *.stt
 *.meta
 logs/*.json
+
+# Local speech models, build tools and binaries
+.local-stt/
+
+# Local engine installation and service logs
+.local-voicevox/
+.local-runtime/
+
+# Generated, pinned local RNNoise browser assets
+public/vendor/rnnoise/

@@ -29,6 +29,7 @@ model Session {
   aiSpeechState           AISpeechState?
   slotProcessingStates    SlotProcessingState[]
   remoteMicActiveSessions RemoteMicActiveSession[]
+  remoteMicTranscriptDrain RemoteMicTranscriptDrain?
   remoteMicRoleStates     RemoteMicRoleState[]
   subSlotStates           SlotSubState[]
   slotStates              SlotState[]
@@ -270,6 +271,17 @@ model RemoteMicActiveSession {
   @@index([sessionId])
   @@index([updatedAt])
   @@map("remote_mic_active_sessions")
+}
+
+model RemoteMicTranscriptDrain {
+  sessionId        String   @id @map("session_id")
+  requestId        String   @map("request_id")
+  expiresAt        DateTime @map("expires_at")
+  elderPending     Boolean  @map("elder_pending")
+  caregiverPending Boolean  @map("caregiver_pending")
+  session          Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("remote_mic_transcript_drains")
 }
 
 model RemoteMicRoleState {

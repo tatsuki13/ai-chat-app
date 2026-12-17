@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { normalizeConversationSpeaker } from "../../../../lib/acp-mvp";
 import { resetSlotProcessingAfterUtteranceChange } from "../../../../lib/acp-store";
 import { prisma } from "../../../../lib/prisma";
+import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../../lib/server/conversation-write";
 
 export const runtime = "nodejs";
 
@@ -26,12 +27,17 @@ export async function PATCH(request: Request, context: RouteContext) {
       );
     }
 
-    const utterance = await prisma.sessionUtterance.update({
-      where: { id },
-      data: {
-        speaker,
-        text,
-      },
+    const target = await prisma.sessionUtterance.findUnique({ where: { id }, select: { sessionId: true } });
+    if (!target) return NextResponse.json({ error: "Utterance not found" }, { status: 404 });
+    const utterance = await withConversationLock(target.sessionId, async tx => {
+      await assertConversationOpen(tx, target.sessionId);
+      return tx.sessionUtterance.update({
+        where: { id },
+        data: {
+          speaker,
+          text,
+        },
+      });
     });
     await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id]);
 
@@ -52,8 +58,8 @@ export async function PATCH(request: Request, context: RouteContext) {
     console.error("Failed to update utterance", error);
 
     return NextResponse.json(
-      { error: "Failed to update utterance" },
-      { status: 500 },
+      { error: error instanceof ConversationWriteError ? error.message : "Failed to update utterance" },
+      { status: error instanceof ConversationWriteError ? error.status : 500 },
     );
   }
 }
@@ -73,8 +79,9 @@ export async function DELETE(_request: Request, context: RouteContext) {
       return NextResponse.json({ error: "Utterance not found" }, { status: 404 });
     }
 
-    await prisma.sessionUtterance.delete({
-      where: { id },
+    await withConversationLock(utterance.sessionId, async tx => {
+      await assertConversationOpen(tx, utterance.sessionId);
+      return tx.sessionUtterance.delete({ where: { id } });
     });
     await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id]);
 
@@ -83,8 +90,8 @@ export async function DELETE(_request: Request, context: RouteContext) {
     console.error("Failed to delete utterance", error);
 
     return NextResponse.json(
-      { error: "Failed to delete utterance" },
-      { status: 500 },
+      { error: error instanceof ConversationWriteError ? error.message : "Failed to delete utterance" },
+      { status: error instanceof ConversationWriteError ? error.status : 500 },
     );
   }
 }

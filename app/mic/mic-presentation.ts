@@ -10,6 +10,7 @@ export type MicPageState = {
   checkingEnvironment: boolean;
   hasSession: boolean;
   dialogueStarted: boolean;
+  captureDraining?: boolean;
 };
 
 export function getMicPresentation(state: MicPageState) {
@@ -50,12 +51,15 @@ export function getMicPresentation(state: MicPageState) {
     return {
       ...base,
       title: stage === "permission" ? "マイクの許可を待っています"
-        : stage === "pc" ? "PCに接続を知らせています" : "音声サービスに接続しています",
+        : stage === "pc" ? "PCに接続を知らせています" : "PCの文字起こしに接続しています",
       detail: stage === "permission" ? "マイクの利用を確認する画面が出たら「許可」を選んでください。" : "このまま少しお待ちください。",
       tone: "pending",
     };
   }
   if (state.micState === "streaming" && state.transportConnected) {
+    if (state.captureDraining) {
+      return { ...base, title: "音声入力は一時停止中", detail: "PCで直前の発話を確認しています。音声入力は自動で再開します。", tone: "paused" };
+    }
     if (["suppressing", "suppressed", "resuming"].includes(state.micPhase)) {
       return { ...base, title: "接続完了・音声入力は一時停止中", detail: "AIの読み上げが終わると、音声入力は自動で再開します。", tone: "paused" };
     }

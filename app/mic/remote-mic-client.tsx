@@ -1,10 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchJsonResponse } from "../../lib/client/fetch-json";
 import "./microphone.css";
 import { getMicPresentation } from "./mic-presentation";
-import { acquireMicStream, assertMicAttemptActive, isRealtimeTransportReady, waitForRealtimeTransportReady } from "../../lib/remote-mic/connection-readiness";
+import { acquireMicStream, assertMicAttemptActive } from "../../lib/remote-mic/connection-readiness";
+import { LocalAudioCapture, createMicId, encodePcmWav } from "../../lib/remote-mic/local-audio";
+import { LocalTranscriptionQueue, type LocalTranscriptionJob, type LocalTranscriptionResult } from "../../lib/remote-mic/local-transcription-queue";
 import type { RemoteMicRealtimeEvent } from "../../lib/remote-mic/control-events";
+import { acknowledgeTranscriptDrain, readTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 
 type RemoteMicRole = "elder" | "caregiver";
 type MicState = "idle" | "requesting" | "streaming" | "stopping";
@@ -24,29 +28,16 @@ type RemoteMicCaptureState =
   | "suppressed"
   | "reconnecting"
   | "error";
-type ReconnectReason =
-  | "peer_failed"
-  | "peer_closed"
-  | "peer_disconnected_timeout"
-  | "data_channel_closed"
-  | "data_channel_error"
-  | "track_ended"
-  | "audio_graph_restore_failed";
+type ReconnectReason = "audio_capture_unavailable" | "local_service_unavailable";
 type RemoteMicSession = {
   sessionId: string;
   role: RemoteMicRole;
   participantCode: string | null;
   dialogueStartedAt: string | null;
 };
-type RealtimeEvent = {
-  type?: string;
-  event_id?: string;
-  item_id?: string;
-  item?: { id?: string };
-  delta?: string;
-  transcript?: string;
-};
 type PendingFinalTranscript = {
+  session: RemoteMicSession;
+  model: string;
   streamId: string;
   transcriptId: string;
   captureEpoch: number;
@@ -71,7 +62,7 @@ type AiSpeechStateResponse = {
     releaseAfter?: string | null;
   } | null;
 };
-type RealtimeTranscriptSaveResponse = {
+type FinalTranscriptSaveResponse = {
   ok?: boolean;
   outcome?: "created" | "existing" | "skipped";
   reason?: string;
@@ -81,16 +72,15 @@ type RealtimeTranscriptSaveResponse = {
   };
 };
 
-const CLIENT_VERSION = "remote-mic-client-2026-09-04-openai-realtime";
+const CLIENT_VERSION = "remote-mic-client-2026-12-local-whisper-recovery";
 const SESSION_CHECK_TIMEOUT_MS = 8_000;
-const REALTIME_CONNECT_TIMEOUT_MS = 20_000;
+const LOCAL_CONNECT_TIMEOUT_MS = 20_000;
 const HEARTBEAT_MS = 15_000;
+const ACTIVE_SESSION_POLL_MS = 3_000;
 const AI_SPEECH_STATE_POLL_MS = 1_000;
-const PARTIAL_BROADCAST_INTERVAL_MS = 75;
 const FINAL_SAVE_RETRY_MS = 2000;
 const FINAL_SAVE_TIMEOUT_MS = 5_000;
 const MAX_FINAL_SAVE_RETRY_COUNT = 5;
-const PEER_DISCONNECTED_GRACE_MS = 3_000;
 const RECONNECT_BACKOFF_MS = [500, 1000, 2000, 4000, 8000] as const;
 
 export default function RemoteMicClient(props: {
@@ -104,7 +94,7 @@ export default function RemoteMicClient(props: {
   const [connectionStage, setConnectionStage] = useState<"idle" | "permission" | "audio" | "pc">("idle");
   const [secureContext, setSecureContext] = useState(false);
   const [mediaSupported, setMediaSupported] = useState(false);
-  const [webrtcSupported, setWebrtcSupported] = useState(false);
+  const [audioSupported, setAudioSupported] = useState(false);
   const [permissionLabel, setPermissionLabel] = useState("未確認");
   const [serverLabel, setServerLabel] = useState("確認中");
   const [connectionLabel, setConnectionLabel] = useState("未接続");
@@ -123,14 +113,18 @@ export default function RemoteMicClient(props: {
   const captureGainNodeRef = useRef<GainNode | null>(null);
   const destinationNodeRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const outgoingTrackRef = useRef<MediaStreamTrack | null>(null);
-  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
-  const dataChannelRef = useRef<RTCDataChannel | null>(null);
+  const localCaptureRef = useRef<LocalAudioCapture | null>(null);
+  const localQueueRef = useRef<LocalTranscriptionQueue | null>(null);
+  const [pendingAudioCount, setPendingAudioCount] = useState(0);
+  const [pendingFinalCount, setPendingFinalCount] = useState(0);
+  const [captureDraining, setCaptureDraining] = useState(false);
   const levelStopRef = useRef<(() => void) | null>(null);
   const recordingActiveRef = useRef(false);
   const startInFlightRef = useRef(false);
   const connectionAttemptRef = useRef<AbortController | null>(null);
   const connectionReadyRef = useRef(false);
   const sessionLookupRef = useRef(0);
+  const sessionLookupInFlightRef = useRef(false);
   const initializedSessionRef = useRef("");
   const micStateWritesRef = useRef<Promise<void>>(Promise.resolve());
   const remoteMicRef = useRef<RemoteMicSession | null>(null);
@@ -139,7 +133,7 @@ export default function RemoteMicClient(props: {
   const micPreparedRef = useRef(false);
   const streamIdRef = useRef("");
   const captureEpochRef = useRef(0);
-  const realtimeModelRef = useRef("");
+  const localModelRef = useRef("");
   const partialTextByTranscriptRef = useRef<Map<string, string>>(new Map());
   const speechStartedAtByTranscriptRef = useRef<Map<string, number>>(new Map());
   const firstDeltaAtByTranscriptRef = useRef<Map<string, number>>(new Map());
@@ -160,14 +154,18 @@ export default function RemoteMicClient(props: {
   const pendingFinalByTranscriptRef = useRef<Map<string, PendingFinalTranscript>>(
     new Map(),
   );
+  const finalSaveInFlightRef = useRef(new Set<string>());
   const captureBlockedRef = useRef(false);
+  const transcriptDrainRef = useRef<{ sessionId: string; requestId: string; acknowledged: boolean } | null>(null);
+  const drainCheckRef = useRef<{ sessionId: string; promise: Promise<void> } | null>(null);
+  const stoppedWithPendingRef = useRef<string | null>(null);
+  const stopNotificationTimerRef = useRef<number | null>(null);
   const manuallyStoppedRef = useRef(false);
   const fullyStoppedRef = useRef(false);
   const sessionEndedRef = useRef(false);
   const reconnectInFlightRef = useRef(false);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
-  const peerDisconnectedTimerRef = useRef<number | null>(null);
   const connectionGenerationRef = useRef(0);
   const micPhaseRef = useRef<MicPhase>("disconnected");
   const aiSpeechReleaseTimerRef = useRef<number | null>(null);
@@ -188,10 +186,11 @@ export default function RemoteMicClient(props: {
     connectionStage,
     permissionDenied: permissionLabel === "拒否",
     hasError: Boolean(error),
-    environmentIssue: openUrlLabel !== "確認中" && (!secureContext || !mediaSupported || !webrtcSupported || Boolean(helpText)),
+    environmentIssue: openUrlLabel !== "確認中" && (!secureContext || !mediaSupported || !audioSupported || Boolean(helpText)),
     checkingEnvironment: openUrlLabel === "確認中",
     hasSession: Boolean(remoteMic),
     dialogueStarted: Boolean(remoteMic?.dialogueStartedAt),
+    captureDraining,
   });
 
   useEffect(() => {
@@ -202,8 +201,19 @@ export default function RemoteMicClient(props: {
     latestAiSpeechRevisionRef.current = 0;
     activeAiSpeechPlaybackIdRef.current = null;
     captureBlockedRef.current = false;
+    transcriptDrainRef.current = null;
+    setCaptureDraining(false);
     clearAiSpeechReleaseTimer();
   }, [remoteMic?.sessionId]);
+
+  useEffect(() => {
+    if (!remoteMic) return;
+    // Idle and failed connections must also acknowledge when no speech remains.
+    const check = () => { void syncTranscriptDrain(remoteMic).catch(() => undefined); };
+    check();
+    const timer = window.setInterval(check, AI_SPEECH_STATE_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [remoteMic?.sessionId, remoteMic?.role, micState]);
 
   useEffect(() => {
     fixedRoleRef.current = fixedRole;
@@ -224,25 +234,25 @@ export default function RemoteMicClient(props: {
   useEffect(() => {
     const nextSecureContext = window.isSecureContext;
     const nextMediaSupported = Boolean(navigator.mediaDevices?.getUserMedia);
-    const nextWebrtcSupported = typeof RTCPeerConnection !== "undefined";
+    const nextAudioSupported = Boolean(getAudioContextClass());
 
     setSecureContext(nextSecureContext);
     setMediaSupported(nextMediaSupported);
-    setWebrtcSupported(nextWebrtcSupported);
+    setAudioSupported(nextAudioSupported);
     setOpenUrlLabel(`${window.location.protocol}//${window.location.host}`);
     setBrowserLabel(getBrowserLabel(navigator.userAgent));
     console.info("[remote-mic client]", { version: CLIENT_VERSION });
 
     const maybeHttpsUrl = getHttpsUrl(window.location.href);
     setHttpsUrl(maybeHttpsUrl);
-    if (!isHttpsTsNetUrl(window.location.href)) {
+    if (!nextSecureContext) {
       setHelpText(getInsecureContextHelp());
       if (maybeHttpsUrl) {
         window.setTimeout(() => window.location.replace(maybeHttpsUrl), 800);
       }
-    } else if (!nextMediaSupported || !nextWebrtcSupported) {
+    } else if (!nextMediaSupported || !nextAudioSupported) {
       setHelpText(
-        "このブラウザではRealtime音声入力を利用できません。ChromeまたはSafariで固定マイクURLを開いてください。",
+        "このブラウザでは音声入力を利用できません。ChromeまたはSafariで固定マイクURLを開いてください。",
       );
     }
 
@@ -252,6 +262,8 @@ export default function RemoteMicClient(props: {
 
     return () => {
       void stop(false);
+      localQueueRef.current?.dispose();
+      localQueueRef.current = null;
     };
   }, [props.initialRole]);
 
@@ -277,9 +289,11 @@ export default function RemoteMicClient(props: {
     if (!remoteMic || micState !== "streaming") return;
 
     let disposed = false;
+    let checking = false;
+    let lastReadinessCheckAt = Date.now();
     const timerId = window.setInterval(() => {
-      if (!fixedRole) return;
-
+      if (!fixedRole || checking) return;
+      checking = true;
       void fetchCurrentSession(fixedRole)
         .then(async (data) => {
           if (disposed || micStateRef.current !== "streaming") return;
@@ -304,21 +318,24 @@ export default function RemoteMicClient(props: {
           setRemoteMic((current) => current?.sessionId === data.active?.sessionId
             ? { ...current, participantCode: data.active.participantCode, dialogueStartedAt: data.active.dialogueStartedAt }
             : current);
-          if (!connectionReadyRef.current && !reconnectInFlightRef.current) await restoreTransportReadiness();
+          if (Date.now() - lastReadinessCheckAt >= HEARTBEAT_MS && !reconnectInFlightRef.current && micPhaseRef.current !== "error") {
+            lastReadinessCheckAt = Date.now();
+            await restoreTransportReadiness();
+          }
         })
         .catch(() => {
           if (disposed || micStateRef.current !== "streaming") return;
           setConnectionReadyValue(false);
           setConnectionLabel("PCの接続を確認中");
           setServerLabel("PCとの通信が不安定です");
-        });
-    }, HEARTBEAT_MS);
+        }).finally(() => { checking = false; });
+    }, ACTIVE_SESSION_POLL_MS);
 
     return () => {
       disposed = true;
       window.clearInterval(timerId);
     };
-  }, [fixedRole, remoteMic, micState]);
+  }, [fixedRole, remoteMic?.sessionId, micState]);
 
   useEffect(() => {
     if (!remoteMic?.sessionId) return;
@@ -347,9 +364,11 @@ export default function RemoteMicClient(props: {
     if (!remoteMic?.sessionId || micState !== "streaming") return;
 
     let stopped = false;
+    let polling = false;
     async function pollAiSpeechState() {
       const current = remoteMicRef.current;
-      if (!current || stopped || micStateRef.current !== "streaming") return;
+      if (!current || stopped || polling || micStateRef.current !== "streaming") return;
+      polling = true;
 
       const data = await fetchAiSpeechState(current.sessionId).catch((error) => {
         console.warn("[remote-mic ai speech poll failed]", {
@@ -359,6 +378,8 @@ export default function RemoteMicClient(props: {
         });
         return null;
       });
+      polling = false;
+      if (stopped || remoteMicRef.current?.sessionId !== current.sessionId) return;
       const state = data?.state;
       const revision =
         typeof state?.revision === "number" && Number.isFinite(state.revision)
@@ -412,6 +433,7 @@ export default function RemoteMicClient(props: {
   }
 
   function beginConnectionAttempt() {
+    clearStopNotificationTimer();
     connectionAttemptRef.current?.abort();
     const controller = new AbortController();
     connectionAttemptRef.current = controller;
@@ -450,10 +472,6 @@ export default function RemoteMicClient(props: {
     if (reconnectTimerRef.current !== null) {
       window.clearTimeout(reconnectTimerRef.current);
       reconnectTimerRef.current = null;
-    }
-    if (peerDisconnectedTimerRef.current !== null) {
-      window.clearTimeout(peerDisconnectedTimerRef.current);
-      peerDisconnectedTimerRef.current = null;
     }
   }
 
@@ -501,13 +519,19 @@ export default function RemoteMicClient(props: {
     >,
   ) {
     if (!event.playbackId) return;
+    const generation = connectionGenerationRef.current;
+    const isCurrentConnection = () =>
+      generation === connectionGenerationRef.current &&
+      remoteMicRef.current?.sessionId === event.sessionId &&
+      latestAiSpeechRevisionRef.current === event.revision &&
+      !manuallyStoppedRef.current && !fullyStoppedRef.current && !sessionEndedRef.current;
+    const isCurrentSuppression = () => isCurrentConnection() && activeAiSpeechPlaybackIdRef.current === event.playbackId;
+    if (!isCurrentConnection()) return;
     clearAiSpeechReleaseTimer();
     activeAiSpeechPlaybackIdRef.current = event.playbackId;
     captureBlockedRef.current = true;
-    discardLiveTranscripts("ai_speech_started");
-    clearTranscriptState();
-
-    const gainSuppressed = await setCaptureGain(0);
+    const gainSuppressed = await setCaptureGain(0, isCurrentSuppression);
+    if (!isCurrentSuppression()) return;
     if (!gainSuppressed) {
       console.warn("[remote-mic ai speech suppress failed]", {
         sessionId: event.sessionId,
@@ -528,6 +552,7 @@ export default function RemoteMicClient(props: {
       }
       return;
     }
+    if (micPhaseRef.current === "error") return;
     setAiSpeechLabel("AI読み上げ中・認識一時停止");
     if (micStateRef.current === "streaming" || micStateRef.current === "requesting") {
       setMicPhaseValue("suppressed");
@@ -558,21 +583,30 @@ export default function RemoteMicClient(props: {
       RemoteMicRealtimeEvent,
       { type: "ai_speech_snapshot" | "ai_speech_started" | "ai_speech_ended" }
     >,
+    retryDelayMs = 0,
   ) {
     const playbackId = event.playbackId ?? activeAiSpeechPlaybackIdRef.current;
     if (!playbackId) return;
-    clearAiSpeechReleaseTimer();
     if (
       activeAiSpeechPlaybackIdRef.current &&
       activeAiSpeechPlaybackIdRef.current !== playbackId
     ) {
       return;
     }
+    const generation = connectionGenerationRef.current;
+    const isCurrentRelease = () =>
+      event.revision === latestAiSpeechRevisionRef.current &&
+      generation === connectionGenerationRef.current &&
+      remoteMicRef.current?.sessionId === event.sessionId &&
+      (!activeAiSpeechPlaybackIdRef.current || activeAiSpeechPlaybackIdRef.current === playbackId) &&
+      !manuallyStoppedRef.current && !fullyStoppedRef.current && !sessionEndedRef.current;
+    if (!isCurrentRelease()) return;
+    clearAiSpeechReleaseTimer();
     const releaseAfter = event.releaseAfter ?? null;
     const releaseAt = releaseAfter ? new Date(releaseAfter).getTime() : Date.now();
     const delayMs = Number.isFinite(releaseAt)
-      ? Math.max(0, releaseAt - Date.now())
-      : 0;
+      ? Math.max(retryDelayMs, releaseAt - Date.now())
+      : retryDelayMs;
 
     if (delayMs > 0 && micStateRef.current === "streaming") {
       setMicPhaseValue("resuming");
@@ -581,87 +615,86 @@ export default function RemoteMicClient(props: {
 
     aiSpeechReleaseTimerRef.current = window.setTimeout(() => {
       void (async () => {
-      aiSpeechReleaseTimerRef.current = null;
-      if (event.revision < latestAiSpeechRevisionRef.current) return;
-      if (
-        activeAiSpeechPlaybackIdRef.current &&
-        activeAiSpeechPlaybackIdRef.current !== playbackId
-      ) {
-        return;
-      }
-      if (manuallyStoppedRef.current || fullyStoppedRef.current || sessionEndedRef.current) {
-        return;
-      }
-      const currentState = await fetchAiSpeechState(event.sessionId).catch((error) => {
-        console.warn("[remote-mic ai speech state refresh failed]", {
-          sessionId: event.sessionId,
-          role: fixedRoleRef.current,
-          playbackId,
-          revision: event.revision,
-          error,
+        aiSpeechReleaseTimerRef.current = null;
+        if (!isCurrentRelease()) return;
+        const currentState = await fetchAiSpeechState(event.sessionId).catch((error) => {
+          console.warn("[remote-mic ai speech state refresh failed]", {
+            sessionId: event.sessionId,
+            role: fixedRoleRef.current,
+            playbackId,
+            revision: event.revision,
+            error,
+          });
+          return null;
         });
-        return null;
-      });
-      if (
-        currentState?.state?.active ||
-        currentState?.state?.playbackId !== playbackId ||
-        (typeof currentState?.state?.revision === "number" &&
-          currentState.state.revision !== event.revision)
-      ) {
-        return;
-      }
+        // A newer playback, stop, or session switch may arrive while the request is in flight.
+        if (!isCurrentRelease()) return;
+        if (!currentState?.state) {
+          releaseCaptureAfterAiSpeech(event, AI_SPEECH_STATE_POLL_MS);
+          return;
+        }
+        if (
+          currentState.state.active ||
+          currentState.state.playbackId !== playbackId ||
+          (typeof currentState.state.revision === "number" &&
+            currentState.state.revision !== event.revision)
+        ) {
+          return;
+        }
 
-      const gainRestored = await setCaptureGain(1);
-      if (!gainRestored) {
-        console.warn("[remote-mic ai speech resume failed]", {
-          sessionId: event.sessionId,
-          role: fixedRoleRef.current,
-          playbackId,
-          revision: event.revision,
-        });
+        if (micPhaseRef.current === "error") return;
+        const gainRestored = await setCaptureGain(1, isCurrentRelease);
+        if (!isCurrentRelease()) return;
+        if (!gainRestored) {
+          console.warn("[remote-mic ai speech resume failed]", {
+            sessionId: event.sessionId,
+            role: fixedRoleRef.current,
+            playbackId,
+            revision: event.revision,
+          });
+          const current = remoteMicRef.current;
+          if (current) {
+            await updateFixedMicState(
+              {
+                muted: true,
+                realtimeConnected: true,
+                captureState: "error",
+              },
+              current,
+            ).catch(() => undefined);
+          }
+          return;
+        }
+        captureBlockedRef.current = false;
+        activeAiSpeechPlaybackIdRef.current = null;
+        setAiSpeechLabel("通常受付");
+        if (gainRestored && micStateRef.current === "streaming") {
+          setMicPhaseValue("listening");
+          setServerLabel("文字起こし中");
+        }
         const current = remoteMicRef.current;
         if (current) {
           await updateFixedMicState(
             {
-              muted: true,
+              muted: false,
               realtimeConnected: true,
-              captureState: "error",
+              captureState: "listening",
             },
             current,
-          ).catch(() => undefined);
-        }
-        return;
-      }
-      captureBlockedRef.current = false;
-      activeAiSpeechPlaybackIdRef.current = null;
-      setAiSpeechLabel("通常受付");
-      if (gainRestored && micStateRef.current === "streaming") {
-        setMicPhaseValue("listening");
-        setServerLabel("文字起こし中");
-      }
-      const current = remoteMicRef.current;
-      if (current) {
-        await updateFixedMicState(
-          {
-            muted: false,
-            realtimeConnected: true,
-            captureState: "listening",
-          },
-          current,
-        ).catch((error) => {
-          console.warn("[remote-mic fixed mute notification failed]", {
-            sessionId: current.sessionId,
-            role: current.role,
-            muted: false,
-            error,
+          ).catch((error) => {
+            console.warn("[remote-mic fixed mute notification failed]", {
+              sessionId: current.sessionId,
+              role: current.role,
+              muted: false,
+              error,
+            });
           });
-        });
-      }
+        }
       })();
     }, delayMs);
   }
 
-  async function setCaptureGain(value: 0 | 1) {
+  async function setCaptureGain(value: 0 | 1, canApply: () => boolean = () => true) {
     const context = audioContextRef.current;
     const gain = captureGainNodeRef.current;
     if (!context || !gain) {
@@ -681,11 +714,63 @@ export default function RemoteMicClient(props: {
       if (resumedState !== "running") return false;
     }
 
-    gain.gain.setValueAtTime(value, context.currentTime);
+    // AudioContext.resume() can yield to a newer mute or stop event.
+    if (!canApply()) return false;
+    const drain = transcriptDrainRef.current;
+    const effectiveValue = drain && drain.sessionId === remoteMicRef.current?.sessionId ? 0 : value;
+    localCaptureRef.current?.setPaused(effectiveValue === 0);
+    gain.gain.setValueAtTime(effectiveValue, context.currentTime);
     return true;
   }
 
-  async function reconnectRealtime(reason: ReconnectReason) {
+  function hasPendingTranscriptions(sessionId: string) {
+    return Boolean(localQueueRef.current?.hasPending(sessionId)) ||
+      Array.from(pendingFinalByTranscriptRef.current.values()).some((job) => job.session.sessionId === sessionId);
+  }
+
+  function syncTranscriptDrain(target: RemoteMicSession): Promise<void> {
+    if (drainCheckRef.current?.sessionId === target.sessionId) return drainCheckRef.current.promise;
+    const promise = checkTranscriptDrain(target).finally(() => {
+      if (drainCheckRef.current?.promise === promise) drainCheckRef.current = null;
+    });
+    drainCheckRef.current = { sessionId: target.sessionId, promise };
+    return promise;
+  }
+
+  async function checkTranscriptDrain(target: RemoteMicSession) {
+    const { sessionId, role } = target;
+    const drain = await readTranscriptDrain(sessionId);
+    if (remoteMicRef.current?.sessionId !== sessionId || remoteMicRef.current.role !== role) return;
+
+    if (drain) {
+      let currentDrain = transcriptDrainRef.current;
+      if (currentDrain?.requestId !== drain.requestId) {
+        currentDrain = { sessionId, requestId: drain.requestId, acknowledged: false };
+        transcriptDrainRef.current = currentDrain;
+        setCaptureDraining(true);
+        // Pausing flushes any speech still buffered by the audio processor into the upload queue.
+        localCaptureRef.current?.setPaused(true);
+        localQueueRef.current?.resume();
+        retryExhaustedFinalTranscripts(sessionId);
+      }
+      if (!currentDrain.acknowledged && !hasPendingTranscriptions(sessionId)) {
+        currentDrain.acknowledged = await acknowledgeTranscriptDrain(sessionId, drain.requestId, role);
+      }
+    } else if (transcriptDrainRef.current?.sessionId === sessionId) {
+      transcriptDrainRef.current = null;
+      setCaptureDraining(false);
+      if (micStateRef.current === "streaming" && micPhaseRef.current === "listening" && !isAiSpeechBlockingCapture()) {
+        await setCaptureGain(1);
+      }
+    }
+
+    if (stoppedWithPendingRef.current === sessionId && micStateRef.current === "idle" && !hasPendingTranscriptions(sessionId)) {
+      await updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "idle" }, target);
+      stoppedWithPendingRef.current = null;
+    }
+  }
+
+  async function reconnectLocalCapture(reason: ReconnectReason) {
     if (!shouldAttemptReconnect()) return;
     if (reconnectInFlightRef.current) return;
 
@@ -702,12 +787,12 @@ export default function RemoteMicClient(props: {
       reconnectInFlightRef.current = false;
       recordingActiveRef.current = false;
       connectionGenerationRef.current += 1;
-      void closeRealtimeTransport(false);
+      void closeLocalTransport(false);
       setMicStateValue("idle");
       setConnectionStage("idle");
       setMicPhaseValue("error");
       setConnectionLabel("手動確認が必要です");
-      setError("Realtime接続を復旧できませんでした。スマートフォンの通信状態を確認してください。");
+      setError("PCとの接続を復旧できませんでした。スマートフォンの通信状態を確認してください。");
       void updateFixedMicState(
         {
           muted: true,
@@ -747,7 +832,6 @@ export default function RemoteMicClient(props: {
       attempt,
       reason,
     }).catch(() => undefined);
-    discardLiveTranscripts("connection_lost");
     clearTranscriptState();
 
     const delayMs = getReconnectDelayMs(attempt);
@@ -762,9 +846,9 @@ export default function RemoteMicClient(props: {
     const controller = beginConnectionAttempt();
     try {
       connectionGenerationRef.current += 1;
-      await closeRealtimeTransport(false);
+      await closeLocalTransport(false);
       assertCurrentAttempt(controller);
-      await openRealtimeConnection(targetRemoteMic, { reconnecting: true, reuseLiveStream: true }, controller);
+      await openLocalConnection(targetRemoteMic, { reconnecting: true, reuseLiveStream: true }, controller);
       const phase = await confirmConnectionReady(targetRemoteMic, controller);
       void publishRemoteMicRealtimeEvent({
         type: "mic.reconnected", sessionId: targetRemoteMic.sessionId, role: targetRemoteMic.role,
@@ -774,7 +858,7 @@ export default function RemoteMicClient(props: {
       if (!ownsAttempt(controller)) return;
       setConnectionReadyValue(false);
       connectionGenerationRef.current += 1;
-      await closeRealtimeTransport(false);
+      await closeLocalTransport(false);
       if (!ownsAttempt(controller)) return;
       reconnectInFlightRef.current = false;
       if (isPermissionError(error)) {
@@ -785,52 +869,10 @@ export default function RemoteMicClient(props: {
         void updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "error" }, targetRemoteMic).catch(() => undefined);
         return;
       }
-      void reconnectRealtime(reason);
+      void reconnectLocalCapture(reason);
       return;
     }
     if (ownsAttempt(controller)) reconnectInFlightRef.current = false;
-  }
-
-  function handlePeerConnectionStateChange(state: RTCPeerConnectionState) {
-    if (state === "connected") {
-      if (peerDisconnectedTimerRef.current !== null) {
-        window.clearTimeout(peerDisconnectedTimerRef.current);
-        peerDisconnectedTimerRef.current = null;
-      }
-      if (recordingActiveRef.current && !startInFlightRef.current && !reconnectInFlightRef.current) {
-        void restoreTransportReadiness();
-      }
-      return;
-    }
-
-    if (state === "failed") {
-      void reconnectRealtime("peer_failed");
-      return;
-    }
-
-    if (state === "closed") {
-      if (!fullyStoppedRef.current && !sessionEndedRef.current) {
-        void reconnectRealtime("peer_closed");
-      }
-      return;
-    }
-
-    if (state === "disconnected") {
-      setConnectionReadyValue(false);
-      setConnectionLabel("通信確認中");
-      void updateFixedMicState({ realtimeConnected: false }).catch(() => undefined);
-      if (peerDisconnectedTimerRef.current !== null) return;
-      peerDisconnectedTimerRef.current = window.setTimeout(() => {
-        peerDisconnectedTimerRef.current = null;
-        const peerConnection = peerConnectionRef.current;
-        if (
-          peerConnection?.connectionState === "disconnected" ||
-          peerConnection?.connectionState === "failed"
-        ) {
-          void reconnectRealtime("peer_disconnected_timeout");
-        }
-      }, PEER_DISCONNECTED_GRACE_MS);
-    }
   }
 
   function shouldAttemptReconnect() {
@@ -856,31 +898,15 @@ export default function RemoteMicClient(props: {
     return Math.round(baseDelay * (0.8 + Math.random() * 0.4));
   }
 
-  async function closeRealtimeTransport(stopTracks: boolean) {
-    if (peerDisconnectedTimerRef.current !== null) {
-      window.clearTimeout(peerDisconnectedTimerRef.current);
-      peerDisconnectedTimerRef.current = null;
-    }
+  async function closeLocalTransport(stopTracks: boolean) {
+    localCaptureRef.current?.close();
+    localCaptureRef.current = null;
+    if (stopTracks) await closeAudioCapture();
+  }
 
-    const channel = dataChannelRef.current;
-    const peer = peerConnectionRef.current;
-    dataChannelRef.current = null;
-    peerConnectionRef.current = null;
-    if (channel) {
-      channel.onopen = null;
-      channel.onclose = null;
-      channel.onerror = null;
-      channel.onmessage = null;
-      channel.close();
-    }
-    if (peer) {
-      peer.onconnectionstatechange = null;
-      peer.close();
-    }
-
-    if (!stopTracks) return;
-
-    await closeAudioCapture();
+  function isLocalTransportReady() {
+    return Boolean(localCaptureRef.current?.ready && audioContextRef.current?.state === "running" &&
+      outgoingTrackRef.current?.readyState === "live");
   }
 
   function clearTranscriptState(transcriptId?: string) {
@@ -925,6 +951,8 @@ export default function RemoteMicClient(props: {
       return null;
     }
 
+    if (sessionLookupInFlightRef.current) return null;
+    sessionLookupInFlightRef.current = true;
     const lookup = ++sessionLookupRef.current;
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), SESSION_CHECK_TIMEOUT_MS);
@@ -960,7 +988,7 @@ export default function RemoteMicClient(props: {
       }
       setRemoteMic(nextRemoteMic);
       if (!options.quiet && micPhaseRef.current !== "error") setError("");
-      setServerLabel("接続準備完了");
+      setServerLabel(fullyStoppedRef.current || manuallyStoppedRef.current ? "停止中" : "接続準備完了");
       return nextRemoteMic;
     } catch (loadError) {
       if (lookup !== sessionLookupRef.current) return null;
@@ -977,10 +1005,11 @@ export default function RemoteMicClient(props: {
       return null;
     } finally {
       window.clearTimeout(timeoutId);
+      sessionLookupInFlightRef.current = false;
     }
   }
 
-  async function openRealtimeConnection(
+  async function openLocalConnection(
     targetRemoteMic: RemoteMicSession,
     options: { reconnecting: boolean; reuseLiveStream: boolean },
     controller: AbortController,
@@ -991,93 +1020,58 @@ export default function RemoteMicClient(props: {
     assertCurrentAttempt(controller, targetRemoteMic);
     if (!await setCaptureGain(0)) throw new Error("マイクの音声経路を準備できませんでした。");
     setConnectionStage("audio");
-    const timeout = window.setTimeout(() => controller.abort(new DOMException("音声接続がタイムアウトしました。接続し直してください。", "TimeoutError")), REALTIME_CONNECT_TIMEOUT_MS);
+    const timeout = window.setTimeout(() => controller.abort(), LOCAL_CONNECT_TIMEOUT_MS);
     try {
-      const realtimeSession = await createRealtimeSession(targetRemoteMic, controller.signal);
+      const local = await createLocalSession(targetRemoteMic, controller.signal);
       assertCurrentAttempt(controller, targetRemoteMic);
-      realtimeModelRef.current = realtimeSession.model;
-      const connectionStreamId = `${targetRemoteMic.role}:${Date.now()}:${crypto.randomUUID()}`;
-      const connectionGeneration = connectionGenerationRef.current + 1;
-      connectionGenerationRef.current = connectionGeneration;
-      streamIdRef.current = connectionStreamId;
-      captureEpochRef.current += 1;
-      const connectionCaptureEpoch = captureEpochRef.current;
+      localModelRef.current = local.model;
+      const streamId = `${targetRemoteMic.role}:${Date.now()}:${createMicId()}`;
+      const generation = ++connectionGenerationRef.current;
+      streamIdRef.current = streamId;
+      const captureEpoch = ++captureEpochRef.current;
+      if (!levelStopRef.current) levelStopRef.current = startLevelMeter(stream, setLevel);
 
-      if (!levelStopRef.current) {
-        try {
-          levelStopRef.current = startLevelMeter(stream, (nextLevel) => {
-            setLevel(nextLevel);
-          });
-        } catch {
-          levelStopRef.current = null;
-          setLevel(0);
-        }
-      }
-
-      const peerConnection = new RTCPeerConnection();
-      peerConnectionRef.current = peerConnection;
-      const dataChannel = peerConnection.createDataChannel("oai-events");
-      dataChannelRef.current = dataChannel;
-      dataChannel.onmessage = (event) => {
-        handleRealtimeEvent({
-          session: targetRemoteMic,
-          streamId: connectionStreamId,
-          captureEpoch: connectionCaptureEpoch,
-          generation: connectionGeneration,
-          data: event.data,
+      if (!localQueueRef.current) {
+        localQueueRef.current = new LocalTranscriptionQueue({
+          onPending: setPendingAudioCount,
+          onError: (message) => {
+            setError(message);
+            setConnectionReadyValue(false);
+            localCaptureRef.current?.setPaused(true);
+            setMicPhaseValue("error");
+            setConnectionLabel("文字起こしを確認してください");
+            void updateFixedMicState({ muted: true, realtimeConnected: false, captureState: "error" }).catch(() => undefined);
+          },
+          onDiscard: (job) => {
+            discardLiveTranscript({ ...targetRemoteMic, sessionId: job.sessionId, role: job.role }, { ...job, reason: "local_transcription_rejected" });
+            clearTranscriptState(job.transcriptId);
+          },
+          onResult: acceptLocalTranscript,
         });
-      };
-      dataChannel.onerror = (event) => {
-        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-        console.warn("[remote-mic realtime data channel error]", event);
-        setConnectionLabel("データ接続エラー");
-        void reconnectRealtime("data_channel_error");
-      };
-      dataChannel.onclose = () => {
-        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-        if (!fullyStoppedRef.current && !sessionEndedRef.current) {
-          void reconnectRealtime("data_channel_closed");
-        }
-      };
-      peerConnection.onconnectionstatechange = () => {
-        if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-        handlePeerConnectionStateChange(peerConnection.connectionState);
-      };
-
-      for (const track of stream.getAudioTracks()) {
-        track.onended = () => {
-          if (!isCurrentConnection(connectionGeneration, connectionStreamId)) return;
-          void reconnectRealtime("track_ended");
-        };
       }
-
-      const outgoingTrack = outgoingTrackRef.current;
-      if (!outgoingTrack || outgoingTrack.readyState !== "live") {
-        throw new Error("送信用のマイク音声経路を作成できませんでした。");
-      }
-      peerConnection.addTrack(outgoingTrack, outgoingStream);
-
-      const offer = await peerConnection.createOffer();
-      await peerConnection.setLocalDescription(offer);
-      if (!offer.sdp) {
-        throw new Error("Realtime接続のofferを作成できませんでした。");
-      }
-
-      const answerSdp = await createRealtimeCall(realtimeSession.clientSecret, offer.sdp, controller.signal);
-      await peerConnection.setRemoteDescription({
-        type: "answer",
-        sdp: answerSdp,
+      localQueueRef.current.resume();
+      localCaptureRef.current = new LocalAudioCapture(audioContextRef.current!, outgoingStream, {
+        onStart: (id, startedAt) => {
+          if (!isCurrentConnection(generation, streamId)) return;
+          ensureTranscriptCaptureMetadata(id, streamId, captureEpoch);
+          speechStartedAtByTranscriptRef.current.set(id, startedAt);
+          partialTextByTranscriptRef.current.set(id, "…");
+          const firstPartialAt = new Date().toISOString();
+          firstDeltaAtByTranscriptRef.current.set(id, Date.now());
+          broadcastPartialTranscript(targetRemoteMic, id, "…", firstPartialAt);
+        },
+        onDiscard: (id) => {
+          discardLiveTranscript(targetRemoteMic, { streamId, transcriptId: id, reason: "short_noise" });
+          clearTranscriptState(id);
+        },
+        onSegment: (segment) => {
+          const audio = new Blob([encodePcmWav(segment.samples, segment.sampleRate)], { type: "audio/wav" });
+          localQueueRef.current?.enqueue({ sessionId: targetRemoteMic.sessionId, role: targetRemoteMic.role, streamId,
+            transcriptId: segment.transcriptId, captureEpoch, audio,
+            startedAt: new Date(segment.startedAt).toISOString(), endedAt: new Date(segment.endedAt).toISOString() });
+        },
       });
-
-      await waitForRealtimeTransportReady(peerConnection, dataChannel, {
-        signal: controller.signal,
-        timeoutMs: REALTIME_CONNECT_TIMEOUT_MS,
-        isCurrent: () => ownsAttempt(controller) && isCurrentConnection(connectionGeneration, connectionStreamId),
-      });
-      assertCurrentAttempt(controller, targetRemoteMic);
-    } finally {
-      window.clearTimeout(timeout);
-    }
+    } finally { window.clearTimeout(timeout); }
   }
 
   async function getOrCreateMediaStream(reuseLiveStream: boolean, signal: AbortSignal) {
@@ -1206,19 +1200,13 @@ export default function RemoteMicClient(props: {
   async function confirmConnectionReady(target: RemoteMicSession, controller: AbortController) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       assertCurrentAttempt(controller, target);
-      const peer = peerConnectionRef.current;
-      const channel = dataChannelRef.current;
       const stream = originalMicStreamRef.current;
-      if (!peer || !channel || !isRealtimeTransportReady(peer, channel) ||
+      if (!isLocalTransportReady() ||
           !stream?.getAudioTracks().some((track) => track.readyState === "live")) {
         throw new Error("音声接続が切れました。接続し直してください。");
       }
       const blocked = captureBlockedRef.current;
       const phase = blocked ? "suppressed" : "listening";
-      if (!await setCaptureGain(blocked ? 0 : 1)) {
-        throw new Error("マイクの音声入力を開始できませんでした。");
-      }
-      assertCurrentAttempt(controller, target);
       setConnectionStage("pc");
       await updateFixedMicState({
         muted: blocked,
@@ -1228,7 +1216,15 @@ export default function RemoteMicClient(props: {
         reconnectReason: null,
       }, target);
       assertCurrentAttempt(controller, target);
-      if (!isRealtimeTransportReady(peer, channel) ||
+      await drainCheckRef.current?.promise.catch(() => undefined);
+      assertCurrentAttempt(controller, target);
+      await syncTranscriptDrain(target);
+      assertCurrentAttempt(controller, target);
+      if (!await setCaptureGain(captureBlockedRef.current ? 0 : 1)) {
+        throw new Error("マイクの音声入力を開始できませんでした。");
+      }
+      assertCurrentAttempt(controller, target);
+      if (!isLocalTransportReady() ||
           !stream.getAudioTracks().some((track) => track.readyState === "live") ||
           outgoingTrackRef.current?.readyState !== "live" || audioContextRef.current?.state !== "running") {
         throw new Error("音声接続が切れました。接続し直してください。");
@@ -1253,13 +1249,14 @@ export default function RemoteMicClient(props: {
   async function restoreTransportReadiness() {
     const current = remoteMicRef.current;
     const controller = connectionAttemptRef.current;
-    const peer = peerConnectionRef.current;
-    const channel = dataChannelRef.current;
-    if (!current || !controller || !peer || !channel || !isRealtimeTransportReady(peer, channel)) return;
+    if (!current || !controller || micPhaseRef.current === "error") return;
+    if (!isLocalTransportReady()) { void reconnectLocalCapture("audio_capture_unavailable"); return; }
     try {
+      await createLocalSession(current, controller.signal);
+      assertCurrentAttempt(controller, current);
       await confirmConnectionReady(current, controller);
     } catch {
-      if (ownsAttempt(controller) && !controller.signal.aborted) void reconnectRealtime("peer_failed");
+      if (ownsAttempt(controller) && !controller.signal.aborted) void reconnectLocalCapture("local_service_unavailable");
     }
   }
 
@@ -1274,13 +1271,13 @@ export default function RemoteMicClient(props: {
     setMicPhaseValue("connecting");
 
     try {
-      if (!isHttpsTsNetUrl(window.location.href)) {
-        throw new Error("スマホマイクは https:// で始まる .ts.net のTailscale Serve URLから開いてください。");
+      if (!window.isSecureContext) {
+        throw new Error("スマホマイクは https:// で始まる接続先から開いてください。");
       }
-      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+      if (!navigator.mediaDevices?.getUserMedia || !getAudioContextClass()) {
         throw new Error("このブラウザでは音声接続を利用できません。ChromeまたはSafariで開いてください。");
       }
-      await openRealtimeConnection(targetRemoteMic, {
+      await openLocalConnection(targetRemoteMic, {
         reconnecting: false,
         reuseLiveStream: micPreparedRef.current,
       }, controller);
@@ -1290,7 +1287,7 @@ export default function RemoteMicClient(props: {
       setConnectionReadyValue(false);
       setError(error instanceof Error ? error.message : "マイクを接続できませんでした。");
       if (isPermissionError(error)) setPermissionLabel("拒否");
-      await stopRealtimeConnection();
+      await stopLocalConnection();
       if (!ownsAttempt(controller)) return;
       micPreparedRef.current = false;
       setMicPrepared(false);
@@ -1304,160 +1301,24 @@ export default function RemoteMicClient(props: {
     }
   }
 
-  function handleRealtimeEvent(input: {
-    session: RemoteMicSession;
-    streamId: string;
-    captureEpoch: number;
-    generation: number;
-    data: unknown;
-  }) {
-    if (typeof input.data !== "string") return;
-
-    let event: RealtimeEvent;
-    try {
-      event = JSON.parse(input.data) as RealtimeEvent;
-    } catch {
+  function acceptLocalTranscript(job: LocalTranscriptionJob, result: LocalTranscriptionResult) {
+    const session: RemoteMicSession = { sessionId: job.sessionId, role: job.role, participantCode: null, dialogueStartedAt: null };
+    if (!result.text.trim()) {
+      discardLiveTranscript(session, { ...job, reason: "empty_text" });
+      clearTranscriptState(job.transcriptId);
       return;
     }
-
-    const {
-      session,
-      streamId,
-      captureEpoch: connectionCaptureEpoch,
-      generation,
-    } = input;
-    const isCurrent = isCurrentConnection(generation, streamId);
-    const type = event.type ?? "";
-    if (type === "input_audio_buffer.speech_started") {
-      if (!isCurrent) return;
-      if (isAiSpeechBlockingCapture()) return;
-      const transcriptId = getTranscriptId(event);
-      ensureTranscriptCaptureMetadata(transcriptId, streamId, connectionCaptureEpoch);
-      const speechStartedAt = Date.now();
-      speechStartedAtByTranscriptRef.current.set(transcriptId, speechStartedAt);
-      lastTranscriptActivityAtByTranscriptRef.current.set(
-        transcriptId,
-        speechStartedAt,
-      );
-      return;
-    }
-
-    if (type === "conversation.item.input_audio_transcription.delta") {
-      if (!isCurrent) return;
-      if (isAiSpeechBlockingCapture()) return;
-      const transcriptId = getTranscriptId(event);
-      ensureTranscriptCaptureMetadata(transcriptId, streamId, connectionCaptureEpoch);
-      const delta = event.delta ?? "";
-      if (!delta) return;
-
-      const previous = partialTextByTranscriptRef.current.get(transcriptId) ?? "";
-      const text = `${previous}${delta}`;
-      partialTextByTranscriptRef.current.set(transcriptId, text);
-      lastTranscriptActivityAtByTranscriptRef.current.set(transcriptId, Date.now());
-      const firstPartialAt = logFirstDeltaLatency(transcriptId, session);
-      schedulePartialBroadcast(session, transcriptId, text, firstPartialAt);
-      return;
-    }
-
-    if (type === "conversation.item.input_audio_transcription.completed") {
-      const transcriptId = getTranscriptId(event);
-      ensureTranscriptCaptureMetadata(transcriptId, streamId, connectionCaptureEpoch);
-      const text =
-        event.transcript ?? partialTextByTranscriptRef.current.get(transcriptId) ?? "";
-      const eventStreamId = streamIdByTranscriptRef.current.get(transcriptId) ?? streamId;
-      const captureEpoch =
-        captureEpochByTranscriptRef.current.get(transcriptId) ?? input.captureEpoch;
-      const blockedAtCapture =
-        blockedAtCaptureByTranscriptRef.current.get(transcriptId) ??
-        isAiSpeechBlockingCapture();
-      const aiPlaybackIdAtCapture =
-        aiPlaybackIdAtCaptureByTranscriptRef.current.get(transcriptId) ?? null;
-      const startedAt = getTranscriptStartedAt(transcriptId);
-      const firstPartialAt = getFirstPartialAt(transcriptId);
-      const finalizedAt = new Date().toISOString();
-      const endedAt = getTranscriptEndedAt(transcriptId) ?? finalizedAt;
-
-      if (blockedAtCapture) {
-        console.info("[remote-mic final transcript skipped during ai speech]", {
-          sessionId: session.sessionId,
-          role: session.role,
-          transcriptId,
-          streamId: eventStreamId,
-          captureEpoch,
-          aiPlaybackIdAtCapture,
-        });
-      }
-      clearTranscriptState(transcriptId);
-
-      console.info("[remote-mic final transcript latency]", {
-        sessionId: session.sessionId,
-        role: session.role,
-        transcriptId,
-        latencyMs: startedAt ? Date.now() - new Date(startedAt).getTime() : null,
-      });
-      const finalQueueKey = createPendingFinalKey(eventStreamId, transcriptId);
-      pendingFinalByTranscriptRef.current.set(finalQueueKey, {
-        streamId: eventStreamId,
-        transcriptId,
-        captureEpoch,
-        text,
-        startedAt,
-        endedAt,
-        finalizedAt,
-        firstPartialAt,
-        blockedAtCapture,
-        aiPlaybackIdAtCapture,
-        saveAttempts: 0,
-      });
-      void saveFinalTranscriptWithRetry(finalQueueKey, {
-        eventId: event.event_id,
-        firstPartialAt,
-        finalizedAt,
-      });
-      return;
-    }
-
-    if (type === "error") {
-      if (!isCurrent) return;
-      console.warn("[remote-mic realtime error]", event);
-      setConnectionLabel("Realtimeエラー");
-      void reconnectRealtime("data_channel_error");
-    }
-  }
-
-  function logFirstDeltaLatency(transcriptId: string, session: RemoteMicSession) {
-    const existing = firstDeltaAtByTranscriptRef.current.get(transcriptId);
-    if (existing) return new Date(existing).toISOString();
-
-    const firstDeltaAt = Date.now();
-    firstDeltaAtByTranscriptRef.current.set(transcriptId, firstDeltaAt);
-    const speechStartedAt = speechStartedAtByTranscriptRef.current.get(transcriptId);
-    console.info("[remote-mic first transcript delta latency]", {
-      sessionId: session.sessionId,
-      role: session.role,
-      transcriptId,
-      latencyMs: speechStartedAt ? firstDeltaAt - speechStartedAt : null,
+    const finalizedAt = new Date().toISOString();
+    const firstPartialAt = getFirstPartialAt(job.transcriptId);
+    const key = createPendingFinalKey(job.streamId, job.transcriptId);
+    pendingFinalByTranscriptRef.current.set(key, {
+      session, model: result.model, streamId: job.streamId, transcriptId: job.transcriptId,
+      captureEpoch: job.captureEpoch, text: result.text, startedAt: job.startedAt, endedAt: job.endedAt,
+      finalizedAt, firstPartialAt, blockedAtCapture: false, aiPlaybackIdAtCapture: null, saveAttempts: 0,
     });
-    return new Date(firstDeltaAt).toISOString();
-  }
-
-  function schedulePartialBroadcast(
-    session: RemoteMicSession,
-    transcriptId: string,
-    text: string,
-    firstPartialAt: string,
-  ) {
-    if (!text.trim() || !isLiveTranscriptBroadcastAllowed(session)) return;
-    if (partialBroadcastTimersRef.current.has(transcriptId)) return;
-
-    const timerId = window.setTimeout(() => {
-      partialBroadcastTimersRef.current.delete(transcriptId);
-      const latestText = partialTextByTranscriptRef.current.get(transcriptId) ?? "";
-      if (!latestText.trim() || !isLiveTranscriptBroadcastAllowed(session)) return;
-
-      broadcastPartialTranscript(session, transcriptId, latestText, firstPartialAt);
-    }, PARTIAL_BROADCAST_INTERVAL_MS);
-    partialBroadcastTimersRef.current.set(transcriptId, timerId);
+    setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+    clearTranscriptState(job.transcriptId);
+    void saveFinalTranscriptWithRetry(key, { finalizedAt, firstPartialAt });
   }
 
   function broadcastPartialTranscript(
@@ -1483,7 +1344,7 @@ export default function RemoteMicClient(props: {
       text,
       startedAt: getTranscriptStartedAt(transcriptId),
       firstPartialAt,
-      model: realtimeModelRef.current || undefined,
+      model: localModelRef.current || undefined,
     }).catch((error) => {
       console.warn("[remote-mic live partial publish failed]", {
         sessionId: session.sessionId,
@@ -1508,9 +1369,12 @@ export default function RemoteMicClient(props: {
     },
   ) {
     clearPartialBroadcastTimer(transcriptId);
-    if (!input.text.trim() || !isRemoteMicSessionCurrent(session)) return;
+    const current = remoteMicRef.current;
+    if (!input.text.trim() || current?.sessionId !== session.sessionId || current.role !== session.role) return;
 
-    const revision = nextTranscriptRevision(transcriptId);
+    // Local segments have one waiting event (revision 1) and one final event.
+    // Reconnect/stop may have cleared local counters before inference finishes.
+    const revision = 2;
     lastBroadcastByTranscriptRef.current.set(transcriptId, {
       revision,
       text: input.text,
@@ -1528,7 +1392,7 @@ export default function RemoteMicClient(props: {
       firstPartialAt: input.firstPartialAt,
       finalizedAt: input.finalizedAt,
       eventId: input.eventId,
-      model: realtimeModelRef.current || undefined,
+      model: localModelRef.current || undefined,
     }).catch((error) => {
       console.warn("[remote-mic live final publish failed]", {
         sessionId: session.sessionId,
@@ -1668,10 +1532,10 @@ export default function RemoteMicClient(props: {
     setMicStateValue("requesting");
     setMicPhaseValue("connecting");
     try {
-      if (!isHttpsTsNetUrl(window.location.href)) {
-        throw new Error("スマホマイクは https:// で始まる .ts.net のTailscale Serve URLから開いてください。");
+      if (!window.isSecureContext) {
+        throw new Error("スマホマイクは https:// で始まる接続先から開いてください。");
       }
-      if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === "undefined") {
+      if (!navigator.mediaDevices?.getUserMedia || !getAudioContextClass()) {
         throw new Error("このブラウザでは音声接続を利用できません。ChromeまたはSafariで開いてください。");
       }
       const stream = await getOrCreateMediaStream(false, controller.signal);
@@ -1707,6 +1571,8 @@ export default function RemoteMicClient(props: {
   }
 
   async function retryMicrophone() {
+    for (const pending of pendingFinalByTranscriptRef.current.values()) pending.saveAttempts = 0;
+    localQueueRef.current?.resume();
     await stop();
     if (micStateRef.current === "idle") await prepareMicrophone();
   }
@@ -1723,7 +1589,7 @@ export default function RemoteMicClient(props: {
     discardLiveTranscripts("session_changed");
     flushPendingFinalTranscripts();
     clearTranscriptState();
-    await closeRealtimeTransport(false);
+    await closeLocalTransport(false);
     captureBlockedRef.current = false;
     activeAiSpeechPlaybackIdRef.current = null;
     setLevel(0);
@@ -1734,13 +1600,15 @@ export default function RemoteMicClient(props: {
   }
 
   async function stop(notifyServer = true) {
+    clearStopNotificationTimer();
+    const target = remoteMicRef.current;
     cancelConnectionAttempt();
     setMicStateValue("stopping");
     manuallyStoppedRef.current = true;
     fullyStoppedRef.current = true;
     clearAiSpeechReleaseTimer();
     captureBlockedRef.current = false;
-    await stopRealtimeConnection();
+    await stopLocalConnection();
     setConnectionLabel("未接続");
     setLevel(0);
     setMicStateValue("idle");
@@ -1749,26 +1617,54 @@ export default function RemoteMicClient(props: {
     setMicPrepared(false);
 
     setServerLabel("停止中");
-    if (notifyServer) {
-      await updateFixedMicState({
-        muted: true,
-        realtimeConnected: false,
-        captureState: "idle",
-        reconnectAttempt: null,
-        reconnectReason: null,
-      }).catch(() => undefined);
+    if (notifyServer && target) {
+      stoppedWithPendingRef.current = hasPendingTranscriptions(target.sessionId) ? target.sessionId : null;
+      await notifyStoppedCapture(target, connectionGenerationRef.current);
+      if (stoppedWithPendingRef.current) void syncTranscriptDrain(target).catch(() => undefined);
     }
   }
 
-  async function stopRealtimeConnection() {
+  function clearStopNotificationTimer() {
+    if (stopNotificationTimerRef.current !== null) {
+      window.clearTimeout(stopNotificationTimerRef.current);
+      stopNotificationTimerRef.current = null;
+    }
+  }
+
+  async function notifyStoppedCapture(target: RemoteMicSession, generation: number) {
+    const isCurrentStop = () => fullyStoppedRef.current &&
+      generation === connectionGenerationRef.current &&
+      remoteMicRef.current?.sessionId === target.sessionId && remoteMicRef.current.role === target.role;
+    if (!isCurrentStop()) return;
+    try {
+      await updateFixedMicState({
+        muted: true,
+        realtimeConnected: false,
+        captureState: hasPendingTranscriptions(target.sessionId) ? "error" : "idle",
+        reconnectAttempt: null,
+        reconnectReason: null,
+      }, target);
+      if (isCurrentStop()) setServerLabel("停止中");
+    } catch (error) {
+      if (!isCurrentStop()) return;
+      console.warn("[remote-mic stop notification failed]", { sessionId: target.sessionId, role: target.role, error });
+      setServerLabel("停止済み・PCへの通知を再試行中");
+      clearStopNotificationTimer();
+      stopNotificationTimerRef.current = window.setTimeout(() => {
+        stopNotificationTimerRef.current = null;
+        void notifyStoppedCapture(target, generation);
+      }, FINAL_SAVE_RETRY_MS);
+    }
+  }
+
+  async function stopLocalConnection() {
     recordingActiveRef.current = false;
     reconnectInFlightRef.current = false;
     clearReconnectTimers();
     connectionGenerationRef.current += 1;
-    discardLiveTranscripts("connection_stopped");
     flushPendingFinalTranscripts();
     clearTranscriptState();
-    await closeRealtimeTransport(true);
+    await closeLocalTransport(true);
   }
 
   async function updateFixedMicState(
@@ -1888,8 +1784,9 @@ export default function RemoteMicClient(props: {
             <StatusRow label="ブラウザ" value={browserLabel} />
             <StatusRow label="HTTPS" value={openUrlLabel.startsWith("https://") ? "OK" : "NG"} />
             <StatusRow label="マイクAPI" value={mediaSupported ? "利用可能" : "利用不可"} />
-            <StatusRow label="WebRTC" value={webrtcSupported ? "利用可能" : "利用不可"} />
-            <StatusRow label="文字起こし方式" value="OpenAI Realtime" />
+            <StatusRow label="音声入力" value={audioSupported ? "利用可能" : "利用不可"} />
+            <StatusRow label="文字起こし方式" value="PC内で処理（Whisper）" />
+            <StatusRow label="処理待ちの発話" value={`${pendingAudioCount + pendingFinalCount}件`} />
             <StatusRow label="マイク許可" value={permissionLabel} />
             <StatusRow label="接続状態" value={connectionLabel} />
             <StatusRow label="マイク状態" value={getMicPhaseLabel(micPhase)} />
@@ -1907,7 +1804,7 @@ export default function RemoteMicClient(props: {
             >画面を更新</button>
           </div>
         </details>
-        <p className="mic-privacy">接続中の音声は、文字起こしのためOpenAIに送信されます。</p>
+        <p className="mic-privacy">音声は接続先のPC内で文字にします。OpenAIには、質問生成や議事録作成に必要なテキストが送信されます。</p>
       </section>
     </main>
   );
@@ -1921,120 +1818,139 @@ export default function RemoteMicClient(props: {
     },
   ) {
     const pending = pendingFinalByTranscriptRef.current.get(finalQueueKey);
-    if (!pending) return;
-    pending.saveAttempts += 1;
-    const current = remoteMicRef.current;
-    const text = pending.text.trim();
-    if (!text) {
-      pendingFinalByTranscriptRef.current.delete(finalQueueKey);
-      return;
-    }
-    if (!current) return;
-
-    let response: Response;
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), FINAL_SAVE_TIMEOUT_MS);
+    if (!pending || finalSaveInFlightRef.current.has(finalQueueKey)) return;
+    finalSaveInFlightRef.current.add(finalQueueKey);
     try {
-      response = await fetch("/api/remote-mic/realtime/transcript", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({
-          sessionId: current.sessionId,
-          role: current.role,
-          streamId: pending.streamId,
-          transcriptId: pending.transcriptId,
-          captureEpoch: pending.captureEpoch,
-          text,
-          eventId: input.eventId,
-          startedAt: pending.startedAt,
-          firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
-          endedAt: pending.endedAt,
-          finalizedAt: pending.finalizedAt ?? input.finalizedAt,
-          model: realtimeModelRef.current,
-          blockedAtCapture: pending.blockedAtCapture,
-          aiPlaybackIdAtCapture: pending.aiPlaybackIdAtCapture,
-        }),
-      });
-    } catch (error) {
-      console.warn("[remote-mic final transcript save failed]", {
-        transcriptId: pending.transcriptId,
-        status: "network_error",
-        attempts: pending.saveAttempts,
-        error,
-      });
-      if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
-        window.setTimeout(() => {
-          void saveFinalTranscriptWithRetry(finalQueueKey, input);
-        }, FINAL_SAVE_RETRY_MS);
-      } else {
-        setError("確定発話を保存できませんでした。通信状態を確認してください。");
-      }
-      return;
-    } finally {
-      window.clearTimeout(timeoutId);
-    }
-
-    if (!response.ok) {
-      console.warn("[remote-mic final transcript save rejected]", {
-        transcriptId: pending.transcriptId,
-        status: response.status,
-        attempts: pending.saveAttempts,
-      });
-      if (response.status >= 500 && pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
-        window.setTimeout(() => {
-          void saveFinalTranscriptWithRetry(finalQueueKey, input);
-        }, FINAL_SAVE_RETRY_MS);
+      pending.saveAttempts += 1;
+      const current = pending.session;
+      const text = pending.text.trim();
+      if (!text) {
+        pendingFinalByTranscriptRef.current.delete(finalQueueKey);
+        setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
         return;
       }
-      pendingFinalByTranscriptRef.current.delete(finalQueueKey);
-      return;
-    }
+      if (!current) return;
 
-    const data = (await response.json().catch(() => null)) as
-      | RealtimeTranscriptSaveResponse
-      | null;
-    if (data?.outcome === "skipped") {
-      console.info("[remote-mic final transcript save skipped]", {
-        transcriptId: pending.transcriptId,
-        reason: data.reason ?? null,
-        sourceUtteranceId: data.sourceUtteranceId ?? null,
-      });
-      discardLiveTranscript(current, {
+      let response: Response;
+      let data: FinalTranscriptSaveResponse | null;
+      try {
+        const result = await fetchJsonResponse<FinalTranscriptSaveResponse>("/api/remote-mic/realtime/transcript", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: current.sessionId,
+            role: current.role,
+            streamId: pending.streamId,
+            transcriptId: pending.transcriptId,
+            captureEpoch: pending.captureEpoch,
+            text,
+            eventId: input.eventId,
+            startedAt: pending.startedAt,
+            firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
+            endedAt: pending.endedAt,
+            finalizedAt: pending.finalizedAt ?? input.finalizedAt,
+            model: pending.model,
+            provider: "local-whisper",
+            blockedAtCapture: pending.blockedAtCapture,
+            aiPlaybackIdAtCapture: pending.aiPlaybackIdAtCapture,
+          }),
+        }, FINAL_SAVE_TIMEOUT_MS);
+        response = result.response;
+        data = result.data;
+      } catch (error) {
+        console.warn("[remote-mic final transcript save failed]", {
+          transcriptId: pending.transcriptId,
+          status: "network_error",
+          attempts: pending.saveAttempts,
+          error,
+        });
+        if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
+          window.setTimeout(() => {
+            void saveFinalTranscriptWithRetry(finalQueueKey, input);
+          }, FINAL_SAVE_RETRY_MS);
+        } else {
+          setError("確定発話を保存できませんでした。通信状態を確認してください。");
+        }
+        return;
+      }
+
+      if (!response.ok) {
+        console.warn("[remote-mic final transcript save rejected]", {
+          transcriptId: pending.transcriptId,
+          status: response.status,
+          attempts: pending.saveAttempts,
+        });
+        if (response.status >= 500 || response.status === 429) {
+          if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
+            window.setTimeout(() => { void saveFinalTranscriptWithRetry(finalQueueKey, input); }, FINAL_SAVE_RETRY_MS);
+          } else {
+            setError("確定発話を保存できませんでした。通信が戻ったら接続し直してください。画面は閉じずにお待ちください。");
+          }
+          return;
+        }
+        discardLiveTranscript(current, { streamId: pending.streamId, transcriptId: pending.transcriptId, reason: "save_rejected" });
+        setError("発話を保存できませんでした。セッションと接続状態を確認してください。");
+        pendingFinalByTranscriptRef.current.delete(finalQueueKey);
+        setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+        return;
+      }
+
+      if (data?.outcome === "skipped") {
+        console.info("[remote-mic final transcript save skipped]", {
+          transcriptId: pending.transcriptId,
+          reason: data.reason ?? null,
+          sourceUtteranceId: data.sourceUtteranceId ?? null,
+        });
+        discardLiveTranscript(current, {
+          streamId: pending.streamId,
+          transcriptId: pending.transcriptId,
+          reason: data.reason ?? "final_rejected",
+        });
+        pendingFinalByTranscriptRef.current.delete(finalQueueKey);
+        setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+        return;
+      }
+      if (
+        data?.outcome !== "created" &&
+        data?.outcome !== "existing" &&
+        data?.outcome !== "skipped"
+      ) {
+        console.warn("[remote-mic final transcript save invalid response]", {
+          transcriptId: pending.transcriptId,
+          attempts: pending.saveAttempts,
+          data,
+        });
+        if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
+          window.setTimeout(() => {
+            void saveFinalTranscriptWithRetry(finalQueueKey, input);
+          }, FINAL_SAVE_RETRY_MS);
+        } else {
+          setError("発話の保存を確認できませんでした。画面を閉じずに接続状態を確認し、もう一度お試しください。");
+        }
+        return;
+      }
+      broadcastFinalTranscript(current, pending.transcriptId, {
         streamId: pending.streamId,
-        transcriptId: pending.transcriptId,
-        reason: data.reason ?? "final_rejected",
+        captureEpoch: pending.captureEpoch,
+        text,
+        startedAt: pending.startedAt,
+        firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
+        finalizedAt: pending.finalizedAt ?? input.finalizedAt ?? new Date().toISOString(),
+        eventId: input.eventId,
       });
       pendingFinalByTranscriptRef.current.delete(finalQueueKey);
-      return;
+      setPendingFinalCount(pendingFinalByTranscriptRef.current.size);
+    } finally {
+      finalSaveInFlightRef.current.delete(finalQueueKey);
     }
-    if (
-      data?.outcome !== "created" &&
-      data?.outcome !== "existing" &&
-      data?.outcome !== "skipped"
-    ) {
-      console.warn("[remote-mic final transcript save invalid response]", {
-        transcriptId: pending.transcriptId,
-        attempts: pending.saveAttempts,
-        data,
-      });
-      if (pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT) {
-        window.setTimeout(() => {
-          void saveFinalTranscriptWithRetry(finalQueueKey, input);
-        }, FINAL_SAVE_RETRY_MS);
-      }
-      return;
+  }
+
+  function retryExhaustedFinalTranscripts(sessionId: string) {
+    for (const [key, pending] of pendingFinalByTranscriptRef.current) {
+      if (pending.session.sessionId !== sessionId || pending.saveAttempts < MAX_FINAL_SAVE_RETRY_COUNT || finalSaveInFlightRef.current.has(key)) continue;
+      pending.saveAttempts = 0;
+      void saveFinalTranscriptWithRetry(key, { firstPartialAt: pending.firstPartialAt, finalizedAt: pending.finalizedAt });
     }
-    broadcastFinalTranscript(current, pending.transcriptId, {
-      streamId: pending.streamId,
-      captureEpoch: pending.captureEpoch,
-      text,
-      startedAt: pending.startedAt,
-      firstPartialAt: pending.firstPartialAt ?? input.firstPartialAt,
-      finalizedAt: pending.finalizedAt ?? input.finalizedAt ?? new Date().toISOString(),
-      eventId: input.eventId,
-    });
-    pendingFinalByTranscriptRef.current.delete(finalQueueKey);
   }
 
   function flushPendingFinalTranscripts() {
@@ -2050,8 +1966,25 @@ export default function RemoteMicClient(props: {
 
 }
 
+async function fetchWithTimeout(url: string, options: RequestInit = {}) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (options.signal?.aborted) controller.abort();
+  options.signal?.addEventListener("abort", abort, { once: true });
+  const timeout = window.setTimeout(abort, SESSION_CHECK_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    // Read the body while the timeout still applies.
+    const data = await response.json();
+    return { ok: response.ok, status: response.status, json: async () => data };
+  } finally {
+    window.clearTimeout(timeout);
+    options.signal?.removeEventListener("abort", abort);
+  }
+}
+
 async function fetchCurrentSession(role: RemoteMicRole, signal?: AbortSignal) {
-  const response = await fetch(`/api/remote-mic/fixed/current?role=${role}`, {
+  const response = await fetchWithTimeout(`/api/remote-mic/fixed/current?role=${role}`, {
     cache: "no-store",
     signal,
   });
@@ -2072,7 +2005,7 @@ async function fetchCurrentSession(role: RemoteMicRole, signal?: AbortSignal) {
 }
 
 async function fetchAiSpeechState(sessionId: string) {
-  const response = await fetch(
+  const response = await fetchWithTimeout(
     `/api/ai/speech-state?sessionId=${encodeURIComponent(sessionId)}`,
     { cache: "no-store" },
   );
@@ -2084,55 +2017,14 @@ async function fetchAiSpeechState(sessionId: string) {
   return response.json() as Promise<AiSpeechStateResponse>;
 }
 
-async function createRealtimeSession(remoteMic: RemoteMicSession, signal: AbortSignal) {
-  const response = await fetch("/api/remote-mic/realtime/session", {
-    signal,
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      sessionId: remoteMic.sessionId,
-      role: remoteMic.role,
-    }),
+async function createLocalSession(remoteMic: RemoteMicSession, signal: AbortSignal) {
+  const response = await fetch("/api/remote-mic/local/session", {
+    signal, method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sessionId: remoteMic.sessionId, role: remoteMic.role }),
   });
-
-  if (!response.ok) {
-    throw new Error(`Realtime session failed: ${response.status}`);
-  }
-
-  return response.json() as Promise<{
-    clientSecret: string;
-    expiresAt: number | null;
-    model: string;
-  }>;
-}
-
-async function createRealtimeCall(clientSecret: string, sdp: string, signal: AbortSignal) {
-  const formData = new FormData();
-  formData.append("sdp", sdp);
-
-  const response = await fetch("https://api.openai.com/v1/realtime/calls", {
-    signal,
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${clientSecret}`,
-    },
-    body: formData,
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text().catch(() => "");
-    console.warn("[remote-mic realtime call failed]", {
-      status: response.status,
-      errorText,
-    });
-    throw new Error(`Realtime call failed: ${response.status}`);
-  }
-
-  return response.text();
-}
-
-function getTranscriptId(event: RealtimeEvent) {
-  return event.item_id ?? event.item?.id ?? event.event_id ?? crypto.randomUUID();
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data?.provider !== "local-whisper") throw new Error(data?.error || "PC内の文字起こしに接続できませんでした。");
+  return data as { model: string; provider: "local-whisper" };
 }
 
 function StatusRow(props: { label: string; value: string }) {
@@ -2162,15 +2054,6 @@ function getHttpsUrl(value: string) {
     return url.toString();
   } catch {
     return "";
-  }
-}
-
-function isHttpsTsNetUrl(value: string) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && url.hostname.endsWith(".ts.net");
-  } catch {
-    return false;
   }
 }
 

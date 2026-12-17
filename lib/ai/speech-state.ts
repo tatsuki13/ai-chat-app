@@ -25,6 +25,9 @@ export async function startAiSpeech(input: {
   }
 
   const startedAt = new Date();
+  const requestedEnd = input.expectedEndAt?.getTime();
+  const expectedEndAt = new Date(Math.min(startedAt.getTime() + 120000,
+    Number.isFinite(requestedEnd) ? Math.max(startedAt.getTime() + 1000, requestedEnd!) : startedAt.getTime() + AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS));
   const state = await prisma.aISpeechState.upsert({
     where: { sessionId: input.sessionId },
     create: {
@@ -35,7 +38,7 @@ export async function startAiSpeech(input: {
       contentType: input.contentType,
       revision: 1,
       startedAt,
-      expectedEndAt: input.expectedEndAt ?? undefined,
+      expectedEndAt,
       endedAt: null,
       releaseAfter: null,
     },
@@ -46,7 +49,7 @@ export async function startAiSpeech(input: {
       contentType: input.contentType,
       revision: { increment: 1 },
       startedAt,
-      expectedEndAt: input.expectedEndAt ?? undefined,
+      expectedEndAt,
       endedAt: null,
       releaseAfter: null,
     },
@@ -81,31 +84,13 @@ export async function endAiSpeech(input: {
   const existing = await prisma.aISpeechState.findUnique({
     where: { sessionId: input.sessionId },
   });
-  const contentType =
-    existing?.contentType === "topic" || existing?.contentType === "question"
-      ? existing.contentType
-      : "question";
-  const nextRevision = (existing?.revision ?? 0) + 1;
-  const state = await prisma.aISpeechState.upsert({
-    where: { sessionId: input.sessionId },
-    create: {
-      sessionId: input.sessionId,
-      active: false,
-      playbackId: input.playbackId,
-      contentType,
-      revision: nextRevision,
-      endedAt,
-      releaseAfter,
-    },
-    update: {
-      active: false,
-      playbackId: input.playbackId,
-      contentType,
-      revision: { increment: 1 },
-      endedAt,
-      releaseAfter,
-    },
+  if (!existing || existing.playbackId !== input.playbackId) return existing;
+  const changed = await prisma.aISpeechState.updateMany({
+    where: { sessionId: input.sessionId, playbackId: input.playbackId, revision: existing.revision },
+    data: { active: false, revision: { increment: 1 }, endedAt, releaseAfter },
   });
+  const state = await prisma.aISpeechState.findUnique({ where: { sessionId: input.sessionId } });
+  if (!changed.count || !state || state.playbackId !== input.playbackId) return state;
 
   publishRemoteMicRealtimeEvent({
     type: "ai_speech_ended",
@@ -127,9 +112,12 @@ export async function endAiSpeech(input: {
 }
 
 export async function getAiSpeechState(sessionId: string) {
-  return prisma.aISpeechState.findUnique({
-    where: { sessionId },
-  });
+  const state = await prisma.aISpeechState.findUnique({ where: { sessionId } });
+  const deadline = state?.expectedEndAt ?? (state?.startedAt ? new Date(state.startedAt.getTime() + AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS) : null);
+  if (state?.active && state.playbackId && deadline && Date.now() > deadline.getTime()) {
+    return endAiSpeech({ sessionId, playbackId: state.playbackId, cancelled: true });
+  }
+  return state;
 }
 
 export function isAiSpeechBlockingTranscription(state: {
