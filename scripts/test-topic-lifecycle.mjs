@@ -354,3 +354,41 @@ test("a late manual save cannot add an old participant's utterance to the new lo
   finish({ id: "saved-old" }); await run;
   assert.deepEqual(updates, []);
 });
+
+for (const scenario of ["external-advance", "late-old-response", "transition-in-flight"]) {
+  test(`session polling keeps the displayed and persisted topics aligned: ${scenario}`, async () => {
+    const source = ts.createSourceFile(page, readFileSync(page, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    let effect;
+    function visit(node) {
+      if (ts.isCallExpression(node) && node.expression.getText(source) === "useEffect"
+          && node.getText(source).includes("void fetchSessionDetail(session.id)")) effect = node.getText(source);
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+    assert.ok(effect);
+    let poll, finish;
+    const old = sessionAt(0), newer = sessionAt(1), restored = [], applied = [];
+    const g = {
+      session: old, sessionRef: { current: old }, sessionSyncInFlightRef: { current: false },
+      topicTransitionInFlightRef: { current: null }, completionState: "active", requestedSessionId: old.id,
+      REMOTE_MIC_SESSION_SYNC_MS: 1000, useEffect: run => run(),
+      window: { setInterval: run => { poll = run; }, clearInterval() {} },
+      fetchSessionDetail: () => new Promise(resolve => { finish = resolve; }),
+      markPersistedUtterances: items => items, removePersistedLiveTranscripts() {},
+      setSession: snapshot => applied.push(snapshot), setUtterances() {}, setUtteranceTotal() {},
+      getSessionTopicIndex, dialogueTimerRef: { current: { snapshot: () => ({ topicIndex: 0 }) } },
+      restoreTopicTiming: snapshot => restored.push(getSessionTopicIndex(snapshot)),
+      isSessionNotFoundError: () => false,
+    };
+    vm.runInNewContext(ts.transpileModule(effect, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, g);
+    poll();
+    if (scenario === "late-old-response") g.sessionRef.current = newer;
+    if (scenario === "transition-in-flight") g.topicTransitionInFlightRef.current = "changing";
+    finish({ session: scenario === "external-advance" ? newer : old, utterances: [], utterance_count: 0 });
+    await new Promise(resolve => setImmediate(resolve));
+    if (scenario === "external-advance") {
+      assert.deepEqual(restored, [1]);
+      assert.equal(g.sessionRef.current, newer);
+    } else assert.equal(applied.length, 0, "an obsolete poll must not overwrite the current session");
+  });
+}

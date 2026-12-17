@@ -853,7 +853,14 @@ function SessionPageClient() {
       sessionSyncInFlightRef.current = true;
       void fetchSessionDetail(session.id)
         .then((detail) => {
-          if (sessionRef.current?.id !== session.id) return;
+          if (sessionRef.current?.id !== session.id || topicTransitionInFlightRef.current) return;
+          const savedTopicIndex = getSessionTopicIndex(detail.session);
+          // A poll started before our PATCH may finish after it. Do not restore its old snapshot.
+          if (savedTopicIndex < getSessionTopicIndex(sessionRef.current)) return;
+          if (completionState === "active" && savedTopicIndex !== dialogueTimerRef.current!.snapshot().topicIndex) {
+            restoreTopicTiming(detail.session);
+          }
+          sessionRef.current = detail.session;
           const persistedUtterances = markPersistedUtterances(detail.utterances);
           removePersistedLiveTranscripts(persistedUtterances);
 
@@ -905,7 +912,7 @@ function SessionPageClient() {
       window.clearInterval(timerId);
       sessionSyncInFlightRef.current = false;
     };
-  }, [requestedSessionId, session?.id, session?.ended_at]);
+  }, [requestedSessionId, session?.id, session?.ended_at, completionState]);
 
   useEffect(() => {
     promptPanelRef.current = promptPanel;
