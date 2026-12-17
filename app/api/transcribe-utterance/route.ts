@@ -1,74 +1,46 @@
 import { NextResponse } from "next/server";
 import { normalizeConversationSpeaker } from "../../../lib/acp-mvp";
-import { transcribeAudioFile } from "../../../lib/server/transcription/transcribe-audio";
+import { LocalTranscriptionError, transcribeLocalWav } from "../../../lib/server/transcription/local-whisper";
 
 export const runtime = "nodejs";
 
-const MIN_AUDIO_BYTES = 512;
+// PC push-to-talk can contain a longer turn than the phones' short segments.
+const MAX_AUDIO_BYTES = 25_000_000;
 
 export async function POST(request: Request) {
   try {
-    const apiKey = process.env.OPENAI_API_KEY;
-
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: "OPENAI_API_KEY is required for audio transcription" },
-        { status: 503 },
-      );
+    if (Number(request.headers.get("content-length")) > MAX_AUDIO_BYTES + 64_000) {
+      return NextResponse.json({ error: "録音音声が長すぎます。短く区切って録音してください。" }, { status: 413 });
     }
-
     const formData = await request.formData();
     const rawSpeaker = requiredString(formData.get("speaker"));
-    const speaker = normalizeSpeaker(rawSpeaker);
+    const speaker = normalizeConversationSpeaker(rawSpeaker);
     const audio = formData.get("audio");
-
-    if (!isSpeaker(rawSpeaker) || !(audio instanceof File)) {
-      return NextResponse.json(
-        { error: "speaker and audio are required" },
-        { status: 400 },
-      );
+    const profile = requiredString(formData.get("recognitionProfile")) || 'default';
+    if (profile !== 'default' && profile !== 'stereo-context') {
+      return NextResponse.json({ error: "文字起こし設定が不正です。" }, { status: 400 });
     }
-
-    if (audio.size < MIN_AUDIO_BYTES) {
-      return NextResponse.json({
-        skipped: true,
-        speaker,
-        transcript: "",
-      });
+    if (!["elder", "caregiver"].includes(rawSpeaker) || !(audio instanceof File)) {
+      return NextResponse.json({ error: "speaker and audio are required" }, { status: 400 });
     }
-
-    const transcript = await transcribeAudioFile(audio);
-
-    if (!transcript) {
-      return NextResponse.json({
-        skipped: true,
-        speaker,
-        transcript: "",
-      });
+    if (audio.size > MAX_AUDIO_BYTES) {
+      return NextResponse.json({ error: "録音音声が長すぎます。短く区切って録音してください。" }, { status: 413 });
     }
+    if (audio.size < 512) return NextResponse.json({ skipped: true, speaker, transcript: "" });
 
+    const result = await transcribeLocalWav(audio, request.signal, MAX_AUDIO_BYTES, profile);
     return NextResponse.json({
-      speaker,
-      transcript,
+      speaker, transcript: result.text, skipped: !result.text,
+      provider: result.provider, model: result.model,
     });
   } catch (error) {
-    console.error("Failed to transcribe utterance", error);
-
-    return NextResponse.json(
-      { error: "Failed to transcribe utterance" },
-      { status: 500 },
-    );
+    console.warn("[pc local transcription failed]", { message: error instanceof Error ? error.message : "unknown" });
+    return NextResponse.json({
+      error: error instanceof LocalTranscriptionError ? error.message : "PC内での文字起こしに失敗しました。",
+    }, { status: error instanceof LocalTranscriptionError ? error.status : 500 });
   }
 }
 
 function requiredString(value: FormDataEntryValue | null) {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function normalizeSpeaker(value: string) {
-  return normalizeConversationSpeaker(value);
-}
-
-function isSpeaker(value: string): value is "elder" | "caregiver" {
-  return value === "elder" || value === "caregiver";
 }

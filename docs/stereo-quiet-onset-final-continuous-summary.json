@@ -1,0 +1,113 @@
+{
+  "source": "/tmp/stereo-onset-guard-continuous.json",
+  "kind": "real_time_synthetic_endurance_not_hardware_or_smartphone_comparison",
+  "requestedSeconds": 64,
+  "actualSeconds": 66.694871418,
+  "stoppedEarly": false,
+  "expectedTurns": 12,
+  "savedTurns": 12,
+  "missingTurns": 0,
+  "splitTurns": 0,
+  "falsePositives": 0,
+  "maximumPending": 2,
+  "errors": [],
+  "queueElapsedMs": {
+    "count": 12,
+    "min": 2087.175123000001,
+    "median": 2202.3922500000044,
+    "p95": 4086.5507350000044,
+    "max": 4086.5507350000044
+  },
+  "speechToSavedMs": {
+    "count": 12,
+    "min": 3790,
+    "median": 3888,
+    "p95": 5784,
+    "max": 5784
+  },
+  "conditions": {
+    "left_only:elder": {
+      "turns": 2,
+      "missing": 0,
+      "split": 0,
+      "referenceCharacters": 50,
+      "characterEdits": 0,
+      "cerIncludingMissing": 0
+    },
+    "right_only:caregiver": {
+      "turns": 2,
+      "missing": 0,
+      "split": 0,
+      "referenceCharacters": 60,
+      "characterEdits": 0,
+      "cerIncludingMissing": 0
+    },
+    "simultaneous:elder": {
+      "turns": 2,
+      "missing": 0,
+      "split": 0,
+      "referenceCharacters": 50,
+      "characterEdits": 0,
+      "cerIncludingMissing": 0
+    },
+    "simultaneous:caregiver": {
+      "turns": 2,
+      "missing": 0,
+      "split": 0,
+      "referenceCharacters": 60,
+      "characterEdits": 0,
+      "cerIncludingMissing": 0
+    },
+    "unequal_simultaneous:elder": {
+      "turns": 2,
+      "missing": 0,
+      "split": 0,
+      "referenceCharacters": 50,
+      "characterEdits": 0,
+      "cerIncludingMissing": 0
+    },
+    "unequal_simultaneous:caregiver": {
+      "turns": 2,
+      "missing": 0,
+      "split": 0,
+      "referenceCharacters": 60,
+      "characterEdits": 4,
+      "cerIncludingMissing": 0.06666666666666667
+    }
+  },
+  "resources": {
+    "evaluator": {
+      "samples": 14,
+      "firstRssMiB": 196.37890625,
+      "lastRssMiB": 309.81640625,
+      "maxRssMiB": 309.81640625,
+      "meanCpuPercentOfOneCore": 26.18176136822549,
+      "peakSampleCpuPercentOfOneCore": 34.116829500356886
+    },
+    "whisper": {
+      "samples": 14,
+      "firstRssMiB": 898.05859375,
+      "lastRssMiB": 898.24609375,
+      "maxRssMiB": 898.24609375,
+      "meanCpuPercentOfOneCore": 143.8465420380564,
+      "peakSampleCpuPercentOfOneCore": 321.82749194893944
+    },
+    "nextjs": {
+      "samples": 14,
+      "firstRssMiB": 1071.25390625,
+      "lastRssMiB": 1053.15234375,
+      "maxRssMiB": 1080.421875,
+      "meanCpuPercentOfOneCore": 2.652114500340417,
+      "peakSampleCpuPercentOfOneCore": 4.651885559705838
+    }
+  },
+  "limits": [
+    "Node capture/worker wrapper replaces browser hardware path",
+    "No acoustic crosstalk or smartphone browser processing",
+    "CPU ticks are raw Linux counters; UI/browser CPU is not measured",
+    "Fixed neutral synthetic sentences; not natural ACP dialogue quality",
+    "CPU percent uses one core = 100%; sum can exceed 100%",
+    "RSS includes native buffers and runtime allocation; growth alone does not prove a leak",
+    "No latency/quality acceptance threshold was selected in advance"
+  ]
+}

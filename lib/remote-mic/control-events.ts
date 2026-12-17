@@ -87,6 +87,13 @@ export function createLiveTranscriptKey(event: {
   ].join(":");
 }
 
+export function trackLiveTranscriptEvent(settled: Set<string>, event: LiveTranscriptEvent | TranscriptDiscardedEvent) {
+  const key = createLiveTranscriptKey(event);
+  if (event.type === "transcript.partial") return settled.has(key) ? null : key;
+  settled.add(key);
+  return key;
+}
+
 export function isRemoteMicRole(value: unknown): value is RemoteMicRole {
   return value === "elder" || value === "caregiver";
 }

@@ -1,5 +1,7 @@
 # Fixed Smartphone Mic Realtime Implementation
 
+> Historical OpenAI Realtime transport documentation. The smartphone UI now uses local Whisper on the PC. See [local-smartphone-mic.md](./local-smartphone-mic.md) for current setup and behavior. The transcript-save endpoint and PC control events below remain shared.
+
 ## Data Flow
 
 The fixed smartphone microphones use OpenAI Realtime transcription.
@@ -25,8 +27,8 @@ Audio data is sent only from the smartphone browser to OpenAI Realtime. The app 
 - `OPENAI_REALTIME_TRANSCRIBE_PROMPT`: optional prompt override.
 - `OPENAI_REALTIME_VAD_SILENCE_MS`: optional server VAD silence duration, default `700`.
 - `OPENAI_REALTIME_VAD_THRESHOLD`: optional server VAD threshold, default `0.5`.
-- `OPENAI_TRANSCRIBE_MODEL` / `OPENAI_TRANSCRIBE_PROMPT`: still used by the separate PC built-in microphone transcription path.
-- `NEXT_PUBLIC_BROWSER_SPEECH_ENABLED`: optional browser speech synthesis toggle.
+- PC microphone transcription now uses local Whisper, like the smartphone UI. The former PC cloud model/prompt settings have been removed; see [microphone selection](./microphone-selection.md).
+- PC read-aloud uses the separate [Realtime reader](./realtime-read-aloud.md); the former browser speech toggle has been removed.
 - `NEXT_PUBLIC_AUDIO_TRANSCRIPTION`: optional PC built-in microphone transcription toggle.
 
 ## Runtime Constraints
@@ -44,7 +46,7 @@ The session endpoint creates a transcription session and returns only the short-
 - `conversation.item.input_audio_transcription.completed`
 - `error`
 
-The app does not enable OpenAI audio responses for the smartphone mic path. AI voice playback is handled by browser `speechSynthesis` on the PC.
+The app does not enable OpenAI audio responses for the smartphone mic path. AI voice playback is handled by a separate Realtime text-reader session on the PC; see [Realtime read-aloud](./realtime-read-aloud.md).
 
 ## Partial And Final Handling
 
@@ -64,9 +66,9 @@ Before PC speech playback:
 2. PC stores AI speech state with `action = start`.
 3. The server publishes `ai_speech_started` with `playbackId` and `revision`.
 4. Connected elder and caregiver phones set the existing capture `GainNode` to `0` and ACK `mic.capture_state` with `captureState = suppressed`.
-5. PC starts browser speech only after the target connected phones ACK suppression.
-6. `SpeechSynthesisUtterance.onstart` records actual playback start.
-7. `onend` or `onerror` records actual playback end.
+5. PC requests verified Realtime read-aloud audio only after the target connected phones ACK suppression.
+6. The shared audio player records actual playback start.
+7. Playback completion, failure, or cancellation records actual playback end.
 8. PC stores AI speech state with `action = end` or `action = cancel`.
 9. The server publishes `ai_speech_ended` with a new `revision` and `releaseAfter`.
 10. Phones wait until `releaseAfter`, confirm the current DB AI speech state is inactive, set the same `GainNode` back to `1`, and ACK `mic.capture_state` with `captureState = resumed`.
@@ -74,6 +76,10 @@ Before PC speech playback:
 AI speech temporary mute does not close the DataChannel, RTCPeerConnection, MediaStreamTrack, MediaStream, or OpenAI Realtime connection. It also does not use `MediaStreamTrack.enabled` for AI playback suppression.
 
 ## Reconnection And Stream Identity
+
+The phone distinguishes microphone permission, local preparation, audio transport connection, and PC acknowledgement. It only shows a completed connection after the peer is connected, the data channel is open, the audio tracks and context are live, and the fixed-role state write has succeeded. PC readiness additionally requires fresh heartbeat, `realtimeConnected`, `captureState = listening`, and `muted = false`.
+
+Connection attempts are cancellable. Stopping invalidates pending permission, session-secret, SDP, and acknowledgement work; a microphone stream granted after cancellation has all tracks stopped. Fixed-role state writes are serialized so a delayed ready notification cannot overwrite a later stop. Automatic recovery uses the same readiness checks, and a final failure offers manual retry. AI playback suppression remains a temporary pause on the existing connection.
 
 Every Realtime connection gets a new `streamId`. Reconnection keeps pending final transcripts from old streams. Old-stream finals can still be saved, while old-stream partial updates do not overwrite current-stream partials.
 
@@ -132,6 +138,6 @@ It also adds indexes and a unique key on `session_id, speaker, remote_stream_id,
 ## Known Limits
 
 - The SSE fanout is in-memory and local-experiment oriented.
-- Browser `speechSynthesis` timing depends on the PC browser and OS voice engine.
+- Read-aloud requires an internet connection and Realtime model access. It does not use the OS speech engine.
 - There is no per-device authentication beyond the current active session and role checks.
 - Real-world latency and partial timing must be measured on the actual phones and network.

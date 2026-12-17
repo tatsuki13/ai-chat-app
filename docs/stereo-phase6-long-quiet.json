@@ -1,0 +1,92 @@
+{
+  "kind": "synthetic_long_quiet_not_hardware_quality",
+  "credit": "VOICEVOX:ずんだもん（ノーマル）",
+  "settings": {
+    "noiseSuppression": true,
+    "autoGain": true,
+    "strength": 0.7,
+    "maxGainDb": 18,
+    "maxGainDbByChannel": {
+      "left": 18,
+      "right": 18
+    }
+  },
+  "detection": {
+    "thresholdDb": {
+      "left": -48,
+      "right": -48
+    },
+    "noiseMarginDb": 10,
+    "silenceMs": 1600,
+    "maxDurationMs": 30000
+  },
+  "results": [
+    {
+      "trial": {
+        "name": "long_single",
+        "reference": "今日は、普段の暮らしについて少し長く話します。朝は七時ごろに起きて、窓を開けて外の天気を確かめます。晴れていれば朝食の後で近くの公園まで歩きます。公園では季節の花を見ながら、急がずに自分のペースで散歩します。雨の日には家で本を読んだり、写真を整理したりして過ごします。昼食の後は少し休み、午後には買い物に出かけることもあります。夕方になったら家族と一緒に夕食の支度をします。食事をしながら、その日にあった出来事や、明日の予定について話します。これからも、こうした毎日の時間を大切にしていきたいと思っています。",
+        "rms": 0.04,
+        "noise": 0
+      },
+      "sourceSeconds": 45.76,
+      "text": "今日は、の暮らしについて少し長く話します。朝は7時ごろに起きて、窓を開けて外の天気を確かめます。晴れていれば朝食の後で近くの公園まで歩きます。公園では季節の花を見ながら、急がずに自分のペースで散歩します。雨の日には家で本を読んだり、写真を整理したりして過ごします。中食の後は少し休み、午後には買い物に出かけることもあります。夕方になったら家族と一緒に夕食の支度をします食事をしながらその日に会った出来事や明日の予定について話しますこれからもこうした毎日の時間を大切にしていきたいと思っています",
+      "cer": 0.02109704641350211,
+      "segments": [
+        {
+          "text": "今日は、の暮らしについて少し長く話します。朝は7時ごろに起きて、窓を開けて外の天気を確かめます。晴れていれば朝食の後で近くの公園まで歩きます。公園では季節の花を見ながら、急がずに自分のペースで散歩します。雨の日には家で本を読んだり、写真を整理したりして過ごします。中食の後は少し休み、午後には買い物に出かけることもあります。",
+          "provider": "local-whisper",
+          "model": "small",
+          "elapsedMs": 5715.0036230000005,
+          "utteranceId": "91eba1cc-4089-4f52-a3fc-27f19be58d42",
+          "firstFrame": 0,
+          "endFrame": 1440000,
+          "reason": "max-duration",
+          "speaker": "elder"
+        },
+        {
+          "text": "夕方になったら家族と一緒に夕食の支度をします食事をしながらその日に会った出来事や明日の予定について話しますこれからもこうした毎日の時間を大切にしていきたいと思っています",
+          "provider": "local-whisper",
+          "model": "small",
+          "elapsedMs": 2698.726466,
+          "utteranceId": "91eba1cc-4089-4f52-a3fc-27f19be58d42",
+          "firstFrame": 1440000,
+          "endFrame": 2268480,
+          "reason": "silence",
+          "speaker": "elder"
+        }
+      ],
+      "gapSamplesBetweenSegments": [
+        0
+      ],
+      "oneUtteranceIdentity": true,
+      "leakedOtherSpeaker": false
+    },
+    {
+      "trial": {
+        "name": "quiet_single_with_noise",
+        "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+        "rms": 0.004,
+        "noise": 0.003
+      },
+      "sourceSeconds": 4.746666666666667,
+      "text": "天気が良いので、近くの公園まで散歩に出かけます",
+      "cer": 0.12,
+      "segments": [
+        {
+          "text": "天気が良いので、近くの公園まで散歩に出かけます",
+          "provider": "local-whisper",
+          "model": "small",
+          "elapsedMs": 2108.8762209999986,
+          "utteranceId": "5deaf994-aa8b-41ea-9198-7be8d87e707e",
+          "firstFrame": 0,
+          "endFrame": 305280,
+          "reason": "silence",
+          "speaker": "elder"
+        }
+      ],
+      "gapSamplesBetweenSegments": [],
+      "oneUtteranceIdentity": true,
+      "leakedOtherSpeaker": false
+    }
+  ]
+}

@@ -23,17 +23,20 @@ export class DialogueTimer {
     this.reset();
   }
 
-  reset() {
+  reset(topicIndex = 0) {
+    if (!Number.isInteger(topicIndex) || topicIndex < 0 || topicIndex >= this.topicCount) {
+      throw new RangeError("Invalid topic index");
+    }
     this.runningSince = null;
     this.state = {
       version: 1,
       durationMs: this.durationMs,
       topicCount: this.topicCount,
-      topicIndex: 0,
+      topicIndex,
       started: false,
       completedElapsedMs: 0,
       topicElapsedMs: 0,
-      topicTargetMs: this.durationMs / this.topicCount,
+      topicTargetMs: this.durationMs / (this.topicCount - topicIndex),
     };
   }
 

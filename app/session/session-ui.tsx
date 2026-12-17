@@ -10,6 +10,7 @@ export type PromptPanelState = {
   title: string;
   body: string;
   tone: PromptTone;
+  topicIntroduction?: string;
 };
 
 export type LiveTranscriptLike = {
@@ -58,6 +59,10 @@ export type RemoteMicRoleStatusLike = {
   captureState?: "idle" | "listening" | "suppressed" | "reconnecting" | "error";
 };
 
+export function SpeechCredit() {
+  return <p className="mt-4 text-[11px] text-stone-500">音声：VOICEVOX:四国めたん</p>;
+}
+
 export function SessionShell(props: {
   topDetails?: ReactNode;
   header: ReactNode;
@@ -102,6 +107,7 @@ export function SessionShell(props: {
           </div>
           {props.rightPanel ? <div className="space-y-3">{props.rightPanel}</div> : null}
         </div>
+        <SpeechCredit />
       </section>
     </main>
   );
@@ -110,11 +116,13 @@ export function SessionShell(props: {
 export function PromptPanel(props: {
   prompt: PromptPanelState | null;
   topicTitle: string;
+  topicIntroduction?: string;
   topicIndex: number;
   topicCount: number;
   aiSpeechActive: boolean;
 }) {
-  if (!props.prompt) {
+  const topicIntroduction = props.topicIntroduction ?? props.prompt?.topicIntroduction;
+  if (!props.prompt && !topicIntroduction) {
     return (
       <div className="flex min-h-[296px] flex-col justify-center overflow-hidden rounded-md border border-stone-200 bg-white px-4 py-4 lg:h-[316px]">
         <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
@@ -127,16 +135,22 @@ export function PromptPanel(props: {
     );
   }
 
+  const prompt = props.prompt ?? {
+    title: "AI質問", body: "「AI質問生成」を押すと、ここに質問が表示されます。", tone: "status",
+  };
+
   const toneClass =
-    props.prompt.tone === "error"
-      ? "border-red-300 bg-red-50"
-      : props.prompt.tone === "end"
-        ? "border-amber-300 bg-amber-50"
-        : props.prompt.tone === "switch"
-          ? "border-emerald-600 bg-emerald-50"
-          : props.prompt.tone === "status"
-            ? "border-stone-300 bg-white"
-            : "border-sky-300 bg-sky-50";
+    topicIntroduction
+      ? "border-emerald-600 bg-emerald-50"
+      : prompt.tone === "error"
+        ? "border-red-300 bg-red-50"
+        : prompt.tone === "end"
+          ? "border-amber-300 bg-amber-50"
+          : prompt.tone === "switch"
+            ? "border-emerald-600 bg-emerald-50"
+            : prompt.tone === "status"
+              ? "border-stone-300 bg-white"
+              : "border-sky-300 bg-sky-50";
 
   return (
     <div className={`flex min-h-[296px] flex-col overflow-hidden rounded-md border px-4 py-4 lg:h-[316px] ${toneClass}`}>
@@ -144,18 +158,39 @@ export function PromptPanel(props: {
         <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
           話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
         </div>
-        <div className="text-[13px] font-black text-stone-700">
-          {props.prompt.title}
+        {!topicIntroduction ? (
+          <div className="text-[13px] font-black text-stone-700">{prompt.title}</div>
+        ) : null}
+        <p className="text-[11px] font-bold text-stone-500">読み上げはAIが生成した音声です。</p>
+        <div className="min-h-[22px]">
+          {props.aiSpeechActive ? (
+            <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
+              AI音声の再生中はスマートフォンの音声入力を一時停止しています
+            </div>
+          ) : null}
         </div>
-        {props.aiSpeechActive ? (
-          <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
-            AI音声の再生中はスマートフォンの音声入力を一時停止しています
+      </div>
+      <div className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap">
+        {topicIntroduction ? (
+          <div className="mb-4 border-b border-emerald-200 pb-3">
+            <div className="text-[12px] font-black text-stone-600">テーマ提示</div>
+            <p className="mt-1 text-[18px] font-bold leading-relaxed text-stone-800">
+              {topicIntroduction}
+            </p>
           </div>
         ) : null}
+        {topicIntroduction ? (
+          <div className="mb-1 text-[12px] font-black text-stone-600">AI質問</div>
+        ) : null}
+        <div aria-live="polite" aria-atomic="true">
+          {topicIntroduction && (prompt.tone === "error" || prompt.tone === "end") ? (
+            <div className="mb-1 text-[13px] font-bold text-stone-700">{prompt.title}</div>
+          ) : null}
+          <p className="text-[22px] font-black leading-relaxed text-stone-950">
+            {prompt.body}
+          </p>
+        </div>
       </div>
-      <p className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-[22px] font-black leading-relaxed text-stone-950">
-        {props.prompt.body}
-      </p>
     </div>
   );
 }
@@ -237,6 +272,7 @@ export function RemoteMicConversationBubble(props: {
 export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLike }) {
   const isSpeakerB = props.transcript.role === "caregiver";
   const isPartial = props.transcript.status === "partial";
+  const isWaiting = isPartial && props.transcript.text === "…";
 
   return (
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
@@ -255,7 +291,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
           >
             {speakerLabel(props.transcript.role)}
           </div>
-          {isPartial ? (
+          {isPartial && !isWaiting ? (
             <div
               className={`rounded-md px-2 py-0.5 text-[10px] font-black ${
                 isSpeakerB
@@ -267,7 +303,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
             </div>
           ) : null}
         </div>
-        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">
+        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug" aria-label={isWaiting ? "音声を認識しています" : undefined}>
           {props.transcript.text}
         </p>
         <time
@@ -522,13 +558,13 @@ export function RemoteMicStatus(props: {
 function MicStatusRow(props: { label: string; status: RemoteMicRoleStatusLike }) {
   const ready = props.status.ready;
   const captureState = props.status.captureState ?? "idle";
-  const value = ready
-    ? captureState === "suppressed"
-      ? "AI音声中ミュート"
-      : "接続済み"
-    : props.status.status === "connected"
-      ? "接続確認中"
-      : "未接続";
+  const value = props.status.status === "connected" && props.status.realtimeConnected && captureState === "suppressed" && props.status.muted === true
+    ? "AI音声中・一時停止"
+    : ready
+      ? "接続完了"
+      : props.status.status === "connected"
+        ? captureState === "error" ? "接続エラー" : props.status.realtimeConnected ? "接続確認中" : "マイク接続待ち"
+        : "未接続";
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-md border border-stone-200 bg-stone-50 px-3 py-2">

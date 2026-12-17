@@ -5,16 +5,31 @@ import {
   KeyboardEvent,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
+import { preparePcAudioForWhisper } from "../../lib/client/pc-transcription";
+import { RealtimeSpeechPlayer } from "../../lib/client/realtime-speech";
 import { DialogueTimer } from "../../lib/dialogue-timer";
+import { fetchJsonResponse } from "../../lib/client/fetch-json";
+import { getSessionTopicIndex, restoreSessionTimer } from "../../lib/session-topic";
+import { SessionStereoInput, type SessionStereoSettings, type SessionStereoSegment } from "../../lib/client/stereo-mic/session-input";
+import { DEFAULT_CHANNEL_MAPPING } from "../../lib/client/stereo-mic/channel-mapping";
+import { DEFAULT_DETECTION_SETTINGS } from "../../lib/client/stereo-mic/segmentation";
+import { DEFAULT_ENHANCEMENT_OPTIONS } from "../../lib/client/stereo-mic/enhancement";
+import { speakerMeterLevels } from "../../lib/client/stereo-mic/diagnostics";
+import type { CaptureInfo } from "../../lib/client/stereo-mic/capture";
+import { StereoMicrophonePanel } from "./stereo-microphone-panel";
+import { ParticipantIdInput } from "./participant-id-input";
 import {
   buildSlotControlDebugState,
   DISCUSSION_TOPIC,
   DISCUSSION_TOPICS,
   type SlotControlDebugState,
+  type QuestionPolicyMetadata,
 } from "../../lib/acp-mvp";
 import {
   createSingleMicInputService,
@@ -26,16 +41,20 @@ import {
 } from "./audio-input-service";
 import {
   createLiveTranscriptKey,
+  trackLiveTranscriptEvent,
   type LiveTranscriptEvent,
   type RemoteMicRealtimeEvent,
 } from "../../lib/remote-mic/control-events";
 import {
+  SpeechCredit,
   ActionButton as SharedActionButton,
   PromptPanel as SharedPromptPanel,
   RemoteMicConversationBubble as SharedRemoteMicConversationBubble,
   createConversationEntries as createSharedConversationEntries,
+  type PromptPanelState,
 } from "./session-ui";
 
+type MicrophoneMode = "smartphone" | "pc" | "stereo";
 type Speaker = "caregiver" | "elder";
 type SpeakerRole = Speaker;
 type SpeakerWithUnknown = Speaker | "unknown";
@@ -56,12 +75,7 @@ type PlaybackStatus =
   | "cancelled"
   | "text_only"
   | "not_started";
-type SpeechPlaybackResult = {
-  startedAt: string | null;
-  endedAt: string;
-  status: Extract<PlaybackStatus, "completed" | "failed" | "cancelled">;
-  errorCode: string | null;
-};
+
 type ActivePlaybackControl = {
   playbackId: string;
   contentType: "topic" | "question";
@@ -220,24 +234,12 @@ type SlotState = {
 
 type ProposalReason =
   | "base_time_elapsed"
-  | "core_slots_completed"
-  | "no_more_to_add"
-  | "not_considered"
-  | "prefer_not_to_answer"
-  | "ai_advance_topic"
   | "ready_to_end";
 
 type TopicTransitionProposal = {
   reason: ProposalReason;
   suggestedAt: number;
   topicIndex: number;
-  source?: "timer" | "ai_question";
-  proposalId?: string;
-  sessionId?: string;
-  topicId?: string;
-  slotRevision?: number;
-  basedOnUtteranceId?: string | null;
-  action?: "advance_topic";
 };
 
 type SessionCompletionState =
@@ -246,12 +248,6 @@ type SessionCompletionState =
   | "generating_minutes"
   | "completed"
   | "failed";
-
-type PromptPanelState = {
-  title: string;
-  body: string;
-  tone: PromptTone;
-};
 
 type TranscribeUtteranceResponse = {
   transcript?: string;
@@ -279,8 +275,8 @@ type StoredFinalMinutes = {
 };
 
 type UpdateSlotsResponse = {
-  outcome?: "updated" | "already_current" | "no_utterances" | "in_progress";
-  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress";
+  outcome?: "updated" | "already_current" | "no_utterances" | "in_progress" | "deferred";
+  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress" | "deferred";
   slot_states: SlotState[];
   sub_slot_states: DeveloperSubSlotState[];
   slot_control?: SlotControlDebugState;
@@ -335,6 +331,9 @@ type ReplaySessionResponse = {
 type AiQuestionResponse = {
   requestId?: string;
   request_status?: "processing" | "completed" | "failed";
+  question_policy?: QuestionPolicyMetadata;
+  decision_reason?: string;
+  opening_question?: { introduction: string; question: string };
   idempotent_replay?: boolean;
   failed?: boolean;
   error?: string;
@@ -376,7 +375,7 @@ type AiQuestionResponse = {
   reason?: string;
   error_code?: string;
   in_progress?: boolean;
-  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress";
+  slot_update_outcome?: "updated" | "already_current" | "no_utterances" | "in_progress" | "deferred";
   slot_states?: SlotState[];
   sub_slot_states?: DeveloperSubSlotState[];
   slot_control?: SlotControlDebugState | null;
@@ -394,6 +393,7 @@ class ApiRequestError extends Error {
   }
 }
 
+const MICROPHONE_MODE_STORAGE_KEY = "acp-microphone-mode-v1";
 const STORAGE_KEY = "acp-hitl-pending-auto-session-id";
 const PARTICIPANT_ID_DRAFT_STORAGE_KEY = "acp-hitl-participant-id-draft";
 const PARTICIPANT_ID_DRAFT_QUERY_PARAM = "participantId";
@@ -405,17 +405,10 @@ const PROPOSAL_COOLDOWN_MS = 100 * 1000;
 const TIMER_TICK_MS = 1000;
 const PROMPT_STATUS_RESTORE_DELAY_MS = 2000;
 const PROMPT_ERROR_RESTORE_DELAY_MS = 3000;
-const AI_SPEECH_RELEASE_DELAY_MS = 500;
-const AI_SPEECH_START_TIMEOUT_MS = 5_000;
-const AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS = 45_000;
 const REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS = 8_000;
 const REMOTE_MIC_CONTROL_STATE_POLL_MS = 250;
 const REMOTE_MIC_START_READY_TIMEOUT_MS = 45_000;
 const REMOTE_MIC_START_READY_POLL_MS = 1_000;
-const BROWSER_SPEECH_ENABLED =
-  process.env.NEXT_PUBLIC_BROWSER_SPEECH_ENABLED !== "false";
-const REALTIME_SPEECH_ENABLED =
-  process.env.NEXT_PUBLIC_REALTIME_SPEECH_ENABLED !== "false";
 const REMOTE_MIC_SESSION_SYNC_MS = 3_000;
 const AUDIO_TRANSCRIPTION_ENABLED =
   process.env.NEXT_PUBLIC_AUDIO_TRANSCRIPTION !== "false";
@@ -427,7 +420,8 @@ function createOpeningPrompt(
 ): PromptPanelState {
   return {
     title: "最初の話題提供",
-    body: topic.opening_prompt,
+    topicIntroduction: topic.introduction,
+    body: topic.openingQuestion,
     tone: "switch",
   };
 }
@@ -437,7 +431,8 @@ function createTopicTransitionPrompt(
 ): PromptPanelState {
   return {
     title: "次の話題へ",
-    body: topic.opening_prompt,
+    topicIntroduction: topic.introduction,
+    body: topic.openingQuestion,
     tone: "switch",
   };
 }
@@ -460,9 +455,28 @@ function SessionPageClient() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [utterances, setUtterances] = useState<Utterance[]>([]);
   const [utteranceTotal, setUtteranceTotal] = useState(0);
+  const [microphoneMode, setMicrophoneMode] = useState<MicrophoneMode>("smartphone");
+  const microphoneModeRef = useRef<MicrophoneMode>("smartphone");
+  const stereoInputRef = useRef<{ service: SessionStereoInput; sessionId: string | null } | null>(null);
+  const stereoConnectingRef = useRef(false);
+  const stereoMountedRef = useRef(false);
+  const [stereoSettings, setStereoSettings] = useState<SessionStereoSettings>({ mapping: DEFAULT_CHANNEL_MAPPING, detection: DEFAULT_DETECTION_SETTINGS, enhancement: DEFAULT_ENHANCEMENT_OPTIONS });
+  const [stereoDeviceId, setStereoDeviceId] = useState("");
+  const [stereoInfo, setStereoInfo] = useState<CaptureInfo | null>(null);
+  const [stereoConnecting, setStereoConnecting] = useState(false);
+  const [stereoListening, setStereoListening] = useState(false);
+  const [stereoPaused, setStereoPaused] = useState(false);
+  const [stereoBusy, setStereoBusy] = useState(false);
+  const [stereoPending, setStereoPending] = useState(0);
+  const [stereoError, setStereoError] = useState("");
+  const [stereoMeter, setStereoMeter] = useState({ left: 0, right: 0 });
+  const [stereoProcessedMeter, setStereoProcessedMeter] = useState({ left: 0, right: 0 });
+  const stereoRoleLevels = speakerMeterLevels(stereoProcessedMeter, stereoSettings.mapping);
+  const stereoContextRef = useRef<{ sessionId: string; topicId: string; topicIndex: number } | null>(null);
+  const pendingVoiceChunksRef = useRef(new Set<Promise<void>>());
   const [speaker, setSpeaker] = useState<Speaker>("elder");
   const [draft, setDraft] = useState("");
-  const [busyAction, setBusyAction] = useState<
+  const [busyAction, setBusyActionState] = useState<
     ButtonType | "start" | "id" | "dialogue_start" | null
   >("start");
   const [promptPanel, setPromptPanel] = useState<PromptPanelState | null>(
@@ -493,10 +507,10 @@ function SessionPageClient() {
     boolean[]
   >(() => DISCUSSION_TOPICS.map(() => false));
   const [overallEndPromptShown, setOverallEndPromptShown] = useState(false);
-  const [transitionProposal, setTransitionProposal] =
+  const [transitionProposal, setTransitionProposalState] =
     useState<TopicTransitionProposal | null>(null);
   const [proposalCooldownUntil, setProposalCooldownUntil] = useState(0);
-  const [completionState, setCompletionState] =
+  const [completionState, setCompletionStateValue] =
     useState<SessionCompletionState>("active");
   const [finalMinutes, setFinalMinutes] = useState<StoredFinalMinutes | null>(null);
   const [completionError, setCompletionError] = useState("");
@@ -515,6 +529,7 @@ function SessionPageClient() {
     elder: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
   });
   const [remoteMicConnecting, setRemoteMicConnecting] = useState(false);
+  const [remoteMicSessionMatches, setRemoteMicSessionMatches] = useState<boolean | null>(null);
   const [developerSlotStates, setDeveloperSlotStates] = useState<SlotState[]>([]);
   const [developerSlotControl, setDeveloperSlotControl] =
     useState<SlotControlDebugState | null>(null);
@@ -541,7 +556,7 @@ function SessionPageClient() {
   const promptRestoreTimeoutRef = useRef<number | null>(null);
   const sessionRef = useRef<SessionInfo | null>(null);
   const utterancesRef = useRef<Utterance[]>([]);
-  const liveTranscriptsRef = useRef<Record<string, LiveTranscript>>({});
+  const settledLiveTranscriptsRef = useRef(new Set<string>());
   const remoteMicStatusesRef = useRef<Record<SpeakerRole, RemoteMicRoleStatus>>({
     elder: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
     caregiver: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
@@ -552,13 +567,18 @@ function SessionPageClient() {
   const pushToTalkPressedRef = useRef(false);
   const pushToTalkStartingRef = useRef(false);
   const pushToTalkActiveRef = useRef(false);
-  const lastSyncedSessionTopicKeyRef = useRef("");
+  const pcRecordingRef = useRef<{ key: string; sessionId: string } | null>(null);
   const sttEnabledRef = useRef(AUDIO_TRANSCRIPTION_ENABLED);
   const voiceInputServiceRef = useRef<SingleMicInputService | null>(null);
   const latestProcessingSlotRevisionRef = useRef<number | null>(null);
-  const aiSpeechPlaybackRef = useRef<AbortController | null>(null);
+  const aiSpeechPlaybackRef = useRef<{
+    sessionId: string;
+    playbackId: string;
+    contentType: "topic" | "question";
+  } | null>(null);
   const activePlaybackControlRef = useRef<ActivePlaybackControl | null>(null);
   const pendingSpokenContentRef = useRef<SpokenContentRequest | null>(null);
+  const speechPlayerRef = useRef<RealtimeSpeechPlayer | null>(null);
   const nextQuestionInFlightRef = useRef<Promise<void> | null>(null);
   const topicTransitionInFlightRef = useRef<string | null>(null);
   const departedTopicSlotUpdateInFlightRef = useRef<Set<string>>(new Set());
@@ -566,6 +586,7 @@ function SessionPageClient() {
   const hasParticipantCode = Boolean(session?.participant_code?.trim());
   const dialogueStarted = Boolean(session?.dialogue_started_at);
   const currentTopic = DISCUSSION_TOPICS[currentTopicIndex] ?? DISCUSSION_TOPICS[0];
+  stereoContextRef.current = session?.dialogue_started_at && !session.ended_at ? { sessionId: session.id, topicId: currentTopic.id, topicIndex: currentTopicIndex } : null;
   const nextTopic = DISCUSSION_TOPICS[currentTopicIndex + 1] ?? null;
   const visibleUtterances = limitUtteranceState(utterances);
   const visibleConversationEntries = createSharedConversationEntries(
@@ -587,7 +608,7 @@ function SessionPageClient() {
   const isLastTopic = currentTopicIndex >= DISCUSSION_TOPICS.length - 1;
   const speechPhase = activePlaybackControl?.phase ?? "idle";
   const aiSpeechActive = speechPhase !== "idle";
-  const blocksConversationTimer = isConversationBlockingBusyAction(busyAction);
+  const blocksConversationTimer = isConversationBlockingBusyAction(busyAction) || (microphoneMode === "stereo" && (stereoPaused || stereoBusy || Boolean(stereoError) || !stereoInfo));
   const totalElapsedWithCurrentMs = Math.min(
     TOTAL_DIALOGUE_DURATION_MS,
     timerState.completedElapsedMs + topicElapsedMs,
@@ -634,6 +655,27 @@ function SessionPageClient() {
     remoteMicStatuses.caregiver.ready === true;
 
   useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(MICROPHONE_MODE_STORAGE_KEY);
+      if (saved === "pc" || saved === "smartphone" || saved === "stereo") {
+        microphoneModeRef.current = saved;
+        setMicrophoneMode(saved);
+      }
+    } catch { /* Use smartphone mode when storage is unavailable. */ }
+  }, []);
+
+  useEffect(() => {
+    if (!session?.dialogue_started_at) return;
+    let restoredMode: MicrophoneMode = "smartphone";
+    try {
+      const saved = window.localStorage.getItem(`${MICROPHONE_MODE_STORAGE_KEY}:${session.id}`);
+      if (saved === "pc" || saved === "stereo") restoredMode = saved;
+    } catch {}
+    microphoneModeRef.current = restoredMode;
+    setMicrophoneMode(restoredMode);
+  }, [session?.id, session?.dialogue_started_at]);
+
+  useEffect(() => {
     if (!participantIdDraftFromUrl) return;
 
     const savedParticipantCode = sessionRef.current?.participant_code?.trim() ?? "";
@@ -655,22 +697,24 @@ function SessionPageClient() {
     let ignore = false;
 
     async function boot() {
+      // Updating the URL after creating a session must not reinitialize an in-flight start.
+      if (sessionRef.current && (!requestedSessionId || sessionRef.current.id === requestedSessionId)) return;
       try {
         const pendingAutoSessionId = window.localStorage.getItem(STORAGE_KEY);
 
         if (requestedSessionId) {
           try {
+            const restored = await fetchSessionDetail(requestedSessionId);
             if (pendingAutoSessionId !== requestedSessionId) {
               await discardUnusedSession(pendingAutoSessionId);
             }
-            const restored = await fetchSessionDetail(requestedSessionId);
             if (!ignore) {
               window.localStorage.removeItem(STORAGE_KEY);
               sessionRef.current = restored.session;
               setSession(restored.session);
               setUtterances(restored.utterances);
               setUtteranceTotal(restored.utterance_count);
-              restoreTopicTiming(restored.session.id);
+              restoreTopicTiming(restored.session);
               setStatusText("保存済み");
               setBusyAction(null);
             }
@@ -678,7 +722,9 @@ function SessionPageClient() {
             return;
           } catch (restoreError) {
             if (isSessionNotFoundError(restoreError)) {
-              window.localStorage.removeItem(STORAGE_KEY);
+              if (pendingAutoSessionId === requestedSessionId) {
+                window.localStorage.removeItem(STORAGE_KEY);
+              }
               setStatusText("セッションが見つかりません");
               showTemporaryErrorPrompt({
                 title: "指定したセッションが見つかりません",
@@ -702,7 +748,7 @@ function SessionPageClient() {
               setSession(restored.session);
               setUtterances(restored.utterances);
               setUtteranceTotal(restored.utterance_count);
-              restoreTopicTiming(restored.session.id);
+              restoreTopicTiming(restored.session);
               setStatusText("保存済み");
               setBusyAction(null);
             }
@@ -720,7 +766,7 @@ function SessionPageClient() {
           setUtterances([]);
           setUtteranceTotal(0);
           resetTopicTiming();
-          setStatusText("保存済み");
+          if (await handleConnectRemoteMics(created)) setStatusText("保存済み");
           setBusyAction(null);
         }
       } catch {
@@ -792,8 +838,32 @@ function SessionPageClient() {
   }, [utterances]);
 
   useEffect(() => {
-    liveTranscriptsRef.current = liveTranscripts;
-  }, [liveTranscripts]);
+    settledLiveTranscriptsRef.current.clear();
+  }, [session?.id]);
+
+  useEffect(() => {
+    if (!session?.id || session.ended_at) return;
+    const sessionId = session.id;
+    let disposed = false;
+    let checking = false;
+    const refresh = async () => {
+      if (checking) return;
+      checking = true;
+      try {
+        const status = await fetchFixedRemoteMicStatus(sessionId);
+        if (disposed || sessionRef.current?.id !== sessionId) return;
+        setRemoteMicSessionMatches(status.sessionMatches);
+        setRemoteMicStatuses(status.roles);
+      } catch {
+        if (!disposed && sessionRef.current?.id === sessionId) setRemoteMicSessionMatches(null);
+      } finally {
+        checking = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), REMOTE_MIC_SESSION_SYNC_MS);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [session?.id, session?.ended_at]);
 
   useEffect(() => {
     remoteMicStatusesRef.current = remoteMicStatuses;
@@ -808,18 +878,8 @@ function SessionPageClient() {
       sessionSyncInFlightRef.current = true;
       void fetchSessionDetail(session.id)
         .then((detail) => {
+          if (sessionRef.current?.id !== session.id) return;
           const persistedUtterances = markPersistedUtterances(detail.utterances);
-          const currentUtteranceIds = new Set(
-            utterancesRef.current.map((utterance) => utterance.id),
-          );
-          const hasNewPersistedUtterance = persistedUtterances.some(
-            (utterance) => !currentUtteranceIds.has(utterance.id),
-          );
-
-          if (hasNewPersistedUtterance) {
-            markTopicInteractionStarted("remote_voice");
-          }
-
           removePersistedLiveTranscripts(persistedUtterances);
 
           setSession(detail.session);
@@ -831,6 +891,7 @@ function SessionPageClient() {
           setUtteranceTotal(detail.utterance_count);
         })
         .catch((error) => {
+          if (sessionRef.current?.id !== session.id) return;
           if (!isSessionNotFoundError(error)) return;
 
           if (requestedSessionId === session.id) {
@@ -882,7 +943,8 @@ function SessionPageClient() {
   useEffect(() => {
     return () => {
       clearPromptRestoreTimeout();
-      cancelActiveAiSpeechPlayback();
+      void cancelActiveAiSpeechPlayback();
+      void speechPlayerRef.current?.close();
     };
   }, []);
 
@@ -897,21 +959,11 @@ function SessionPageClient() {
     void refreshDeveloperSlotStates(session.id);
   }, [session?.id, currentTopic.slot_name]);
 
-  useEffect(() => {
-    if (!session?.id || session.ended_at) return;
-
-    void syncSessionCurrentTopic(session.id, currentTopic, currentTopicIndex);
-  }, [session?.id, session?.ended_at, currentTopic.id, currentTopicIndex]);
-
   async function syncSessionCurrentTopic(
     sessionId: string,
     topic: (typeof DISCUSSION_TOPICS)[number],
     topicIndex: number,
   ) {
-    const syncKey = `${sessionId}:${topic.id}:${topicIndex}`;
-    if (lastSyncedSessionTopicKeyRef.current === syncKey) return;
-    lastSyncedSessionTopicKeyRef.current = syncKey;
-
     try {
       const data = await patchJson<{ session: SessionInfo }>(
         `/api/session/${encodeURIComponent(sessionId)}`,
@@ -921,10 +973,10 @@ function SessionPageClient() {
           current_topic_index: topicIndex,
         },
       );
+      if (sessionRef.current?.id !== sessionId) throw new Error("Session changed during topic transition");
       setSession(data.session);
       sessionRef.current = data.session;
     } catch (error) {
-      lastSyncedSessionTopicKeyRef.current = "";
       console.warn("[session topic sync failed]", {
         sessionId,
         topicId: topic.id,
@@ -953,15 +1005,18 @@ function SessionPageClient() {
   }, [session?.id, session?.ended_at]);
 
   useEffect(() => {
-    if (!remoteMicrophoneConnected) return;
+    if (microphoneMode !== "smartphone" || !remoteMicrophoneConnected) return;
 
     stopVoiceAudioInput();
-  }, [remoteMicrophoneConnected]);
+    setAudioInputError("");
+  }, [remoteMicrophoneConnected, microphoneMode]);
 
   useEffect(() => {
     const service = createSingleMicInputService();
     const unsubscribeChunk = service.onChunk((chunk) => {
-      void handleVoiceAudioChunk(chunk, "local_voice");
+      const pending = handleVoiceAudioChunk(chunk, "local_voice");
+      pendingVoiceChunksRef.current.add(pending);
+      void pending.finally(() => pendingVoiceChunksRef.current.delete(pending));
     });
     const unsubscribeLevel = service.onLevel((level) => {
       updateVoiceInputLevel(level);
@@ -994,7 +1049,9 @@ function SessionPageClient() {
     return () => window.cancelAnimationFrame(frame);
   }, [latestVisibleConversationKey]);
 
-  useEffect(() => {
+  const conversationTimerRunningRef = useRef(false);
+  useLayoutEffect(() => {
+    conversationTimerRunningRef.current = isConversationTimerRunning;
     dialogueTimerRef.current!.setRunning(isConversationTimerRunning);
     publishTimerSnapshot();
   }, [isConversationTimerRunning, session?.id, timerGeneration]);
@@ -1011,7 +1068,7 @@ function SessionPageClient() {
       save();
     };
     const resume = () => {
-      dialogueTimerRef.current!.setRunning(isConversationTimerRunning);
+      dialogueTimerRef.current!.setRunning(conversationTimerRunningRef.current);
       save();
     };
     const timerId = window.setInterval(save, TIMER_TICK_MS);
@@ -1028,7 +1085,7 @@ function SessionPageClient() {
       document.removeEventListener("visibilitychange", saveWhenHidden);
       pauseAndSave();
     };
-  }, [session?.id, isConversationTimerRunning]);
+  }, [session?.id]);
 
   useEffect(() => {
     if (!session || !topicTimerStarted) return;
@@ -1099,18 +1156,10 @@ function SessionPageClient() {
     if (performance.now() < proposalCooldownUntil) return;
     if (decisionPromptShownByTopic[currentTopicIndex]) return;
 
-    const reason = getTransitionProposalReason({
-      decisionTimeElapsed,
-      currentTopicSlot: developerSlotStates.find(
-        (slot) => slot.slot_name === currentTopic.slot_name,
-      ),
-      utterances,
-    });
-
-    if (!reason) return;
+    if (!decisionTimeElapsed) return;
 
     setTransitionProposal({
-      reason,
+      reason: "base_time_elapsed",
       suggestedAt: Date.now(),
       topicIndex: currentTopicIndex,
     });
@@ -1123,19 +1172,15 @@ function SessionPageClient() {
     isConversationTimerRunning,
     blocksConversationTimer,
     completionState,
-    currentTopic.slot_name,
     currentTopicIndex,
     decisionPromptShownByTopic,
     decisionTimeElapsed,
-    developerSlotStates,
     maxTimeElapsed,
     proposalCooldownUntil,
     pushToTalkActive,
     session,
-    timerState,
     topicTimerStarted,
     transitionProposal,
-    utterances,
   ]);
 
   useEffect(() => {
@@ -1172,17 +1217,129 @@ function SessionPageClient() {
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
+    const release = () => endPushToTalk();
+    const onVisibility = () => { if (document.hidden) release(); };
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("keyup", handleKeyUp);
+      window.removeEventListener("blur", release);
+      document.removeEventListener("visibilitychange", onVisibility);
+      release();
     };
-  }, [session?.id, busyAction, selectedAudioDeviceId]);
+  }, [session?.id, busyAction, selectedAudioDeviceId, microphoneMode]);
+
+  useEffect(() => {
+    const connection = stereoInputRef.current;
+    if (connection && (microphoneMode !== "stereo" || connection.sessionId !== (session?.id ?? null))) {
+      connection.service.dispose(); stereoInputRef.current = null;
+      setStereoInfo(null); setStereoListening(false); setStereoPending(0); setStereoError(""); setStereoMeter({ left: 0, right: 0 });
+    }
+  }, [session?.id, microphoneMode]);
+
+  useEffect(() => {
+    stereoMountedRef.current = true;
+    return () => { stereoMountedRef.current = false; stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const connection = stereoInputRef.current;
+    if (!connection || microphoneMode !== "stereo") return;
+    const allowed = dialogueStarted && !session?.ended_at && completionState === "active" && !busyAction && !aiSpeechActive && !stereoPaused && !stereoBusy && !stereoError;
+    const preview = !session?.ended_at && !busyAction && !aiSpeechActive && !stereoBusy && !stereoError && Boolean(stereoInfo) && (!dialogueStarted || stereoPaused);
+    let cancelled = false;
+    void (async () => {
+      setStereoListening(false);
+      await connection.service.pause();
+      if (cancelled || stereoInputRef.current !== connection) return;
+      if (allowed) await connection.service.resume(stereoSettings);
+      else if (preview) await connection.service.monitor(stereoSettings.enhancement);
+      if (!cancelled && stereoInputRef.current === connection) setStereoListening(connection.service.isListening);
+    })().catch(error => { if (!cancelled && stereoInputRef.current === connection) { setStereoError(error.message); setStereoListening(false); } });
+    return () => { cancelled = true; void connection.service.pause().catch(() => {}); };
+  }, [dialogueStarted, session?.ended_at, completionState, busyAction, aiSpeechActive, stereoPaused, stereoBusy, stereoInfo, stereoSettings, stereoError, microphoneMode]);
+
+  async function prepareSessionStereoInput(forDialogue = false) {
+    if (stereoConnectingRef.current) return false;
+    const id = sessionRef.current?.id ?? null;
+    const requireRecognition = forDialogue || Boolean(sessionRef.current?.dialogue_started_at);
+    if (requireRecognition && !id) return false;
+    stereoConnectingRef.current = true; setStereoConnecting(true);
+    setStereoBusy(true); setStereoListening(false); setStereoError(""); setStereoInfo(null); setStereoMeter({ left: 0, right: 0 });
+    try {
+      const previous = stereoInputRef.current;
+      if (previous) {
+        try { await previous.service.pause(); } catch (error) { if (previous.service.pendingCount) throw error; }
+        previous.service.dispose(); stereoInputRef.current = null;
+      }
+      if (requireRecognition) await deactivateFixedRemoteMics();
+      if (!stereoMountedRef.current || (sessionRef.current?.id ?? null) !== id || microphoneModeRef.current !== "stereo") return false;
+      const service = new SessionStereoInput({
+        getContext: () => stereoContextRef.current?.sessionId === id ? stereoContextRef.current : null,
+        save: saveStereoUtterance,
+        onError: error => { if (stereoInputRef.current?.service === service) { setStereoError(error.message); setStereoListening(false); if (!service.info) setStereoInfo(null); } },
+        onPending: count => { if (stereoInputRef.current?.service === service) setStereoPending(count); },
+        onMeasurement: measurement => { if (stereoInputRef.current?.service === service) console.info("[stereo timing]", measurement); },
+        onTranscriptPending: (id, item) => { if (stereoInputRef.current?.service === service) updateStereoPendingTranscript(id, item); },
+        onProcessedMeter: meter => { if (stereoInputRef.current?.service === service) setStereoProcessedMeter(meter); },
+        onMeter: meter => { if (stereoInputRef.current?.service === service) setStereoMeter(meter); },
+      });
+      const connection = { service, sessionId: id }; stereoInputRef.current = connection;
+      const info = await service.prepare(stereoDeviceId, { checkRecognition: requireRecognition });
+      if (stereoInputRef.current !== connection || (sessionRef.current?.id ?? null) !== id || microphoneModeRef.current !== "stereo") { service.dispose(); return false; }
+      setStereoInfo(info); setStereoError(""); return true;
+    } catch (error) {
+      setStereoError(error instanceof Error ? error.message : "ステレオマイクを確認してください。");
+      return false;
+    } finally { stereoConnectingRef.current = false; setStereoConnecting(false); setStereoBusy(false); }
+  }
+
+  function updateStereoPendingTranscript(id: string, item: SessionStereoSegment | null) {
+    const key = `stereo:${id}`;
+    if (!item) { removeVoicePendingTranscript(key); return; }
+    if (sessionRef.current?.id !== item.context.sessionId) return;
+    setLiveTranscripts(current => current[key] ? current : ({
+      ...current,
+      [key]: { key, sessionId: item.context.sessionId, role: item.segment.speaker,
+        streamId: "stereo", transcriptId: id, revision: 0, text: "…", status: "partial", startedAt: item.startedAt },
+    }));
+  }
+
+  async function saveStereoUtterance(item: SessionStereoSegment) {
+    if (sessionRef.current?.id !== item.context.sessionId || microphoneModeRef.current !== "stereo") throw new Error("保存先の対話が切り替わりました。");
+    const utterance = await addUtterance(item.context.sessionId, item.segment.speaker, item.text!, {
+      startedAt: item.startedAt, endedAt: item.endedAt, source: "local_voice",
+      topicId: item.context.topicId, topicIndex: item.context.topicIndex, clientUtteranceId: item.segment.id,
+    });
+    if (sessionRef.current?.id !== item.context.sessionId) return;
+    setUtterances(current => syncUtterancesRef(limitUtteranceState([...current.filter(row => row.id !== utterance.id), { ...utterance, persisted: true }].sort(compareUtterancesByTime))));
+    markSessionUsed(item.context.sessionId);
+    // Refresh the authoritative count too: a lost save response may be retried with the same ID.
+    const detail = await fetchSessionDetail(item.context.sessionId);
+    if (sessionRef.current?.id === item.context.sessionId) setUtteranceTotal(detail.utterance_count);
+  }
+
+  async function retryStereoInput() {
+    setStereoBusy(true);
+    try { await stereoInputRef.current?.service.retry(); setStereoError(""); }
+    catch (error) { setStereoError(error instanceof Error ? error.message : "再試行に失敗しました。"); }
+    finally { setStereoBusy(false); }
+  }
+
+  async function pauseStereoInput() {
+    pauseDialogueTimer();
+    setStereoPaused(true); setStereoListening(false); setStereoBusy(true);
+    try { await stereoInputRef.current?.service.pause(); }
+    catch (error) { setStereoError(error instanceof Error ? error.message : "音声を確定できませんでした。"); }
+    finally { setStereoBusy(false); }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
 
-    if (!session || !draft.trim()) return;
+    if (!session || !draft.trim() || completionState !== "active" || session.ended_at) return;
 
     const text = draft.trim();
     setDraft("");
@@ -1195,13 +1352,16 @@ function SessionPageClient() {
         topicId: currentTopic.id,
         topicIndex: currentTopicIndex,
       });
+      if (sessionRef.current?.id !== session.id) return;
       setUtterances((current) =>
         [...current, utterance].slice(-MAX_RENDERED_UTTERANCES),
       );
       setUtteranceTotal((current) => current + 1);
       markSessionUsed(session.id);
       setStatusText("保存済み");
+      setSpeaker(speaker === "elder" ? "caregiver" : "elder");
     } catch {
+      if (sessionRef.current?.id !== session.id) return;
       setDraft(text);
       setStatusText("保存エラー");
       showTemporaryErrorPrompt({
@@ -1214,16 +1374,16 @@ function SessionPageClient() {
 
   async function refreshAudioInputDevices() {
     setAudioInputLoading(true);
-    setAudioInputError("");
 
     try {
-      const devices = await loadAudioInputs();
+      const devices = await loadAudioInputs({ requestPermission: false });
 
       setAudioInputDevices(devices);
       setSelectedAudioDeviceId((current) => current || devices[0]?.deviceId || "");
     } catch (error) {
       console.warn("Failed to load audio inputs", error);
-      setAudioInputError("音声入力デバイスを確認してください。");
+      // Listing devices is optional; report errors only when the user starts PC recording.
+      setAudioInputDevices([]);
     } finally {
       setAudioInputLoading(false);
     }
@@ -1238,26 +1398,40 @@ function SessionPageClient() {
     await startVoiceAudioInput(deviceId);
   }
 
+  function isSmartphoneMicConnected() {
+    return microphoneModeRef.current === "smartphone" && Object.values(remoteMicStatusesRef.current).some((status) => status.status === "connected");
+  }
+
   async function startVoiceAudioInput(deviceId = selectedAudioDeviceId) {
-    if (!voiceInputServiceRef.current) return;
+    const service = voiceInputServiceRef.current;
+    if (!service || microphoneModeRef.current !== "pc") return false;
 
     setAudioInputError("");
 
     try {
-      await voiceInputServiceRef.current.startVoiceInput({
-        deviceId,
-      });
+      await service.startVoiceInput({ deviceId });
+      // A permission prompt can outlive the selected mode or input service.
+      if (microphoneModeRef.current !== "pc" || voiceInputServiceRef.current !== service) {
+        service.stopVoiceInput();
+        return false;
+      }
       setAudioInputRunning(true);
+      void refreshAudioInputDevices();
+      return true;
     } catch (error) {
       console.warn("Voice audio input failed", error);
       setAudioInputRunning(false);
-      setAudioInputError("音声入力を確認してください。");
+      if (microphoneModeRef.current === "pc") {
+        setAudioInputError("PCのマイクを使用できません。ブラウザのマイク使用許可と入力デバイスを確認してください。");
+      }
+      return false;
     }
   }
 
   async function beginPushToTalk() {
-    if (!sessionRef.current || busyAction === "start") return;
-    if (remoteMicrophoneConnected) return;
+    const currentSession = sessionRef.current;
+    if (!currentSession?.dialogue_started_at || currentSession.ended_at || busyAction) return;
+    if (microphoneModeRef.current !== "pc" || aiSpeechPlaybackRef.current || activePlaybackControlRef.current) return;
     if (!voiceInputServiceRef.current || pushToTalkStartingRef.current) return;
     if (pushToTalkActiveRef.current) return;
 
@@ -1269,13 +1443,28 @@ function SessionPageClient() {
       }
 
       if (!voiceInputServiceRef.current.isRunning()) return;
-      if (!pushToTalkPressedRef.current) return;
+      if (!pushToTalkPressedRef.current || microphoneModeRef.current !== "pc" ||
+          sessionRef.current?.id !== currentSession.id || sessionRef.current.ended_at ||
+          aiSpeechPlaybackRef.current || activePlaybackControlRef.current) return;
 
       const activeSpeaker = toAudioSpeaker(speakerRef.current);
       voiceInputServiceRef.current.startCapture(activeSpeaker);
-      markTopicInteractionStarted("local_voice");
+      if (!voiceInputServiceRef.current.isCapturing()) return;
+      const key = `pc:${currentSession.id}:${crypto.randomUUID()}`;
+      pcRecordingRef.current = { key, sessionId: currentSession.id };
+      setLiveTranscripts((current) => ({
+        ...current,
+        [key]: {
+          key, sessionId: currentSession.id, role: normalizeSpeaker(activeSpeaker),
+          streamId: "pc", transcriptId: key, revision: 0, text: "…", status: "partial",
+          startedAt: new Date().toISOString(),
+        },
+      }));
       pushToTalkActiveRef.current = true;
       setPushToTalkActive(true);
+    } catch {
+      endPushToTalk();
+      setAudioInputError("PCマイクの録音を開始できませんでした。入力デバイスを確認してください。");
     } finally {
       pushToTalkStartingRef.current = false;
     }
@@ -1283,7 +1472,16 @@ function SessionPageClient() {
 
   function endPushToTalk() {
     pushToTalkPressedRef.current = false;
-    voiceInputServiceRef.current?.stopCapture();
+    const recording = pcRecordingRef.current;
+    const stopped = voiceInputServiceRef.current?.stopCapture();
+    void Promise.resolve(stopped).then(() => {
+      // A valid audio chunk takes ownership of the bubble during recognition.
+      // Very short recordings produce no chunk and must remove it here.
+      if (recording && pcRecordingRef.current?.key === recording.key) {
+        pcRecordingRef.current = null;
+        removeVoicePendingTranscript(recording.key);
+      }
+    });
     pushToTalkActiveRef.current = false;
     setPushToTalkActive(false);
     setAudioInputLevels({ A: 0, B: 0 });
@@ -1306,11 +1504,29 @@ function SessionPageClient() {
     });
   }
 
+  function removeVoicePendingTranscript(key: string) {
+    setLiveTranscripts((current) => {
+      if (!current[key]) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  }
+
   async function handleVoiceAudioChunk(
     chunk: SingleMicAudioChunk,
     source: Extract<TopicTimerStartSource, "local_voice" | "remote_voice">,
   ) {
     const currentSession = sessionRef.current;
+    const recording = source === "local_voice" ? pcRecordingRef.current : null;
+    if (recording) pcRecordingRef.current = null;
+    const pendingKey = source === "local_voice"
+      ? recording?.key ?? `pc:${currentSession?.id}:${chunk.startedAt}:${chunk.sequence}`
+      : null;
+    if (recording && recording.sessionId !== currentSession?.id) {
+      removeVoicePendingTranscript(recording.key);
+      return;
+    }
     console.info("[pc-stt] eligibility", {
       hasSession: Boolean(currentSession),
       blobSize: chunk.blob.size,
@@ -1325,11 +1541,28 @@ function SessionPageClient() {
         sttEnabled: sttEnabledRef.current,
         speaker: chunk.speaker,
       });
+      if (pendingKey) removeVoicePendingTranscript(pendingKey);
       return;
     }
 
     try {
-      setStatusText("スマートフォン音声を文字起こし中");
+      if (pendingKey) {
+        setLiveTranscripts((current) => current[pendingKey] ? current : ({
+          ...current,
+          [pendingKey]: {
+            key: pendingKey,
+            sessionId: currentSession.id,
+            role: normalizeSpeaker(chunk.speaker),
+            streamId: "pc",
+            transcriptId: pendingKey,
+            revision: 0,
+            text: "…",
+            status: "partial",
+            startedAt: new Date(chunk.startedAt).toISOString(),
+          },
+        }));
+      }
+      setStatusText("PC音声を文字起こし中");
       console.info("[pc-stt] transcription request", {
         speaker: chunk.speaker,
         blobSize: chunk.blob.size,
@@ -1351,11 +1584,11 @@ function SessionPageClient() {
 
       const transcript = data.transcript?.trim();
       if (!transcript) {
+        if (sessionRef.current?.id !== currentSession.id) return;
         setStatusText(data.skipped ? "音声区間をスキップ" : "発話なし");
         return;
       }
 
-      markTopicInteractionStarted(source);
       const utterance = await addUtterance(
         currentSession.id,
         data.speaker ?? normalizeSpeaker(chunk.speaker),
@@ -1368,6 +1601,7 @@ function SessionPageClient() {
           topicIndex: currentTopicIndex,
         },
       );
+      if (sessionRef.current?.id !== currentSession.id) return;
       setUtterances((current) =>
         syncUtterancesRef(limitUtteranceState(
           [...current, { ...utterance, persisted: true }].sort(compareUtterancesByTime),
@@ -1376,9 +1610,18 @@ function SessionPageClient() {
       setUtteranceTotal((current) => current + 1);
       markSessionUsed(currentSession.id);
       setStatusText("保存済み");
+      if (source === "local_voice") {
+        setSpeaker(normalizeSpeaker(utterance.speaker) === "elder" ? "caregiver" : "elder");
+      }
     } catch (error) {
       console.warn("Voice audio transcription failed", error);
-      setAudioInputError("音声入力を確認してください。");
+      if (sessionRef.current?.id === currentSession.id && !isSmartphoneMicConnected()) {
+        setAudioInputError(error instanceof Error ? error.message : "PCの音声入力を確認してください。");
+      }
+    } finally {
+      if (pendingKey) {
+        removeVoicePendingTranscript(pendingKey);
+      }
     }
   }
 
@@ -1417,6 +1660,7 @@ function SessionPageClient() {
         .filter((sourceGroupId): sourceGroupId is string => Boolean(sourceGroupId)),
     );
     if (persistedRemoteKeys.size === 0 && persistedSourceGroupIds.size === 0) return;
+    for (const key of persistedRemoteKeys) settledLiveTranscriptsRef.current.add(key);
 
     setLiveTranscripts((current) => {
       let changed = false;
@@ -1465,6 +1709,7 @@ function SessionPageClient() {
           },
         );
 
+        if (sessionRef.current?.id !== currentSession.id) return;
         setUtterances((current) => {
           const next = current.map((utterance) =>
             utterance.id === localUtterance.id
@@ -1491,6 +1736,8 @@ function SessionPageClient() {
     nextSpeaker: Speaker,
     nextText: string,
   ) {
+    if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
+    const actionSessionId = sessionRef.current?.id;
     const text = nextText.trim();
     if (!text) throw new Error("本文を入力してください。");
 
@@ -1510,6 +1757,7 @@ function SessionPageClient() {
       }
 
       const updated = await updateUtterance(utteranceId, nextSpeaker, text);
+      if (sessionRef.current?.id !== actionSessionId) return;
       setUtterances((current) =>
         current.map((utterance) =>
           utterance.id === utteranceId ? updated : utterance,
@@ -1517,12 +1765,15 @@ function SessionPageClient() {
       );
       setStatusText(getAudioAwareSavedStatus());
     } catch (error) {
+      if (sessionRef.current?.id !== actionSessionId) return;
       setStatusText("保存エラー");
       throw error;
     }
   }
 
   async function handleDeleteUtterance(utteranceId: string) {
+    if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
+    const actionSessionId = sessionRef.current?.id;
     const confirmed = window.confirm("この発話を削除しますか？");
     if (!confirmed) return;
 
@@ -1540,12 +1791,14 @@ function SessionPageClient() {
       }
 
       await deleteUtterance(utteranceId);
+      if (sessionRef.current?.id !== actionSessionId) return;
       setUtterances((current) =>
         current.filter((utterance) => utterance.id !== utteranceId),
       );
       setUtteranceTotal((current) => Math.max(0, current - 1));
       setStatusText(getAudioAwareSavedStatus());
     } catch (error) {
+      if (sessionRef.current?.id !== actionSessionId) return;
       setStatusText("保存エラー");
       throw error;
     }
@@ -1602,6 +1855,7 @@ function SessionPageClient() {
     }
   }
   function setPlaybackControlValue(next: ActivePlaybackControl | null) {
+    if (next && next.phase !== "idle") pauseDialogueTimer();
     activePlaybackControlRef.current = next;
     setActivePlaybackControl(next);
   }
@@ -1645,7 +1899,8 @@ function SessionPageClient() {
     if (event.sessionId !== sessionRef.current?.id) return;
     if (!event.streamId || !event.transcriptId || !event.text.trim()) return;
 
-    const key = createLiveTranscriptKey(event);
+    const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+    if (!key) return;
     setLiveTranscripts((current) => {
       const existing = current[key];
       if (existing?.status === "final" && event.type === "transcript.partial") {
@@ -1676,7 +1931,8 @@ function SessionPageClient() {
     event: Extract<RemoteMicRealtimeEvent, { type: "transcript.discarded" }>,
   ) {
     if (event.sessionId !== sessionRef.current?.id) return;
-    const key = createLiveTranscriptKey(event);
+    const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+    if (!key) return;
 
     setLiveTranscripts((current) => {
       if (!current[key] || current[key].status === "final") return current;
@@ -1738,6 +1994,7 @@ function SessionPageClient() {
     );
   }
   function getConnectedRemoteMicRoles(): SpeakerRole[] {
+    if (microphoneModeRef.current !== "smartphone") return [];
     return (["elder", "caregiver"] as const).filter(
       (role) => remoteMicStatusesRef.current[role]?.status === "connected",
     );
@@ -1747,7 +2004,6 @@ function SessionPageClient() {
     sessionId: string;
     captureState: "suppressed" | "listening";
     targetRoles: SpeakerRole[];
-    signal?: AbortSignal;
   }): Promise<{ ok: true } | { ok: false; roles: SpeakerRole[]; reason: RemoteMicControlIssueReason }> {
     if (input.targetRoles.length === 0) return { ok: true };
 
@@ -1755,7 +2011,6 @@ function SessionPageClient() {
     let latestStatuses = remoteMicStatusesRef.current;
 
     while (Date.now() <= deadline) {
-      input.signal?.throwIfAborted();
       try {
         const status = await fetchFixedRemoteMicStatus(input.sessionId);
         latestStatuses = status.roles;
@@ -1798,6 +2053,23 @@ function SessionPageClient() {
 
     return { ...detail, utterances: persistedUtterances };
   }
+  async function withPersistedConversation<T>(sessionId: string, run: () => Promise<T>) {
+    await stereoInputRef.current?.service.pause();
+    await voiceInputServiceRef.current?.stopCapture();
+    await Promise.all([...pendingVoiceChunksRef.current]);
+    await commitLocalPendingUtterances();
+    return withTranscriptDrain({
+      sessionId,
+      isCurrent: () => sessionRef.current?.id === sessionId,
+      onPending: () => setStatusText("文字起こしの確定を待っています"),
+      run: async () => {
+        await refreshPersistedConversation(sessionId);
+        if (sessionRef.current?.id !== sessionId) throw new TranscriptDrainError("対話セッションが切り替わりました。");
+        return run();
+      },
+    });
+  }
+
   function showRemoteMicControlError(
     title: string,
     roles: SpeakerRole[],
@@ -1830,14 +2102,15 @@ function SessionPageClient() {
     let micsResumedAt: string | null = null;
     let playbackStatus: PlaybackStatus = "failed";
     let playbackErrorCode: string | null = null;
-    let speechEngine: "openai-realtime" | "browser-speechSynthesis" | null = null;
-    let speechFallbackReason: string | null = null;
-    let audioGenerationDurationMs: number | null = null;
     let releaseRevision: number | null = null;
     let speechStateStarted = false;
     let ackTargetRoles: SpeakerRole[] = [];
-    const controller = new AbortController();
-    aiSpeechPlaybackRef.current = controller;
+    endPushToTalk();
+    aiSpeechPlaybackRef.current = {
+      sessionId: currentSession.id,
+      playbackId,
+      contentType: input.contentType,
+    };
     setRetryableSpokenContent(null);
     setPlaybackControlValue({
       playbackId,
@@ -1847,31 +2120,33 @@ function SessionPageClient() {
     });
 
     try {
-      setRemoteMicControlNotice(null);
-      const preparedAudio = REALTIME_SPEECH_ENABLED
-        ? prepareRealtimeSpeech(currentSession.id, text, controller.signal)
-        : null;
-      const startResponse = await updateAiSpeechState({
-        sessionId: currentSession.id,
-        action: "start",
-        playbackId,
-        contentType: input.contentType,
+      const { prepareRevision, suppressed } = await withPersistedConversation(currentSession.id, async () => {
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
+          throw new Error("読み上げは中止されました。");
+        }
+        setRemoteMicControlNotice(null);
+        // Even a lost response may have started the server-side pause.
+        speechStateStarted = true;
+        const startResponse = await updateAiSpeechState({
+          sessionId: currentSession.id,
+          action: "start",
+          playbackId,
+          contentType: input.contentType,
+          expectedEndAt: new Date(Date.now() + 105000).toISOString(),
+        });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) throw new Error("読み上げは中止されました。");
+        const prepareRevision = getAiSpeechStateRevision(startResponse);
+        if (prepareRevision === null) throw new Error("remote_mic_prepare_revision_missing");
+        setPlaybackPhase(playbackId, "preparing-mute", prepareRevision);
+        ackTargetRoles = getConnectedRemoteMicRoles();
+        const suppressed = await waitForRemoteMicCaptureState({
+          sessionId: currentSession.id,
+          captureState: "suppressed",
+          targetRoles: ackTargetRoles,
+        });
+        return { prepareRevision, suppressed };
       });
-      speechStateStarted = true;
-      controller.signal.throwIfAborted();
-      const prepareRevision = getAiSpeechStateRevision(startResponse);
-      if (prepareRevision === null) {
-        throw new Error("remote_mic_prepare_revision_missing");
-      }
-      setPlaybackPhase(playbackId, "preparing-mute", prepareRevision);
-      ackTargetRoles = getConnectedRemoteMicRoles();
-      const suppressed = await waitForRemoteMicCaptureState({
-        sessionId: currentSession.id,
-        captureState: "suppressed",
-        targetRoles: ackTargetRoles,
-        signal: controller.signal,
-      });
-      controller.signal.throwIfAborted();
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       if (suppressed.ok === false) {
         playbackStatus = "not_started";
         playbackErrorCode = suppressed.reason;
@@ -1885,57 +2160,55 @@ function SessionPageClient() {
       }
       mutePreparedAt = new Date().toISOString();
       setPlaybackPhase(playbackId, "ready-to-play", prepareRevision);
-      const onStart = (startedAt: string) => {
-        playbackStartedAt = startedAt;
-        setPlaybackPhase(playbackId, "playing", prepareRevision);
-      };
-      const prepared = await preparedAudio;
-      controller.signal.throwIfAborted();
-      if (prepared) {
-        audioGenerationDurationMs = prepared.durationMs;
-        speechFallbackReason = prepared.errorCode;
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
+        playbackStatus = "cancelled";
+        return;
       }
-      let speechResult: SpeechPlaybackResult | null = null;
-      if (prepared?.audio) {
-        speechEngine = "openai-realtime";
-        speechResult = await playRealtimeSpeech(prepared.audio, controller.signal, onStart);
-      }
-      controller.signal.throwIfAborted();
-      if (
-        BROWSER_SPEECH_ENABLED &&
-        (!speechResult || (!speechResult.startedAt && speechResult.status === "failed"))
-      ) {
-        speechFallbackReason ??= speechResult?.errorCode ?? null;
-        speechEngine = "browser-speechSynthesis";
-        speechResult = await playBrowserSpeech(text, controller.signal, onStart);
-      }
-      if (speechResult) {
-        playbackStartedAt = speechResult.startedAt;
-        playbackEndedAt = speechResult.endedAt;
-        playbackStatus = speechResult.status;
-        playbackErrorCode = speechResult.errorCode;
-      } else {
-        playbackStatus = "text_only";
-        playbackErrorCode = speechFallbackReason ?? "browser_speech_unavailable";
+      const speechResult = await getSpeechPlayer().play({
+        sessionId: currentSession.id, playbackId, text,
+        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision); },
+      });
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      playbackStartedAt = speechResult.startedAt;
+      playbackEndedAt = speechResult.endedAt;
+      playbackStatus = speechResult.status;
+      playbackErrorCode = speechResult.errorCode;
+      if (speechResult.status === "failed") {
+        showTemporaryErrorPrompt({ title: "読み上げに失敗しました", body: speechResult.errorMessage || "もう一度読み上げてください。", tone: "error" });
       }
     } catch (error) {
-      playbackStatus = controller.signal.aborted ? "cancelled" : "failed";
-      playbackErrorCode =
-        controller.signal.aborted ? "client_unmount" :
-        error instanceof Error ? error.message : "playback_failed";
-      if (!controller.signal.aborted) {
-        console.warn("[ai speech playback failed]", {
-          sessionId: currentSession.id,
-          contentType: input.contentType,
-          topicId: input.topicId,
-          playbackId,
-          playbackErrorCode,
-        });
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      playbackStatus = "failed";
+      if (error instanceof TranscriptDrainError) {
+        showTemporaryErrorPrompt({ title: "読み上げを開始できません", body: error.message, tone: "error" });
       }
+      playbackErrorCode =
+        error instanceof Error ? error.name || error.message : "playback_failed";
+      console.warn("[ai speech playback failed]", {
+        sessionId: currentSession.id,
+        contentType: input.contentType,
+        topicId: input.topicId,
+        playbackId,
+        playbackErrorCode,
+      });
       setPlaybackPhase(playbackId, "error");
     } finally {
-      controller.abort();
+      if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
+        // Cancellation can arrive before the start request finishes. Release
+        // that late start too; the server ignores releases for newer playback.
+        if (speechStateStarted) {
+          await updateAiSpeechState({
+            sessionId: currentSession.id, action: "cancel", playbackId,
+            contentType: input.contentType,
+          }).catch(() => undefined);
+        }
+        return;
+      }
       playbackEndedAt = playbackEndedAt ?? new Date().toISOString();
+      if (microphoneModeRef.current === "stereo" && playbackStartedAt) {
+        await new Promise(resolve => window.setTimeout(resolve, 800));
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      }
 
       if (speechStateStarted) {
         setPlaybackPhase(
@@ -1951,6 +2224,7 @@ function SessionPageClient() {
           console.warn("[ai speech-state release failed]", error);
           return null;
         });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         releaseRevision = getAiSpeechStateRevision(releaseResponse);
         if (releaseRevision === null) {
           playbackErrorCode = playbackErrorCode ?? "speech_state_release_failed";
@@ -1973,11 +2247,9 @@ function SessionPageClient() {
             micsResumedAt,
             playbackStatus,
             playbackErrorCode,
-            speechEngine,
-            speechFallbackReason,
-            audioGenerationDurationMs,
             preparedAudioUsed: input.preparedAudioUsed,
           });
+          if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
           setPlaybackControlValue(null);
           aiSpeechPlaybackRef.current = null;
           schedulePendingSpokenContent(currentSession.id);
@@ -1988,6 +2260,7 @@ function SessionPageClient() {
           captureState: "listening",
           targetRoles: ackTargetRoles,
         });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         if (resumed.ok === false) {
           playbackErrorCode = playbackErrorCode ?? resumed.reason;
           showRemoteMicControlError(
@@ -2013,11 +2286,9 @@ function SessionPageClient() {
           micsResumedAt,
           playbackStatus,
           playbackErrorCode,
-          speechEngine,
-          speechFallbackReason,
-          audioGenerationDurationMs,
           preparedAudioUsed: input.preparedAudioUsed,
         });
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         setPlaybackControlValue(null);
       } else {
         setPlaybackControlValue(null);
@@ -2031,11 +2302,18 @@ function SessionPageClient() {
     }
   }
 
+  function getSpeechPlayer() {
+    if (!speechPlayerRef.current) speechPlayerRef.current = new RealtimeSpeechPlayer();
+    return speechPlayerRef.current;
+  }
+
+  function primeRealtimeSpeech() { getSpeechPlayer().prime(); }
+
   async function handleRetrySpokenContent() {
     const retryInput = retryableSpokenContent;
     if (!retryInput || retryingSpeech || aiSpeechActive) return;
 
-    primeBrowserSpeech();
+    primeRealtimeSpeech();
     setRetryingSpeech(true);
     setRemoteMicControlNotice(null);
     try {
@@ -2053,12 +2331,23 @@ function SessionPageClient() {
     }
   }
 
-  function cancelActiveAiSpeechPlayback() {
+  async function cancelActiveAiSpeechPlayback() {
+    const activePlayback = aiSpeechPlaybackRef.current;
+    speechPlayerRef.current?.cancel();
+    aiSpeechPlaybackRef.current = null;
     pendingSpokenContentRef.current = null;
-    aiSpeechPlaybackRef.current?.abort();
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    setPlaybackControlValue(null);
+
+    if (!activePlayback) return;
+
+    await updateAiSpeechState({
+      sessionId: activePlayback.sessionId,
+      action: "cancel",
+      playbackId: activePlayback.playbackId,
+      contentType: activePlayback.contentType,
+      playbackStatus: "cancelled",
+      playbackErrorCode: "client_unmount",
+    }).catch(() => undefined);
   }
 
   async function logAiSpeechPlayback(input: {
@@ -2074,9 +2363,6 @@ function SessionPageClient() {
     micsResumedAt: string | null;
     playbackStatus: PlaybackStatus;
     playbackErrorCode: string | null;
-    speechEngine: string | null;
-    speechFallbackReason: string | null;
-    audioGenerationDurationMs: number | null;
     preparedAudioUsed: boolean;
   }) {
     await updateAiSpeechState({
@@ -2092,10 +2378,9 @@ function SessionPageClient() {
       playbackEndedAt: input.playbackEndedAt,
       micsResumedAt: input.micsResumedAt,
       playbackStatus: input.playbackStatus,
-      speechEngine: input.speechEngine,
-      speechFallbackReason: input.speechFallbackReason,
+      speechEngine: "voicevox",
       preparedAudioUsed: input.preparedAudioUsed,
-      audioGenerationDurationMs: input.audioGenerationDurationMs,
+      audioGenerationDurationMs: null,
       playbackErrorCode: input.playbackErrorCode,
     }).catch((error) => {
       console.warn("[ai speech playback log failed]", error);
@@ -2106,13 +2391,14 @@ function SessionPageClient() {
     return playSpokenContent({
       contentType: "topic",
       topicId: topic.id,
-      text: topic.opening_prompt,
+      text: `${topic.introduction}\n\n${topic.openingQuestion}`,
       preparedAudioUsed: false,
     });
   }
 
   async function handleNextQuestionAction() {
     if (!session || busyAction) return;
+    primeRealtimeSpeech();
     if (nextQuestionInFlightRef.current) {
       await nextQuestionInFlightRef.current;
       return;
@@ -2147,22 +2433,23 @@ function SessionPageClient() {
         return;
       }
 
-      setPromptPanel(getPendingPrompt("next_question"));
-      setStatusText("質問生成中");
-      console.info("[ai question generation started]", {
-        requestId,
-        sessionId: actionSessionId,
-        topicId: actionTopicId,
-        conversationRevision: getLatestPersistedUtteranceId(utterancesRef.current),
-        questionGenerationStartedAt: new Date().toISOString(),
-      });
-
-      const data = await generateNextQuestionNow({
-        requestId,
-        sessionId: actionSessionId,
-        currentTopicId: actionTopicId,
-        currentTopic: actionTopicSlotName,
-        currentTopicTitle: currentTopic.title,
+      const data = await withPersistedConversation(actionSessionId, () => {
+        setPromptPanel(getPendingPrompt("next_question"));
+        setStatusText("質問生成中");
+        console.info("[ai question generation started]", {
+          requestId,
+          sessionId: actionSessionId,
+          topicId: actionTopicId,
+          conversationRevision: getLatestPersistedUtteranceId(utterancesRef.current),
+          questionGenerationStartedAt: new Date().toISOString(),
+        });
+        return generateNextQuestionNow({
+          requestId,
+          sessionId: actionSessionId,
+          currentTopicId: actionTopicId,
+          currentTopic: actionTopicSlotName,
+          currentTopicTitle: currentTopic.title,
+        });
       });
       applyAiQuestionProcessingState(data);
       if (data.slot_states) {
@@ -2204,6 +2491,17 @@ function SessionPageClient() {
         throw new Error(data.error ?? "ai_question_request_failed");
       }
 
+      if (data.question_policy?.decision === "opening_question") {
+        setTransitionProposal(null);
+        setPromptPanel({ title: "AI質問", body: currentTopic.openingQuestion, tone: "question" });
+        setStatusText("AI質問に沿ってお話しください");
+        void playSpokenContent({
+          contentType: "question", topicId: actionTopicId,
+          text: currentTopic.openingQuestion, preparedAudioUsed: false,
+        });
+        return;
+      }
+
       if (data.suggestion?.question) {
         const fullQuestionText = buildQuestionText(data.suggestion);
         setPromptPanel(
@@ -2224,26 +2522,6 @@ function SessionPageClient() {
       }
 
       if (data.no_relevant_followup) {
-        if (data.transition_proposal?.action === "advance_topic") {
-          setTransitionProposal({
-            reason: "ai_advance_topic",
-            suggestedAt: Date.now(),
-            topicIndex: currentTopicIndex,
-            source: "ai_question",
-            proposalId:
-              data.transition_proposal.recommendationId ??
-              data.transition_proposal.recommendation_id,
-            sessionId:
-              data.transition_proposal.sessionId ??
-              data.transition_proposal.session_id,
-            topicId:
-              data.transition_proposal.topicId ??
-              data.transition_proposal.topic_id,
-            slotRevision: data.transition_proposal.slotRevision,
-            basedOnUtteranceId: null,
-            action: "advance_topic",
-          });
-        }
         setPromptPanel(
           createQuestionPromptPanel(
             {
@@ -2252,6 +2530,7 @@ function SessionPageClient() {
               no_relevant_followup: true,
             },
             "追加質問なし",
+            additionalQuestionNotice(data.decision_reason, isLastTopic),
           ),
         );
         setStatusText("保存済み");
@@ -2264,7 +2543,7 @@ function SessionPageClient() {
       setAiProcessingStatus("failed");
       showTemporaryErrorPrompt({
         title: "AI支援を実行できません",
-        body: getAiQuestionErrorMessage(error),
+        body: error instanceof TranscriptDrainError ? error.message : getAiQuestionErrorMessage(error),
         tone: "error",
       });
       console.warn("[ai question generation failed]", error);
@@ -2308,6 +2587,7 @@ function SessionPageClient() {
       current_topic_title: input.fromTopicTitle,
     })
       .then((updateResult) => {
+        if (sessionRef.current?.id !== input.sessionId) return;
         setDeveloperSlotStates(updateResult.slot_states);
         console.info("[topic transition slot update completed]", {
           sessionId: input.sessionId,
@@ -2358,26 +2638,24 @@ function SessionPageClient() {
     });
 
     try {
-      if (input.updateDepartedTopicSlots) {
-        startDepartedTopicSlotUpdate({
-          sessionId: input.sessionId,
-          fromTopicId: input.fromTopic.id,
-          fromTopicSlotName: input.fromTopic.slot_name,
-          fromTopicTitle: input.fromTopic.title,
-          toTopicId: input.toTopic.id,
-          reason: input.reason === "max_time" ? "max_time" : "manual",
-        });
-      }
-
-      await syncSessionCurrentTopic(
-        input.sessionId,
-        input.toTopic,
-        input.fromTopicIndex + 1,
-      );
+      await withPersistedConversation(input.sessionId, async () => {
+        if (input.updateDepartedTopicSlots) {
+          startDepartedTopicSlotUpdate({
+            sessionId: input.sessionId,
+            fromTopicId: input.fromTopic.id,
+            fromTopicSlotName: input.fromTopic.slot_name,
+            fromTopicTitle: input.fromTopic.title,
+            toTopicId: input.toTopic.id,
+            reason: input.reason === "max_time" ? "max_time" : "manual",
+          });
+        }
+        await syncSessionCurrentTopic(input.sessionId, input.toTopic, input.fromTopicIndex + 1);
+      });
+      if (sessionRef.current?.id !== input.sessionId) return;
       advanceTopic();
       setPromptPanel(createTopicTransitionPrompt(input.toTopic));
       playTopicPrompt(input.toTopic);
-      setStatusText("菫晏ｭ俶ｸ医∩");
+      setStatusText("保存済み");
 
       if (!input.updateDepartedTopicSlots) {
         console.info("[topic transition slot update skipped]", {
@@ -2393,6 +2671,7 @@ function SessionPageClient() {
   }
   async function handleSwitchTopicAction() {
     if (!session || busyAction) return;
+    primeRealtimeSpeech();
 
     clearPromptRestoreTimeout();
     const previousTopic = currentTopic;
@@ -2417,11 +2696,11 @@ function SessionPageClient() {
       }
 
       showEndConfirmation("最後のテーマまで提示済みです。終了してよいか確認してください。");
-    } catch {
+    } catch (error) {
       setStatusText("保存エラー");
       showTemporaryErrorPrompt({
         title: "話題転換を実行できません",
-        body: "通信状態またはデータベース接続を確認してください。",
+        body: error instanceof TranscriptDrainError ? error.message : "通信状態またはデータベース接続を確認してください。",
         tone: "error",
       });
     } finally {
@@ -2537,6 +2816,34 @@ function SessionPageClient() {
     }
   }
 
+  function applyFreshSession(created: SessionInfo) {
+    clearPromptRestoreTimeout();
+    pendingSpokenContentRef.current = null;
+    stereoInputRef.current?.service.dispose(); stereoInputRef.current = null;
+    setStereoInfo(null); setStereoPaused(false); setStereoListening(false); setStereoPending(0); setStereoError(""); setStereoMeter({ left: 0, right: 0 });
+    sessionRef.current = created;
+    utterancesRef.current = [];
+    settledLiveTranscriptsRef.current.clear();
+    latestProcessingSlotRevisionRef.current = null;
+    setSession(created);
+    setUtterances([]);
+    setLiveTranscripts({});
+    setUtteranceTotal(0);
+    setDraft("");
+    setDeveloperSlotStates([]);
+    setDeveloperSlotControl(null);
+    setDeveloperSlotClassificationDebug(null);
+    setDeveloperSlotError("");
+    setAiProcessingStatus("idle");
+    setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+    setRemoteMicSessionMatches(null);
+    setRemoteMicControlNotice(null);
+    resetTopicTiming();
+    const opening = createOpeningPrompt(DISCUSSION_TOPICS[0]);
+    restorablePromptPanelRef.current = opening;
+    setPromptPanel(opening);
+  }
+
   async function handleNewSession() {
     if (busyAction) return;
 
@@ -2549,24 +2856,14 @@ function SessionPageClient() {
     setPromptPanel(createOpeningPrompt());
 
     try {
+      await stereoInputRef.current?.service.pause();
       await discardUnusedSession(sessionRef.current?.id);
       const created = await startSession();
+      await cancelActiveAiSpeechPlayback();
       window.localStorage.setItem(STORAGE_KEY, created.id);
-      sessionRef.current = created;
-      setSession(created);
-      setUtterances([]);
-      setUtteranceTotal(0);
-      setDraft("");
-      setDeveloperSlotStates([]);
-      setDeveloperSlotControl(null);
-      setDeveloperSlotClassificationDebug(null);
-      setDeveloperSlotError("");
-      resetTopicTiming();
-      setCompletionState("active");
-      setFinalMinutes(null);
-      setCompletionError("");
-      setStatusText("保存済み");
+      applyFreshSession(created);
       router.replace("/session");
+      if (await handleConnectRemoteMics(created)) setStatusText("保存済み");
     } catch {
       setStatusText("接続エラー");
       showTemporaryErrorPrompt({
@@ -2579,20 +2876,49 @@ function SessionPageClient() {
     }
   }
 
-  async function handleConnectRemoteMics() {
-    if (!session?.id || session.ended_at) {
+  async function handleMicrophoneModeChange(next: MicrophoneMode) {
+    if (busyAction || dialogueStarted || next === microphoneModeRef.current) return;
+    setBusyAction("id");
+    stopVoiceAudioInput();
+    try {
+      if (next === "pc") await deactivateFixedRemoteMics();
+      microphoneModeRef.current = next;
+      setMicrophoneMode(next);
+      try { window.localStorage.setItem(MICROPHONE_MODE_STORAGE_KEY, next); } catch {}
+      setAudioInputError("");
+      setRemoteMicControlNotice(null);
       setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
-      return;
+      setRemoteMicSessionMatches(null);
+      if (next === "smartphone") await handleConnectRemoteMics();
+      else setStatusText(next === "stereo" ? "外部ステレオマイクを選択しました" : "PCマイクを選択しました");
+    } catch {
+      showTemporaryErrorPrompt({ title: "マイクを切り替えられません", body: "接続状態を確認して、もう一度選択してください。", tone: "error" });
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleConnectRemoteMics(target = sessionRef.current) {
+    if (microphoneModeRef.current !== "smartphone") return true;
+    if (!target?.id || target.ended_at) {
+      setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+      return false;
     }
 
     setRemoteMicConnecting(true);
     setStatusText("マイク接続確認中");
 
     try {
-      const status = await activateFixedRemoteMics(session.id);
+      const status = await activateFixedRemoteMics(target.id);
+      if (sessionRef.current?.id !== target.id) return false;
+      if (!status.sessionMatches) throw new Error("Microphone destination did not match the selected dialogue");
+      setRemoteMicSessionMatches(status.sessionMatches);
       setRemoteMicStatuses(status.roles);
-      setStatusText("マイク接続確認済み");
+      setStatusText("スマホの接続先をこの対話に切り替えました");
+      return true;
     } catch {
+      if (sessionRef.current?.id !== target.id) return false;
+      setRemoteMicSessionMatches(false);
       setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
       setStatusText("接続エラー");
       showTemporaryErrorPrompt({
@@ -2600,6 +2926,7 @@ function SessionPageClient() {
         body: "PC側のセッション、スマホ側のマイクページ、またはデータベース接続を確認してください。",
         tone: "error",
       });
+      return false;
     } finally {
       setRemoteMicConnecting(false);
     }
@@ -2625,61 +2952,64 @@ function SessionPageClient() {
       return;
     }
 
-    primeBrowserSpeech();
+    primeRealtimeSpeech();
     stopVoiceAudioInput();
     setBusyAction("dialogue_start");
-    setRemoteMicConnecting(true);
+    setRemoteMicConnecting(microphoneModeRef.current === "smartphone");
     setRemoteMicControlNotice(null);
-    setStatusText("スマホマイクを接続しています");
+    setStatusText(microphoneModeRef.current === "smartphone" ? "スマホマイクを接続しています" : microphoneModeRef.current === "stereo" ? "ステレオマイクを確認しています" : "PCマイクを確認しています");
     setIdError("");
 
     try {
       let workingSession = sessionRef.current;
-      if (!workingSession) {
-        workingSession = await startSession(participantCodeInput);
-        window.localStorage.setItem(STORAGE_KEY, workingSession.id);
-        sessionRef.current = workingSession;
-        setSession(workingSession);
-        setUtterances([]);
-        setUtteranceTotal(0);
-        resetTopicTiming();
-        router.replace("/session");
-      } else if (workingSession.participant_code !== participantCodeInput) {
-        workingSession = await updateSessionParticipantCode(
-          workingSession.id,
-          participantCodeInput,
-        );
-        markSessionUsed(workingSession.id);
-        sessionRef.current = workingSession;
-        setSession(workingSession);
+      if (!workingSession || workingSession.participant_code !== participantCodeInput) {
+        const created = await startSession(participantCodeInput);
+        await cancelActiveAiSpeechPlayback();
+        window.localStorage.setItem(STORAGE_KEY, created.id);
+        applyFreshSession(created);
+        workingSession = created;
+        router.replace(`/session?sessionId=${encodeURIComponent(created.id)}`);
       }
+      const startingTopic = DISCUSSION_TOPICS[getSessionTopicIndex(workingSession)];
       setIsEditingId(false);
       setIdDraft(participantCodeInput);
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
 
-      const activated = await activateFixedRemoteMics(workingSession.id);
-      setRemoteMicStatuses(activated.roles);
+      if (microphoneModeRef.current === "smartphone") {
+        const activated = await activateFixedRemoteMics(workingSession.id);
+        setRemoteMicSessionMatches(activated.sessionMatches);
+        setRemoteMicStatuses(activated.roles);
 
-      const ready = await waitForFixedRemoteMicsReady(workingSession.id);
-      setRemoteMicStatuses(ready.status.roles);
-      if (!ready.ok) {
-        const issue = getRemoteMicStartIssue(ready.status.roles);
-        setStatusText("スマホマイクを確認してください");
-        showRemoteMicControlError(
-          getRemoteMicStartIssueTitle(issue.roles, ready.status.roles),
-          issue.roles,
-          issue.reason,
-        );
-        return;
+        const ready = await waitForFixedRemoteMicsReady(workingSession.id);
+        setRemoteMicStatuses(ready.status.roles);
+        if (!ready.ok) {
+          const issue = getRemoteMicStartIssue(ready.status.roles);
+          setStatusText("スマホマイクを確認してください");
+          showRemoteMicControlError(
+            getRemoteMicStartIssueTitle(issue.roles, ready.status.roles),
+            issue.roles,
+            issue.reason,
+          );
+          return;
+        }
+      } else {
+        await deactivateFixedRemoteMics();
+        setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+        setRemoteMicSessionMatches(false);
+        if (microphoneModeRef.current === "stereo" ? !await prepareSessionStereoInput(true) : !await startVoiceAudioInput()) {
+          setStatusText(microphoneModeRef.current === "stereo" ? "外部ステレオマイクを確認してください" : "PCマイクを確認してください");
+          return;
+        }
       }
 
+      try { window.localStorage.setItem(`${MICROPHONE_MODE_STORAGE_KEY}:${workingSession.id}`, microphoneModeRef.current); } catch {}
       const updated = await startDialogueSession(workingSession.id);
       sessionRef.current = updated;
       setSession(updated);
       startTopicTimer("text");
-      setPromptPanel(createOpeningPrompt(currentTopic));
+      setPromptPanel(createOpeningPrompt(startingTopic));
       setStatusText("テーマを読み上げています");
-      void playTopicPrompt(currentTopic).finally(() => {
+      void playTopicPrompt(startingTopic).finally(() => {
         if (sessionRef.current?.id === updated.id) {
           setStatusText("対話を開始してください");
         }
@@ -2763,27 +3093,12 @@ function SessionPageClient() {
 
     try {
       stopVoiceAudioInput();
-      const updated = await updateSessionParticipantCode(session.id, nextId);
-      const updatedSession = {
-        ...session,
-        ...updated,
-      };
-      markSessionUsed(session.id);
-      sessionRef.current = updatedSession;
-      setSession(updatedSession);
-      setUtterances([]);
-      setUtteranceTotal(0);
-      setDraft("");
-      setDeveloperSlotStates([]);
-      setDeveloperSlotControl(null);
-      setDeveloperSlotClassificationDebug(null);
-      setDeveloperSlotError("");
-      resetTopicTiming();
-      setCompletionState("active");
-      setFinalMinutes(null);
-      setCompletionError("");
-      setPromptPanel(createOpeningPrompt());
-      setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
+      await stereoInputRef.current?.service.pause();
+      const updatedSession = await startSession(nextId);
+      await cancelActiveAiSpeechPlayback();
+      window.localStorage.setItem(STORAGE_KEY, updatedSession.id);
+      applyFreshSession(updatedSession);
+      await handleConnectRemoteMics(updatedSession);
       setIsEditingId(false);
       setIdDraft("");
       window.localStorage.removeItem(PARTICIPANT_ID_DRAFT_STORAGE_KEY);
@@ -2830,6 +3145,7 @@ function SessionPageClient() {
     setIdError("");
 
     try {
+      await stereoInputRef.current?.service.pause();
       const replay = await createReplaySession(recallCode);
       if (replay.session.id !== session?.id) {
         await discardUnusedSession(session?.id);
@@ -2913,54 +3229,32 @@ function SessionPageClient() {
         currentTopic.slot_name,
         options.semantic === true,
       );
+      if (sessionRef.current?.id !== sessionId) return;
       setDeveloperSlotStates(detail.slot_states);
       setDeveloperSlotControl(detail.slot_control ?? null);
       setDeveloperSlotClassificationDebug(null);
     } catch {
+      if (sessionRef.current?.id !== sessionId) return;
       setDeveloperSlotError("slot states unavailable");
       setDeveloperSlotControl(null);
       setDeveloperSlotClassificationDebug(null);
     } finally {
-      setDeveloperSlotLoading(false);
+      if (sessionRef.current?.id === sessionId) setDeveloperSlotLoading(false);
     }
   }
 
   async function acceptTransitionProposal() {
     if (!session || busyAction || completionState !== "active") return;
+    primeRealtimeSpeech();
 
-    const proposal = transitionProposal;
-    const proposalReason = proposal?.reason;
+    const proposalReason = transitionProposal?.reason;
+
     setTransitionProposal(null);
-
-    if (
-      proposal?.source === "ai_question" &&
-      proposal.action === "advance_topic" &&
-      proposal.sessionId === session.id &&
-      proposal.topicId === currentTopic.id
-    ) {
-      if (isLastTopic) {
-        await completeSession();
-        return;
-      }
-
-      if (!nextTopic) return;
-
-      await advanceToNextTopicNow({
-        sessionId: session.id,
-        fromTopic: currentTopic,
-        fromTopicIndex: currentTopicIndex,
-        toTopic: nextTopic,
-        reason: "ai_proposal",
-        updateDepartedTopicSlots: false,
-      });
-      return;
-    }
-
     if (isLastTopic) {
       if (proposalReason === "ready_to_end") {
         await completeSession();
       } else {
-        await handleAction("check_end");
+        showEndConfirmation("今日の話し合いを終了しますか？ 続けることもできます。");
       }
       return;
     }
@@ -3005,29 +3299,57 @@ async function completeSession() {
     setStatusText("議事録生成中");
 
     try {
-      const data = await postJson<FinalMinutesResponse>("/api/ai/final-minutes", {
-        request_id: requestId,
-        session_id: session.id,
-        current_topic_id: currentTopic.id,
-        current_topic: currentTopic.slot_name,
-        current_topic_title: currentTopic.title,
-        finalize: true,
-      });
+      const data = await withPersistedConversation(session.id, () =>
+        postJson<FinalMinutesResponse>("/api/ai/final-minutes", {
+          request_id: requestId,
+          session_id: session.id,
+          current_topic_id: currentTopic.id,
+          current_topic: currentTopic.slot_name,
+          current_topic_title: currentTopic.title,
+          finalize: true,
+        }),
+      );
 
       setSession(data.session);
       setFinalMinutes(data.final_minutes);
+      stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; setStereoInfo(null); setStereoListening(false);
       dialogueTimerRef.current!.setRunning(false);
       publishTimerSnapshot();
       setStatusText("完了");
-      await refreshDeveloperSlotStates(session.id);
       router.push(`/minutes?sessionId=${encodeURIComponent(data.session.id)}&view=confirm`);
-    } catch {
+    } catch (error) {
       setCompletionState("failed");
-      setCompletionError("議事録生成に失敗しました。同じデータから再試行できます。");
+      setCompletionError(error instanceof TranscriptDrainError
+        ? error.message
+        : error instanceof Error ? error.message : "議事録生成に失敗しました。同じデータから再試行できます。");
       setStatusText("議事録生成エラー");
     } finally {
       setBusyAction(null);
     }
+  }
+
+  // Stop at the event boundary. Waiting for a React effect would count time
+  // spent preparing/rendering the paused UI as active dialogue.
+  function pauseDialogueTimer() {
+    dialogueTimerRef.current!.setRunning(false);
+    // Reconcile even if a pause and resume are batched into the same render.
+    setTimerGeneration((current) => current + 1);
+    publishTimerSnapshot();
+  }
+
+  function setBusyAction(next: typeof busyAction) {
+    if (isConversationBlockingBusyAction(next)) pauseDialogueTimer();
+    setBusyActionState(next);
+  }
+
+  function setTransitionProposal(next: TopicTransitionProposal | null) {
+    if (next) pauseDialogueTimer();
+    setTransitionProposalState(next);
+  }
+
+  function setCompletionState(next: SessionCompletionState) {
+    if (next !== "active") pauseDialogueTimer();
+    setCompletionStateValue(next);
   }
 
   function publishTimerSnapshot(sessionId = sessionRef.current?.id) {
@@ -3044,15 +3366,16 @@ async function completeSession() {
     }
   }
 
-  function restoreTopicTiming(sessionId: string) {
+  function restoreTopicTiming(restoredSession: SessionInfo) {
     resetTopicTiming(false);
+    let saved: unknown = null;
     try {
-      const saved = window.localStorage.getItem(`${TIMER_STORAGE_PREFIX}${sessionId}`);
-      if (saved) dialogueTimerRef.current!.restore(JSON.parse(saved));
+      const stored = window.localStorage.getItem(`${TIMER_STORAGE_PREFIX}${restoredSession.id}`);
+      if (stored) saved = JSON.parse(stored);
     } catch {
-      // Invalid or unavailable storage starts a fresh timer.
+      // The server's topic remains available when browser storage is missing or invalid.
     }
-    const snapshot = dialogueTimerRef.current!.snapshot();
+    const snapshot = restoreSessionTimer(dialogueTimerRef.current!, restoredSession, saved);
     setTimerState(snapshot);
     setPromptPanel(createOpeningPrompt(DISCUSSION_TOPICS[snapshot.topicIndex]));
   }
@@ -3073,11 +3396,6 @@ async function completeSession() {
     setCompletionState("active");
     setCompletionError("");
     setFinalMinutes(null);
-  }
-
-  function markTopicInteractionStarted(source: TopicTimerStartSource) {
-    if (!sessionRef.current || dialogueTimerRef.current!.snapshot().started) return;
-    startTopicTimer(source);
   }
 
   function startTopicTimer(source: TopicTimerStartSource) {
@@ -3143,24 +3461,32 @@ async function completeSession() {
                 <h1 className="truncate text-[22px] font-black leading-tight">
                   プレACPセッション
                 </h1>
-                <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="text-[12px] font-bold text-stone-500">
+                <div className="mt-1 flex min-w-0 flex-wrap items-start gap-2">
+                  <span className="flex h-8 items-center text-[12px] font-bold text-stone-500">
                     参加者ID
                   </span>
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <input
-                      ref={idInputRef}
+                  <div className="flex min-w-0 flex-wrap items-start gap-1.5">
+                    <ParticipantIdInput
+                      inputRef={idInputRef}
                       value={idDraft}
-                      onChange={(event) => handleParticipantIdDraftChange(event.target.value)}
+                      savedCode={session?.participant_code}
+                      onChange={handleParticipantIdDraftChange}
                       onKeyDown={handleIdKeyDown}
-                      placeholder="参加者ID"
-                      className="h-8 min-w-[180px] rounded-md border border-emerald-300 bg-white px-2 text-[13px] font-black text-stone-950 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100 disabled:text-stone-400"
+                      onSelect={({ id, participantCode }) => {
+                        setIdError("");
+                        if (id === sessionRef.current?.id) {
+                          handleParticipantIdDraftChange(participantCode);
+                        } else {
+                          setBusyAction("start");
+                          window.location.assign(`/session?sessionId=${encodeURIComponent(id)}`);
+                        }
+                      }}
                       disabled={Boolean(busyAction) || dialogueStarted}
                     />
                     <button
                       type="button"
                       onClick={() => void handleStartDialogue()}
-                      disabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
+                      disabled={Boolean(busyAction) || stereoConnecting || dialogueStarted || !idDraft.trim()}
                       className="min-h-8 rounded-md border border-emerald-200 bg-emerald-100 px-3 text-[12px] font-black text-emerald-900 shadow-sm active:scale-[0.99] disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400"
                     >
                       対話を開始
@@ -3171,10 +3497,34 @@ async function completeSession() {
                       disabled={Boolean(busyAction) || dialogueStarted}
                       className="min-h-8 rounded-md border border-stone-300 bg-white px-3 text-[12px] font-black text-stone-700 shadow-sm active:scale-[0.99] disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400"
                     >
-                      操作を練習する
+                      操作練習
                     </button>
                   </div>
                 </div>
+                <label className="mt-3 flex flex-wrap items-center gap-2 text-[12px] font-bold text-stone-700">
+                  使用するマイク
+                  <select
+                    aria-label="使用するマイク"
+                    value={microphoneMode}
+                    disabled={Boolean(busyAction) || dialogueStarted}
+                    onChange={(event) => void handleMicrophoneModeChange(event.target.value as MicrophoneMode)}
+                    className="min-h-9 rounded-md border border-stone-300 bg-white px-3 disabled:bg-stone-100"
+                  >
+                    <option value="smartphone">スマホマイク（本人用・介護者用）</option>
+                    <option value="pc">PCマイク（Spaceを押している間だけ録音）</option>
+                    <option value="stereo">外部ステレオマイク（左右を自動認識）</option>
+                  </select>
+                </label>
+                <p className="mt-1 text-[11px] font-bold text-stone-500">
+                  {dialogueStarted ? "対話開始時に選んだマイクを使用しています。" : microphoneMode === "smartphone"
+                    ? "本人用・介護者用の両方のマイク接続を確認してから開始します。"
+                    : microphoneMode === "stereo" ? "受信機をステレオモードにし、右側の設定で左右の入力と話者を確認してください。" : "スマホの接続は不要です。開始後、本人・介護者を選び、Spaceを押しながら話してください。"}
+                </p>
+                {idDraft.trim() && idDraft.trim() !== session?.participant_code ? (
+                  <p className="mt-1 text-[12px] font-bold text-amber-900">
+                    入力中の参加者IDは未確定です。「対話を開始」で保存先が切り替わります。
+                  </p>
+                ) : null}
                 {idError ? (
                   <p className="mt-1 text-[12px] font-bold text-red-700">
                     {idError}
@@ -3212,7 +3562,8 @@ async function completeSession() {
           <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px] lg:items-start">
             <SharedPromptPanel
               prompt={promptPanel}
-              topicTitle={currentTopic.title}
+              topicTitle={currentTopic.displayTitle}
+              topicIntroduction={currentTopic.introduction}
               topicIndex={currentTopicIndex + 1}
               topicCount={DISCUSSION_TOPICS.length}
               aiSpeechActive={aiSpeechActive}
@@ -3308,73 +3659,41 @@ async function completeSession() {
             </section>
 
             <form onSubmit={handleSubmit}>
-              {audioInputError ? (
+              {audioInputError && microphoneMode === "pc" ? (
                 <p className="mb-2 rounded-md border border-red-100 bg-red-50 px-3 py-2 text-[12px] font-bold text-red-700">
                   {audioInputError}
                 </p>
               ) : null}
-              {remoteMicrophoneConnected ? (
-                <p className="mb-2 rounded-md border border-emerald-100 bg-emerald-50 px-3 py-2 text-[12px] font-bold text-emerald-800">
-                  スマートフォンマイク接続中です。PCローカルマイクは停止しています。
-                </p>
-              ) : null}
-              <div className="mb-2">
-                <select
-                  value={selectedAudioDeviceId}
-                  onChange={(event) => {
-                    void handleAudioDeviceChange(event.target.value);
-                  }}
-                  disabled={audioInputLoading || remoteMicrophoneConnected}
-                  className="min-h-9 w-full rounded-md border border-stone-300 bg-white px-3 text-[12px] font-bold text-stone-700 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100 disabled:text-stone-400"
-                >
-                  <option value="">既定のマイク</option>
-                  {audioInputDevices.map((device, index) => (
-                    <option key={`${device.deviceId}-${index}`} value={device.deviceId}>
-                      {device.label || `音声入力 ${index + 1}`}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <div className="grid grid-cols-2 gap-2">
                 <SpeakerButton
                   active={speaker === "elder"}
                   label="本人"
-                  level={audioInputLevels.A}
+                  level={microphoneMode === "stereo" ? stereoRoleLevels.elder : audioInputLevels.A}
                   onClick={() => setSpeaker("elder")}
                 />
                 <SpeakerButton
                   active={speaker === "caregiver"}
                   label="介護者"
-                  level={audioInputLevels.B}
+                  level={microphoneMode === "stereo" ? stereoRoleLevels.caregiver : audioInputLevels.B}
                   onClick={() => setSpeaker("caregiver")}
                 />
               </div>
-              <p className="mt-1 text-[11px] font-bold text-stone-500">
-                {remoteMicrophoneConnected
-                  ? "本人用・介護者用スマートフォンの音声を自動で文字起こしします。"
-                  : pushToTalkActive
-                  ? "録音中です。Spaceを離すと自動で追加されます。"
-                  : "Spaceを押している間だけ、選択中の話者として録音します。手入力欄ではSpaceは通常入力・変換に使えます。"}
-              </p>
               <div className="mt-2 flex gap-2">
                 <textarea
                   value={draft}
                   onChange={(event) => {
                     const nextDraft = event.target.value;
 
-                    if (!draft && nextDraft.trim()) {
-                      markTopicInteractionStarted("text");
-                    }
                     setDraft(nextDraft);
                   }}
                   rows={2}
                   placeholder="発話を入力"
                   className="min-h-20 flex-1 resize-none rounded-md border border-stone-300 bg-white px-3 py-3 text-[15px] leading-relaxed outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100"
-                  disabled={!session || busyAction === "start"}
+                  disabled={!session || busyAction === "start" || completionState !== "active" || Boolean(session.ended_at)}
                 />
                 <button
                   type="submit"
-                  disabled={!session || !draft.trim() || busyAction === "start"}
+                  disabled={!session || !draft.trim() || busyAction === "start" || completionState !== "active" || Boolean(session.ended_at)}
                   className="min-h-20 w-24 rounded-md bg-stone-950 px-3 text-[14px] font-black text-white shadow-sm active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400"
                 >
                   追加
@@ -3385,7 +3704,11 @@ async function completeSession() {
           </div>
 
           <div className="space-y-3">
-            <RemoteMicStartPanel
+            {microphoneMode === "smartphone" ? <RemoteMicStartPanel
+              sessionMatches={remoteMicSessionMatches}
+              participantCode={participantCode}
+              connectDisabled={!session || Boolean(busyAction) || remoteMicConnecting || Boolean(session.ended_at)}
+              onConnect={() => void handleConnectRemoteMics()}
               dialogueStarted={dialogueStarted}
               starting={busyAction === "dialogue_start" || remoteMicConnecting}
               reading={aiSpeechActive}
@@ -3393,7 +3716,19 @@ async function completeSession() {
               statuses={remoteMicStatuses}
               retryDisabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
               onRetry={() => void handleStartDialogue()}
-            />
+            /> : microphoneMode === "stereo" ? <StereoMicrophonePanel
+              settings={stereoSettings} onSettings={setStereoSettings} deviceId={stereoDeviceId}
+              onDevice={id => { setStereoDeviceId(id); stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; setStereoInfo(null); setStereoError(""); }}
+              info={stereoInfo} listening={stereoListening} paused={dialogueStarted && !session?.ended_at && completionState === "active"}
+              busy={Boolean(busyAction) || stereoBusy || aiSpeechActive} pending={stereoPending} error={stereoError} connecting={stereoConnecting} meter={stereoMeter}
+              onConnect={() => void prepareSessionStereoInput()} onPause={() => void pauseStereoInput()}
+              onResume={() => setStereoPaused(false)}
+              onRetry={() => void retryStereoInput()}
+            /> : <aside className="rounded-md border border-emerald-200 bg-white p-3 text-[12px] font-bold text-stone-700">
+              <p className="font-black text-emerald-800">PCマイク</p>
+              <p className="mt-2">{dialogueStarted ? "本人・介護者を選び、Spaceを押している間だけ録音します。離すと文字起こしして保存します。" : "参加者IDを入力して「対話を開始」を押してください。スマホの接続確認は行いません。"}</p>
+              <p className="mt-2">話者ボタンを選んだ後、そのままSpaceで録音できます。文字入力中や読み上げ中は録音できません。</p>
+            </aside>}
 
             <DeveloperDialogueTopics
               slotStates={developerSlotStates}
@@ -3421,6 +3756,7 @@ async function completeSession() {
 
           </div>
         </div>
+        <SpeechCredit />
       </section>
     </main>
   );
@@ -3439,6 +3775,10 @@ function SessionPageLoading() {
 }
 
 function RemoteMicStartPanel(props: {
+  sessionMatches: boolean | null;
+  participantCode: string;
+  connectDisabled: boolean;
+  onConnect: () => void;
   dialogueStarted: boolean;
   starting: boolean;
   reading: boolean;
@@ -3466,6 +3806,17 @@ function RemoteMicStartPanel(props: {
       <div className="mt-1 text-[14px] font-black leading-tight text-stone-950">
         {message}
       </div>
+
+      <p className="mt-2 text-[12px] font-bold text-stone-700">会話ログの保存先：{props.participantCode}</p>
+      {props.sessionMatches === false ? (
+        <p role="alert" className="mt-2 text-[12px] font-bold text-amber-900">
+          スマホの接続先がこの対話と一致していません。接続先を切り替えてください。
+        </p>
+      ) : null}
+      <button type="button" onClick={props.onConnect} disabled={props.connectDisabled}
+        className="mt-2 min-h-9 w-full rounded-md border border-emerald-300 bg-emerald-50 px-3 text-[12px] font-black text-emerald-950 disabled:opacity-50">
+        この対話にマイクを接続
+      </button>
 
       {props.notice ? (
         <div className="mt-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2">
@@ -3748,8 +4099,13 @@ function remoteMicStatusLabel(status: RemoteMicConnectionStatus) {
   }
 }
 
+async function deactivateFixedRemoteMics() {
+  const response = await fetch("/api/remote-mic/fixed/active", { method: "DELETE" });
+  if (!response.ok) throw new Error("スマホマイクの接続先を解除できませんでした。");
+}
+
 async function activateFixedRemoteMics(sessionId: string) {
-  const response = await fetch("/api/remote-mic/fixed/active", {
+  const { response, data } = await fetchJsonResponse<FixedRemoteMicActiveResponse>("/api/remote-mic/fixed/active", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sessionId }),
@@ -3759,14 +4115,14 @@ async function activateFixedRemoteMics(sessionId: string) {
     throw new Error(`Fixed remote microphone activation failed: ${response.status}`);
   }
 
-  const data = (await response.json()) as FixedRemoteMicActiveResponse;
   const now = Date.now();
 
-  if (!data.active) {
+  if (!data?.active || data.active.sessionId !== sessionId) {
     return emptyFixedRemoteMicStatus();
   }
 
   return {
+    sessionMatches: true,
     dialogueStartedAt: data.active.dialogueStartedAt,
     roles: {
       elder: toFixedRemoteMicStatus(data.active.roles.elder, now),
@@ -3776,7 +4132,7 @@ async function activateFixedRemoteMics(sessionId: string) {
 }
 
 async function fetchFixedRemoteMicStatus(sessionId: string) {
-  const response = await fetch(
+  const { response, data } = await fetchJsonResponse<FixedRemoteMicActiveResponse>(
     `/api/remote-mic/fixed/active?sessionId=${encodeURIComponent(sessionId)}`,
     { cache: "no-store" },
   );
@@ -3785,14 +4141,14 @@ async function fetchFixedRemoteMicStatus(sessionId: string) {
     throw new Error(`Fixed remote microphone status failed: ${response.status}`);
   }
 
-  const data = (await response.json()) as FixedRemoteMicActiveResponse;
   const now = Date.now();
 
-  if (!data.active) {
+  if (!data?.active || data.active.sessionId !== sessionId) {
     return emptyFixedRemoteMicStatus();
   }
 
   return {
+    sessionMatches: true,
     dialogueStartedAt: data.active.dialogueStartedAt,
     roles: {
       elder: toFixedRemoteMicStatus(data.active.roles.elder, now),
@@ -3803,12 +4159,14 @@ async function fetchFixedRemoteMicStatus(sessionId: string) {
 
 function emptyFixedRemoteMicStatus() {
   return {
+    sessionMatches: false,
     dialogueStartedAt: null,
     roles: {
       elder: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
       caregiver: { status: "disconnected", ready: false, readyReason: "heartbeat_stale" },
     },
   } satisfies {
+    sessionMatches: boolean;
     dialogueStartedAt: string | null;
     roles: Record<SpeakerRole, RemoteMicRoleStatus>;
   };
@@ -3819,13 +4177,15 @@ function toFixedRemoteMicStatus(
   now: number,
 ): RemoteMicRoleStatus {
   const lastSeenAt = roleState.lastSeenAt ? new Date(roleState.lastSeenAt).getTime() : null;
-  const connected =
+  const heartbeatFresh =
     lastSeenAt !== null && Number.isFinite(lastSeenAt) && now - lastSeenAt <= 45_000;
-  const readyReason = !connected
+  const connected = heartbeatFresh && roleState.realtimeConnected &&
+    (roleState.captureState === "listening" || roleState.captureState === "suppressed");
+  const readyReason = !heartbeatFresh
     ? "heartbeat_stale"
     : !roleState.realtimeConnected
       ? "realtime_not_connected"
-      : roleState.captureState !== "listening"
+      : roleState.captureState !== "listening" || roleState.muted !== false
         ? "capture_not_listening"
         : null;
 
@@ -3889,7 +4249,7 @@ function getRemoteMicStartIssueTitle(
     status.realtimeConnected !== true &&
     status.captureState === "idle"
   ) {
-    return `${roleName}で「マイクを準備」を押してください`;
+    return `${roleName}で「マイクを接続」を押してください`;
   }
 
   return `${roleName}の接続を確認してください`;
@@ -3920,7 +4280,9 @@ function getRemoteMicControlIssue(
             : "capture_resume_failed",
       };
     }
-    if (status.captureState !== input.captureState) {
+    if (status.captureState !== input.captureState ||
+        (input.captureState === "listening" && status.muted !== false) ||
+        (input.captureState === "suppressed" && status.muted !== true)) {
       return {
         ok: false,
         roles: [role],
@@ -4406,57 +4768,6 @@ function SessionCompletionPanel(props: {
   );
 }
 
-function PromptPanel(props: {
-  prompt: PromptPanelState | null;
-  topicTitle: string;
-  topicIndex: number;
-  topicCount: number;
-  aiSpeechActive: boolean;
-}) {
-  if (!props.prompt) {
-    return (
-      <div className="flex min-h-[296px] flex-col rounded-md border border-dashed border-stone-300 bg-white px-4 py-4 lg:h-[316px]">
-        <div className="text-[12px] font-black text-stone-500">AIからの質問</div>
-        <p className="mt-2 text-[17px] font-black leading-relaxed text-stone-500">
-          下の「AI質問生成」を押すと、ここに介護者が読み上げられる文が表示されます。「次の話題へ」では次テーマの話題提供に移ります。
-        </p>
-      </div>
-    );
-  }
-
-  const toneClass =
-    props.prompt.tone === "error"
-      ? "border-red-300 bg-red-50"
-      : props.prompt.tone === "end"
-        ? "border-amber-300 bg-amber-50"
-        : props.prompt.tone === "switch"
-          ? "border-emerald-600 bg-emerald-50"
-        : props.prompt.tone === "status"
-          ? "border-stone-300 bg-white"
-          : "border-sky-300 bg-sky-50";
-
-  return (
-    <div className={`flex min-h-[296px] flex-col overflow-hidden rounded-md border px-4 py-4 lg:h-[316px] ${toneClass}`}>
-      <div className="space-y-1.5">
-        <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
-          話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
-        </div>
-        <div className="text-[13px] font-black text-stone-700">
-          {props.prompt.title}
-        </div>
-        {props.aiSpeechActive ? (
-          <div className="w-fit rounded-full border border-stone-200 bg-white/80 px-2 py-0.5 text-[11px] font-bold text-stone-600">
-            AI音声の再生中はスマホ音声入力を一時停止しています
-          </div>
-        ) : null}
-      </div>
-      <p className="mt-3 min-h-0 flex-1 overflow-y-auto whitespace-pre-wrap text-[22px] font-black leading-relaxed text-stone-950">
-        {props.prompt.body}
-      </p>
-    </div>
-  );
-}
-
 function TopicTimer(props: {
   topicIndex: number;
   topicCount: number;
@@ -4521,7 +4832,7 @@ function getPendingPrompt(buttonType: ButtonType): PromptPanelState {
   if (buttonType === "next_question") {
     return {
       title: "AI質問生成",
-      body: "現在の話題について、議事録に役立つ追加質問を考えています。",
+      body: "AIが質問を考えています…",
       tone: "status",
     };
   }
@@ -4578,6 +4889,8 @@ function SpeakerButton(props: {
   return (
     <button
       type="button"
+      data-push-to-talk="true"
+      aria-pressed={props.active}
       onClick={props.onClick}
       className={`min-h-12 rounded-md border px-3 py-2 text-[13px] font-black active:scale-[0.99] ${
         props.active
@@ -4587,6 +4900,7 @@ function SpeakerButton(props: {
     >
       <span>{props.label}</span>
       <span
+        role="meter" aria-label={`${props.label}のマイク音量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={levelPercent}
         className={`mt-1 block h-1.5 overflow-hidden rounded-full ${
           props.active ? "bg-white/25" : "bg-stone-200"
         }`}
@@ -4871,12 +5185,14 @@ async function fetchSessionDetail(sessionId: string): Promise<{
   utterance_count: number;
   utterances: Utterance[];
 }> {
-  const response = await fetch(`/api/session/${encodeURIComponent(sessionId)}`, {
+  const { response, data } = await fetchJsonResponse<{
+    session: SessionInfo; utterance_count: number; utterances: Utterance[]; error?: string;
+  }>(`/api/session/${encodeURIComponent(sessionId)}`, {
     cache: "no-store",
   });
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
+    const errorBody = data;
     const errorText =
       errorBody && typeof errorBody.error === "string"
         ? errorBody.error
@@ -4885,7 +5201,8 @@ async function fetchSessionDetail(sessionId: string): Promise<{
     throw new ApiError(errorText, response.status);
   }
 
-  return response.json();
+  if (!data) throw new Error("対話データを確認できませんでした。もう一度お試しください。");
+  return data;
 }
 
 async function fetchAdminSessionDetail(
@@ -4925,6 +5242,7 @@ async function addUtterance(
     source?: "manual" | "local_voice" | "remote_voice";
     topicId?: string | null;
     topicIndex?: number | null;
+    clientUtteranceId?: string;
   },
 ): Promise<Utterance> {
   const data = await postJson<{ utterance: Utterance }>("/api/utterance", {
@@ -4934,6 +5252,7 @@ async function addUtterance(
     startedAt: timing?.startedAt,
     endedAt: timing?.endedAt,
     source: timing?.source ?? "manual",
+    clientUtteranceId: timing?.clientUtteranceId,
     topicId: timing?.topicId,
     topicIndex: timing?.topicIndex,
   });
@@ -4983,13 +5302,13 @@ async function sendAudioChunkToStt(
   chunkNumber: number,
 ): Promise<TranscribeUtteranceResponse> {
   const formData = new FormData();
-  const extension = getAudioFileExtension(mimeType);
+  const audio = await preparePcAudioForWhisper(blob);
 
   formData.append("speaker", normalizeSpeaker(speaker));
   formData.append(
     "audio",
-    blob,
-    `${speaker}-${Date.now()}-${chunkNumber}.${extension}`,
+    audio,
+    `${speaker}-${Date.now()}-${chunkNumber}.wav`,
   );
 
   const response = await fetch("/api/transcribe-utterance", {
@@ -5017,12 +5336,6 @@ async function sendAudioChunkToStt(
   });
 
   return data;
-}
-
-function getAudioFileExtension(mimeType: string) {
-  if (mimeType.includes("mp4")) return "mp4";
-  if (mimeType.includes("ogg")) return "ogg";
-  return "webm";
 }
 
 function normalizeSpeaker(value: string): Speaker {
@@ -5053,7 +5366,7 @@ function shouldIgnorePushToTalkShortcut(target: EventTarget | null) {
     tagName === "input" ||
     tagName === "textarea" ||
     tagName === "select" ||
-    tagName === "button"
+    (tagName === "button" && target.dataset.pushToTalk !== "true")
   );
 }
 
@@ -5081,20 +5394,6 @@ async function startSession(participantCode?: string): Promise<SessionInfo> {
   }
 
   const data = await postJson<{ session: SessionInfo }>("/api/session/start", body);
-
-  return data.session;
-}
-
-async function updateSessionParticipantCode(
-  sessionId: string,
-  participantCode: string,
-): Promise<SessionInfo> {
-  const data = await patchJson<{ session: SessionInfo }>(
-    `/api/session/${encodeURIComponent(sessionId)}`,
-    {
-      participant_code: participantCode,
-    },
-  );
 
   return data.session;
 }
@@ -5161,12 +5460,12 @@ async function updateAiSpeechState(input: {
   topicId?: string | null;
   requestedAt?: string | null;
   mutePreparedAt?: string | null;
+  expectedEndAt?: string | null;
   playbackStatus?: PlaybackStatus;
   playbackStartedAt?: string | null;
   playbackEndedAt?: string | null;
   micsResumedAt?: string | null;
   speechEngine?: string | null;
-  speechFallbackReason?: string | null;
   preparedAudioUsed?: boolean;
   audioGenerationDurationMs?: number | null;
   playbackErrorCode?: string | null;
@@ -5185,195 +5484,6 @@ function sleep(ms: number) {
   return new Promise<void>((resolve) => {
     window.setTimeout(resolve, ms);
   });
-}
-
-async function prepareRealtimeSpeech(sessionId: string, text: string, signal: AbortSignal) {
-  const started = performance.now();
-  try {
-    const response = await fetch("/api/ai/realtime-speech", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sessionId, text }),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
-    });
-    if (!response.ok) {
-      const result = await response.json().catch(() => null);
-      return {
-        audio: null,
-        durationMs: Math.round(performance.now() - started),
-        errorCode: typeof result?.error === "string" ? result.error : "realtime_speech_failed",
-      };
-    }
-    const audio = await response.blob();
-    return { audio, durationMs: Math.round(performance.now() - started), errorCode: null };
-  } catch {
-    return {
-      audio: null,
-      durationMs: Math.round(performance.now() - started),
-      errorCode: "realtime_speech_request_failed",
-    };
-  }
-}
-
-function playRealtimeSpeech(
-  audio: Blob,
-  signal: AbortSignal,
-  onStart: (startedAt: string) => void,
-) {
-  return new Promise<SpeechPlaybackResult>((resolve) => {
-    signal.throwIfAborted();
-    const url = URL.createObjectURL(audio);
-    const player = new Audio(url);
-    let startedAt: string | null = null;
-    let settled = false;
-
-    function finish(status: SpeechPlaybackResult["status"], errorCode: string | null) {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(startTimeout);
-      window.clearTimeout(playbackTimeout);
-      signal.removeEventListener("abort", abort);
-      player.pause();
-      player.removeAttribute("src");
-      player.load();
-      URL.revokeObjectURL(url);
-      resolve({ startedAt, endedAt: new Date().toISOString(), status, errorCode });
-    }
-
-    function abort() {
-      finish("cancelled", "realtime_speech_cancelled");
-    }
-
-    const startTimeout = window.setTimeout(() => finish("failed", "speech_start_timeout"), AI_SPEECH_START_TIMEOUT_MS);
-    const playbackTimeout = window.setTimeout(() => finish("failed", "speech_safety_timeout"), AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS);
-    signal.addEventListener("abort", abort, { once: true });
-    player.onplaying = () => {
-      if (settled || startedAt) return;
-      window.clearTimeout(startTimeout);
-      startedAt = new Date().toISOString();
-      onStart(startedAt);
-    };
-    player.onended = () => finish("completed", null);
-    player.onerror = () => finish("failed", "realtime_speech_playback_failed");
-    void player.play().catch(() => finish("failed", "realtime_speech_playback_failed"));
-  });
-}
-
-function playBrowserSpeech(
-  text: string,
-  signal: AbortSignal,
-  onStart: (startedAt: string) => void,
-) {
-  return new Promise<SpeechPlaybackResult>((resolve, reject) => {
-    signal.throwIfAborted();
-    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-      reject(new Error("browser_speech_unavailable"));
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.resume();
-    let settled = false;
-    let startedAt: string | null = null;
-    let timeoutId: number;
-    let startTimeoutId: number;
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const japaneseVoice =
-      voices.find((voice) => voice.lang.toLowerCase().startsWith("ja")) ??
-      voices.find((voice) => /japanese|japan|日本/i.test(voice.name)) ??
-      null;
-
-    if (japaneseVoice) {
-      utterance.voice = japaneseVoice;
-    }
-    utterance.lang = "ja-JP";
-    utterance.rate = 0.88;
-    utterance.pitch = 1;
-    utterance.volume = 1;
-    const finish = (result: SpeechPlaybackResult) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeoutId);
-      window.clearTimeout(startTimeoutId);
-      signal.removeEventListener("abort", abort);
-      resolve(result);
-    };
-    function abort() {
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "cancelled",
-        errorCode: "client_unmount",
-      });
-      window.speechSynthesis.cancel();
-    }
-    utterance.onstart = () => {
-      window.clearTimeout(startTimeoutId);
-      startedAt = new Date().toISOString();
-      onStart(startedAt);
-    };
-    utterance.onend = () => {
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "completed",
-        errorCode: null,
-      });
-    };
-    utterance.onerror = (event) => {
-      const errorCode = event.error || "browser_speech_error";
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: errorCode === "canceled" || errorCode === "interrupted"
-          ? "cancelled"
-          : "failed",
-        errorCode,
-      });
-    };
-    timeoutId = window.setTimeout(() => {
-      window.speechSynthesis.cancel();
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "failed",
-        errorCode: "speech_safety_timeout",
-      });
-    }, AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS);
-    startTimeoutId = window.setTimeout(() => {
-      window.speechSynthesis.cancel();
-      finish({
-        startedAt: null,
-        endedAt: new Date().toISOString(),
-        status: "failed",
-        errorCode: "speech_start_timeout",
-      });
-    }, AI_SPEECH_START_TIMEOUT_MS);
-    signal.addEventListener("abort", abort, { once: true });
-    window.setTimeout(() => {
-      if (settled) return;
-      window.speechSynthesis.speak(utterance);
-      window.speechSynthesis.resume();
-    }, 50);
-  });
-}
-
-function primeBrowserSpeech() {
-  if (!BROWSER_SPEECH_ENABLED) return;
-  if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-    return;
-  }
-
-  try {
-    window.speechSynthesis.resume();
-    const utterance = new SpeechSynthesisUtterance(".");
-    utterance.lang = "ja-JP";
-    utterance.volume = 0;
-    utterance.rate = 1;
-    window.speechSynthesis.speak(utterance);
-  } catch {
-  }
 }
 
 async function discardUnusedSession(sessionId?: string | null) {
@@ -5425,16 +5535,18 @@ async function requestJson<T = unknown>(
   method: "POST" | "PATCH",
   body: unknown,
 ): Promise<T> {
-  const response = await fetch(url, {
+  const timeoutMs = url.includes("/ai/final-minutes") ? 600000
+    : url.includes("/ai/") && !url.includes("speech-state") ? 180000 : 15000;
+  const { response, data } = await fetchJsonResponse<Record<string, unknown>>(url, {
     method,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
     },
     body: JSON.stringify(body),
-  });
+  }, timeoutMs);
 
   if (!response.ok) {
-    const errorBody = await response.json().catch(() => null);
+    const errorBody = data;
     const errorText =
       errorBody && typeof errorBody.error === "string"
         ? errorBody.error
@@ -5451,7 +5563,8 @@ async function requestJson<T = unknown>(
     );
   }
 
-  return response.json() as Promise<T>;
+  if (!data) throw new Error("サーバーの応答を確認できませんでした。もう一度お試しください。");
+  return data as T;
 }
 
 function getAiQuestionErrorMessage(error: unknown) {
@@ -5484,10 +5597,6 @@ function toUserFacingError(error: string) {
     return "参加者IDを入力してください。";
   }
 
-  if (error === "OPENAI_API_KEY is required for audio transcription") {
-    return "音声認識にはOPENAI_API_KEYが必要です。";
-  }
-
   if (error === "Failed to transcribe utterance") {
     return "音声認識に失敗しました。";
   }
@@ -5511,6 +5620,15 @@ function toUserFacingError(error: string) {
   return error;
 }
 
+function additionalQuestionNotice(reason: string | undefined, isLastTopic: boolean) {
+  const prefix = reason === "question_limit_reached"
+    ? "この話題でのAI追加質問は回数の上限に達しました。"
+    : reason === "no_eligible_candidate"
+      ? "今の対話に合わせた追加質問を提示できませんでした。"
+      : "今の対話から、適切な追加質問は見つかりませんでした。";
+  return `${prefix}\nこの話題について、ほかにお話ししたいことはありますか？ ${isLastTopic ? "なければ終了確認に進むこともできます。" : "なければ次の話題に進むこともできます。"}`;
+}
+
 function createQuestionPromptPanel(
   suggestion: NextQuestionResponse["suggestion"],
   title: string,
@@ -5521,7 +5639,7 @@ function createQuestionPromptPanel(
   if (suggestion.no_relevant_followup || !body) {
     return {
       title: "追加質問なし",
-      body: "現在の話題について、議事録作成に必要な内容はおおむね確認できています。必要であれば話を続けるか、次の話題へ進んでください。",
+      body: bodyOverride ?? additionalQuestionNotice(undefined, false),
       tone: "status",
     };
   }
@@ -5536,15 +5654,7 @@ function createQuestionPromptPanel(
 function buildQuestionText(
   suggestion: Pick<NextQuestionResponse["suggestion"], "transition_phrase" | "question">,
 ) {
-  return joinPrompt(suggestion.transition_phrase, suggestion.question);
-}
-
-function joinPrompt(transition: string, question: string | null) {
-  if (!question) return "";
-  const normalizedQuestion = question.trim();
-  const normalizedTransition = transition.trim();
-  if (!normalizedTransition) return normalizedQuestion;
-  return `${normalizedTransition}\n\n${normalizedQuestion}`;
+  return suggestion.question?.trim() ?? "";
 }
 
 function formatDateTime(value: string) {
@@ -5658,24 +5768,6 @@ function limitUtteranceState(utterances: Utterance[]) {
   return [...pending, ...visible].sort(compareUtterancesByTime);
 }
 
-function getTransitionProposalReason(input: {
-  decisionTimeElapsed: boolean;
-  currentTopicSlot?: SlotState;
-  utterances: Utterance[];
-}): ProposalReason | null {
-  if (input.decisionTimeElapsed && isTerminalSlotStatus(input.currentTopicSlot?.status)) {
-    return "core_slots_completed";
-  }
-
-  const latestText = input.utterances.at(-1)?.text ?? "";
-  if (hasPreferNotToAnswer(latestText)) return "prefer_not_to_answer";
-  if (hasNoMoreToAdd(latestText)) return "no_more_to_add";
-  if (hasNotConsidered(latestText)) return "not_considered";
-  if (input.decisionTimeElapsed) return "base_time_elapsed";
-
-  return null;
-}
-
 function decideConversationAction(input: {
   intent: "advance_topic" | "generate_question" | "check_end" | "minutes";
   currentTopicIndex: number;
@@ -5779,28 +5871,9 @@ function isTerminalSlotStatus(status: unknown) {
   );
 }
 
-function hasNoMoreToAdd(text: string) {
-  return /特にない|もうない|ほかにはない|他にはない|大丈夫/.test(text);
-}
-
-function hasNotConsidered(text: string) {
-  return /分からない|わからない|考えたことがない|まだ決めていない|言葉にできない/.test(
-    text,
-  );
-}
-
-function hasPreferNotToAnswer(text: string) {
-  return /話したくない|答えたくない|言いたくない/.test(text);
-}
-
 function proposalReasonLabel(reason: ProposalReason) {
   const labels: Record<ProposalReason, string> = {
     base_time_elapsed: "基準時間経過",
-    core_slots_completed: "コア項目確認済み",
-    no_more_to_add: "追加なし",
-    not_considered: "保留回答",
-    prefer_not_to_answer: "回答回避",
-    ai_advance_topic: "AI判定による遷移",
     ready_to_end: "終了可能",
   };
 

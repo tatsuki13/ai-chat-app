@@ -1,3 +1,4 @@
+import { classifiedPrefix, type QuestionHistoryItem } from "../ai/question-policy";
 import {
   buildSlotControlDebugState,
   DISCUSSION_TOPICS,
@@ -13,10 +14,13 @@ import {
   saveSubSlotStates,
 } from "../acp-store";
 import {
+  generateNextQuestionAction,
   updateSlotStateBundleFromConversation,
   updateSlotsAndGenerateNextQuestionAction,
 } from "../ai/slot-state";
 import { prisma } from "../prisma";
+import type { Prisma } from "@prisma/client";
+import { keepProcessingLeaseAlive } from "./processing-lease";
 
 const SLOT_PROCESSING_TIMEOUT_MS = 60_000;
 const SLOT_PROCESSING_POLL_MS = 250;
@@ -25,7 +29,8 @@ export type SlotUpdateOutcome =
   | "updated"
   | "already_current"
   | "no_utterances"
-  | "in_progress";
+  | "in_progress"
+  | "deferred";
 
 export async function updateSlotsForAllTopics(input: {
   sessionId: string;
@@ -61,12 +66,21 @@ export async function updateSlotsForAllTopics(input: {
   };
 }
 
-export async function updateSlotsForTopic(input: {
+type SlotUpdateInput = {
   sessionId: string;
   topicId?: string | null;
   currentTopic?: string | null;
   currentTopicTitle?: string | null;
-}) {
+  waitForExisting?: boolean;
+};
+
+export async function updateSlotsForTopic(input: SlotUpdateInput) {
+  let result = await updateSlotsForTopicOnce(input);
+  while (result === null) result = await updateSlotsForTopicOnce(input);
+  return result;
+}
+
+async function updateSlotsForTopicOnce(input: SlotUpdateInput) {
   const requestedAt = new Date();
   const topic = resolveDiscussionTopic(input.topicId ?? input.currentTopic ?? undefined);
   const context = await getSessionContext(input.sessionId);
@@ -84,9 +98,7 @@ export async function updateSlotsForTopic(input: {
       topicId: topic.id,
       processingStatus: "idle",
     },
-    update: {
-      participantCode: context.session.participantCode,
-    },
+    update: {},
   });
   const utterancesToClassify = getUnprocessedSlotUtterances(
     topicUtterances,
@@ -128,11 +140,14 @@ export async function updateSlotsForTopic(input: {
   });
 
   if (!claimed) {
-    const completedState = await waitForSlotProcessingRange({
+    const completedState = input.waitForExisting === false ? null : await waitForSlotProcessingRange({
       sessionId: input.sessionId,
       topicId: topic.id,
       rangeEndUtteranceId: rangeEndUtterance.id,
+      acceptReady: true,
     });
+    // The other job may cover an older snapshot. Reload and classify any remaining speech.
+    if (completedState) return null;
     const refreshedContext = await getSessionContext(input.sessionId);
     const slotControl = buildSlotControlDebugState({
       slots: refreshedContext.slotStates,
@@ -141,20 +156,18 @@ export async function updateSlotsForTopic(input: {
     });
 
     return {
-      outcome: completedState ? "already_current" : "in_progress",
+      outcome: "in_progress" as const,
       slotStates: refreshedContext.slotStates,
       subSlotStates: refreshedContext.subSlotStates,
       slotControl,
       slotClassificationDebug: null,
-      processingState: completedState
-        ? toProcessingStateResponse(completedState)
-        : toProcessingStateResponse(existingState),
-      processedThroughUtteranceId:
-        completedState?.lastProcessedUtteranceId ?? existingState.lastProcessedUtteranceId,
+      processingState: toProcessingStateResponse(existingState),
+      processedThroughUtteranceId: existingState.lastProcessedUtteranceId,
       processedUtteranceIds: [] as string[],
     };
   }
 
+  const stopLease = keepSlotProcessingLeaseAlive({ sessionId: input.sessionId, topicId: topic.id, requestedAt });
   try {
     console.info("[ai slot-processing start]", {
       sessionId: input.sessionId,
@@ -166,6 +179,8 @@ export async function updateSlotsForTopic(input: {
 
     const bundle = await updateSlotStateBundleFromConversation({
       ...context,
+      sessionId: input.sessionId,
+      participantCode: context.session.participantCode,
       currentTopic: topic.slot_name,
       currentTopicTitle: input.currentTopicTitle ?? topic.title,
       utterancesToClassify,
@@ -178,8 +193,8 @@ export async function updateSlotsForTopic(input: {
       throw new Error("slot_classification_failed");
     }
 
-    const latestProcessedUtterance = utterancesToClassify.at(-1);
-    const processedThroughUtteranceId = latestProcessedUtterance?.id ?? null;
+    const processedUtterances = classifiedPrefix(utterancesToClassify, bundle.debug.classifiedUtteranceIds);
+    const processedThroughUtteranceId = processedUtterances.at(-1)?.id ?? null;
     const changedSlotStates = getChangedSlotStates(
       context.slotStates,
       bundle.slotStates,
@@ -190,6 +205,7 @@ export async function updateSlotsForTopic(input: {
     );
 
     const transactionResult = await prisma.$transaction(async (tx) => {
+      await assertSlotProcessingOwner(tx, { sessionId: input.sessionId, topicId: topic.id, requestedAt });
       if (changedSlotStates.length > 0) {
         await saveSlotStates(input.sessionId, changedSlotStates, tx);
       }
@@ -206,8 +222,8 @@ export async function updateSlotsForTopic(input: {
         },
         data: {
           participantCode: context.session.participantCode,
-          lastProcessedUtteranceId: processedThroughUtteranceId,
-          lastProcessedAt: new Date(),
+          lastProcessedUtteranceId: processedThroughUtteranceId ?? undefined,
+          lastProcessedAt: processedThroughUtteranceId ? new Date() : undefined,
           processingRangeEndUtteranceId: processedThroughUtteranceId,
           slotRevision: { increment: processedThroughUtteranceId ? 1 : 0 },
           processingStatus: "ready",
@@ -221,16 +237,16 @@ export async function updateSlotsForTopic(input: {
         create: {
           sessionId: input.sessionId,
           participantCode: context.session.participantCode,
-          lastProcessedUtteranceId: processedThroughUtteranceId,
-          lastProcessedAt: new Date(),
-          slotRevision: 1,
+          lastProcessedUtteranceId: processedThroughUtteranceId ?? undefined,
+          lastProcessedAt: processedThroughUtteranceId ? new Date() : undefined,
+          slotRevision: processedThroughUtteranceId ? 1 : 0,
           processingStatus: "ready",
           processingFinishedAt: new Date(),
         },
         update: {
           participantCode: context.session.participantCode,
-          lastProcessedUtteranceId: processedThroughUtteranceId,
-          lastProcessedAt: new Date(),
+          lastProcessedUtteranceId: processedThroughUtteranceId ?? undefined,
+          lastProcessedAt: processedThroughUtteranceId ? new Date() : undefined,
           slotRevision: { increment: processedThroughUtteranceId ? 1 : 0 },
           processingStatus: "ready",
           processingFinishedAt: new Date(),
@@ -253,7 +269,7 @@ export async function updateSlotsForTopic(input: {
       topicId: topic.id,
       outcome: "updated",
       processedThroughUtteranceId,
-      processedUtteranceCount: utterancesToClassify.length,
+      processedUtteranceCount: processedUtterances.length,
       slotWrites: changedSlotStates.length,
       subSlotWrites: changedSubSlotStates.length,
       slotRevision: transactionResult.slotProcessingState.slotRevision,
@@ -270,8 +286,8 @@ export async function updateSlotsForTopic(input: {
       topicProcessingState: toProcessingStateResponse(
         transactionResult.slotProcessingState,
       ),
-      processedThroughUtteranceId,
-      processedUtteranceIds: utterancesToClassify
+      processedThroughUtteranceId: processedThroughUtteranceId ?? existingState.lastProcessedUtteranceId,
+      processedUtteranceIds: processedUtterances
         .map((utterance) => utterance.id)
         .filter(Boolean) as string[],
     };
@@ -286,7 +302,58 @@ export async function updateSlotsForTopic(input: {
     });
 
     throw error;
+  } finally {
+    stopLease();
   }
+}
+
+// Read a snapshot without taking the classification lease or persisting derived slot state.
+// A classifier may be running; questions must not wait for its completion.
+export async function generateQuestionFromSavedSlotsForTopic(input: {
+  sessionId: string;
+  topicId?: string | null;
+  currentTopic?: string | null;
+  currentTopicTitle?: string | null;
+  aiQuestionHistory?: QuestionHistoryItem[];
+  currentTopicQuestionCount?: number;
+}) {
+  const topic = resolveDiscussionTopic(input.topicId ?? input.currentTopic ?? undefined);
+  const context = await getSessionContext(input.sessionId);
+  const state = await prisma.slotProcessingState.findUnique({
+    where: { sessionId_topicId: { sessionId: input.sessionId, topicId: topic.id } },
+  });
+  const pending = getUnprocessedSlotUtterances(getTopicUtterances(context.utterances, topic.id), state?.lastProcessedUtteranceId);
+  const bundle = await generateNextQuestionAction({
+    ...context,
+    sessionId: input.sessionId,
+    participantCode: context.session.participantCode,
+    currentTopic: topic.slot_name,
+    currentTopicTitle: input.currentTopicTitle ?? topic.title,
+    aiQuestionHistory: input.aiQuestionHistory,
+    currentTopicQuestionCount: input.currentTopicQuestionCount,
+  });
+  if (!isUsableQuestionGenerationResult(bundle.nextQuestion, bundle.nextActionDebug)) {
+    throw new Error("ai_question_no_usable_result");
+  }
+  const processingState = toProcessingStateResponse(state ?? {
+    processingStatus: "idle", lastProcessedUtteranceId: null, lastProcessedAt: null,
+    slotRevision: 0, processingStartedAt: null, processingFinishedAt: null,
+    lastError: null, retryCount: 0,
+  });
+  return {
+    outcome: (pending.length ? "deferred" : "already_current") as SlotUpdateOutcome,
+    participantCode: context.session.participantCode,
+    slotStates: context.slotStates,
+    subSlotStates: context.subSlotStates,
+    slotControl: buildSlotControlDebugState({ slots: context.slotStates, currentTopic: topic.slot_name, subSlotStates: context.subSlotStates }),
+    slotClassificationDebug: null,
+    processingState,
+    topicProcessingState: processingState,
+    processedThroughUtteranceId: state?.lastProcessedUtteranceId ?? null,
+    processedUtteranceIds: [] as string[],
+    nextQuestion: bundle.nextQuestion,
+    nextActionDebug: bundle.nextActionDebug,
+  };
 }
 
 export async function generateQuestionAndUpdateSlotsForTopic(input: {
@@ -294,14 +361,7 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
   topicId?: string | null;
   currentTopic?: string | null;
   currentTopicTitle?: string | null;
-  aiQuestionHistory?: Array<{
-    content: string;
-    topicId?: string | null;
-    generatedAt?: string | null;
-    targetMainSlotId?: string | null;
-    targetSubSlotId?: string | null;
-    questionPurpose?: string | null;
-  }>;
+  aiQuestionHistory?: QuestionHistoryItem[];
   currentTopicQuestionCount?: number;
 }) {
   const requestedAt = new Date();
@@ -321,9 +381,7 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
       topicId: topic.id,
       processingStatus: "idle",
     },
-    update: {
-      participantCode: context.session.participantCode,
-    },
+    update: {},
   });
   const utterancesToClassify = getUnprocessedSlotUtterances(
     topicUtterances,
@@ -331,90 +389,92 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
   );
   const rangeEndUtterance = utterancesToClassify.at(-1) ?? null;
 
-  if (rangeEndUtterance?.id) {
-    const claimed = await claimSlotProcessingRange({
+  const claimed = await claimSlotProcessingRange({
+    sessionId: input.sessionId,
+    participantCode: context.session.participantCode,
+    topicId: topic.id,
+    rangeStartAt: parseOptionalDate(utterancesToClassify[0]?.created_at),
+    rangeEndUtteranceId: rangeEndUtterance?.id ?? null,
+    requestedAt,
+  });
+
+  if (!claimed) {
+    const completedState = rangeEndUtterance?.id ? await waitForSlotProcessingRange({
       sessionId: input.sessionId,
-      participantCode: context.session.participantCode,
       topicId: topic.id,
-      rangeStartAt: parseOptionalDate(utterancesToClassify[0]?.created_at),
       rangeEndUtteranceId: rangeEndUtterance.id,
-      requestedAt,
-    });
-
-    if (!claimed) {
-      const completedState = await waitForSlotProcessingRange({
-        sessionId: input.sessionId,
-        topicId: topic.id,
-        rangeEndUtteranceId: rangeEndUtterance.id,
-      });
-      const refreshedContext = await getSessionContext(input.sessionId);
-      if (!completedState) {
-        const slotControl = buildSlotControlDebugState({
-          slots: refreshedContext.slotStates,
-          currentTopic: topic.slot_name,
-          subSlotStates: refreshedContext.subSlotStates,
-        });
-
-        return {
-          outcome: "in_progress" as SlotUpdateOutcome,
-          participantCode: refreshedContext.session.participantCode,
-          slotStates: refreshedContext.slotStates,
-          subSlotStates: refreshedContext.subSlotStates,
-          slotControl,
-          slotClassificationDebug: null,
-          processingState: toProcessingStateResponse(existingState),
-          topicProcessingState: toProcessingStateResponse(existingState),
-          processedThroughUtteranceId: existingState.lastProcessedUtteranceId,
-          processedUtteranceIds: [] as string[],
-          nextQuestion: null,
-          nextActionDebug: null,
-        };
-      }
-
-      const bundle = await updateSlotsAndGenerateNextQuestionAction({
-        ...refreshedContext,
-        currentTopic: topic.slot_name,
-        currentTopicTitle: input.currentTopicTitle ?? topic.title,
-        utterancesToClassify: [],
-        aiQuestionHistory: input.aiQuestionHistory,
-        currentTopicQuestionCount: input.currentTopicQuestionCount,
-      });
+    }) : null;
+    const refreshedContext = await getSessionContext(input.sessionId);
+    if (!completedState) {
       const slotControl = buildSlotControlDebugState({
-        slots: bundle.slotStates,
+        slots: refreshedContext.slotStates,
         currentTopic: topic.slot_name,
-        subSlotStates: bundle.subSlotStates,
-        classificationDebug: bundle.debug.summary,
+        subSlotStates: refreshedContext.subSlotStates,
       });
 
       return {
-        outcome: "already_current" as SlotUpdateOutcome,
+        outcome: "in_progress" as SlotUpdateOutcome,
         participantCode: refreshedContext.session.participantCode,
-        slotStates: bundle.slotStates,
-        subSlotStates: bundle.subSlotStates,
+        slotStates: refreshedContext.slotStates,
+        subSlotStates: refreshedContext.subSlotStates,
         slotControl,
-        slotClassificationDebug: bundle.debug,
-        processingState: toProcessingStateResponse(completedState),
-        topicProcessingState: toProcessingStateResponse(completedState),
-        processedThroughUtteranceId: completedState.lastProcessedUtteranceId,
+        slotClassificationDebug: null,
+        processingState: toProcessingStateResponse(existingState),
+        topicProcessingState: toProcessingStateResponse(existingState),
+        processedThroughUtteranceId: existingState.lastProcessedUtteranceId,
         processedUtteranceIds: [] as string[],
-        nextQuestion: bundle.nextQuestion,
-        nextActionDebug: bundle.nextActionDebug,
+        nextQuestion: null,
+        nextActionDebug: null,
       };
     }
+
+    const bundle = await updateSlotsAndGenerateNextQuestionAction({
+      ...refreshedContext,
+      sessionId: input.sessionId,
+      participantCode: refreshedContext.session.participantCode,
+      currentTopic: topic.slot_name,
+      currentTopicTitle: input.currentTopicTitle ?? topic.title,
+      utterancesToClassify: [],
+      aiQuestionHistory: input.aiQuestionHistory,
+      currentTopicQuestionCount: input.currentTopicQuestionCount,
+    });
+    const slotControl = buildSlotControlDebugState({
+      slots: bundle.slotStates,
+      currentTopic: topic.slot_name,
+      subSlotStates: bundle.subSlotStates,
+      classificationDebug: bundle.debug.summary,
+    });
+
+    return {
+      outcome: "already_current" as SlotUpdateOutcome,
+      participantCode: refreshedContext.session.participantCode,
+      slotStates: bundle.slotStates,
+      subSlotStates: bundle.subSlotStates,
+      slotControl,
+      slotClassificationDebug: bundle.debug,
+      processingState: toProcessingStateResponse(completedState),
+      topicProcessingState: toProcessingStateResponse(completedState),
+      processedThroughUtteranceId: completedState.lastProcessedUtteranceId,
+      processedUtteranceIds: [] as string[],
+      nextQuestion: bundle.nextQuestion,
+      nextActionDebug: bundle.nextActionDebug,
+    };
   }
 
+  const stopLease = keepSlotProcessingLeaseAlive({ sessionId: input.sessionId, topicId: topic.id, requestedAt });
   try {
     console.info("[ai question combined-processing start]", {
       sessionId: input.sessionId,
       topicId: topic.id,
       utterancesToClassifyCount: utterancesToClassify.length,
       rangeEndUtteranceId: rangeEndUtterance?.id ?? null,
-      llmCallCount: 1,
       startedAt: requestedAt.toISOString(),
     });
 
     const bundle = await updateSlotsAndGenerateNextQuestionAction({
       ...context,
+      sessionId: input.sessionId,
+      participantCode: context.session.participantCode,
       currentTopic: topic.slot_name,
       currentTopicTitle: input.currentTopicTitle ?? topic.title,
       utterancesToClassify,
@@ -426,7 +486,8 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
       throw new Error("ai_question_no_usable_result");
     }
 
-    const processedThroughUtteranceId = rangeEndUtterance?.id ?? null;
+    const processedUtterances = classifiedPrefix(utterancesToClassify, bundle.debug.classifiedUtteranceIds);
+    const processedThroughUtteranceId = processedUtterances.at(-1)?.id ?? null;
     const changedSlotStates = getChangedSlotStates(
       context.slotStates,
       bundle.slotStates,
@@ -437,6 +498,7 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
     );
 
     const transactionResult = await prisma.$transaction(async (tx) => {
+      await assertSlotProcessingOwner(tx, { sessionId: input.sessionId, topicId: topic.id, requestedAt });
       if (changedSlotStates.length > 0) {
         await saveSlotStates(input.sessionId, changedSlotStates, tx);
       }
@@ -491,8 +553,7 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
         },
         update: {
           participantCode: context.session.participantCode,
-          lastProcessedUtteranceId:
-            processedThroughUtteranceId ?? existingState.lastProcessedUtteranceId,
+          lastProcessedUtteranceId: processedThroughUtteranceId ?? undefined,
           lastProcessedAt: processedThroughUtteranceId ? new Date() : undefined,
           slotRevision: processedThroughUtteranceId ? { increment: 1 } : undefined,
           processingStatus: "ready",
@@ -516,17 +577,17 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
       topicId: topic.id,
       outcome: processedThroughUtteranceId ? "updated" : "already_current",
       processedThroughUtteranceId,
-      processedUtteranceCount: utterancesToClassify.length,
+      processedUtteranceCount: processedUtterances.length,
       slotWrites: changedSlotStates.length,
       subSlotWrites: changedSubSlotStates.length,
       slotRevision: transactionResult.slotProcessingState.slotRevision,
       nextActionType: bundle.nextActionDebug.acceptedActionType,
-      resultSource: bundle.debug.summary.resultSource,
+      resultSource: bundle.nextQuestion.policy?.result_source ?? bundle.debug.summary.resultSource,
       llmSucceeded: bundle.debug.summary.llmSucceeded,
       fallbackUsed: bundle.debug.summary.fallbackUsed,
       fallbackSucceeded: bundle.debug.summary.fallbackSucceeded,
       processingSucceeded: bundle.debug.summary.processingSucceeded,
-      llmCallCount: 1,
+      llmCallCount: bundle.nextQuestion.policy?.llm_call_count ?? 0,
     });
 
     return {
@@ -542,8 +603,8 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
       topicProcessingState: toProcessingStateResponse(
         transactionResult.slotProcessingState,
       ),
-      processedThroughUtteranceId,
-      processedUtteranceIds: utterancesToClassify
+      processedThroughUtteranceId: processedThroughUtteranceId ?? existingState.lastProcessedUtteranceId,
+      processedUtteranceIds: processedUtterances
         .map((utterance) => utterance.id)
         .filter(Boolean) as string[],
       nextQuestion: bundle.nextQuestion,
@@ -560,6 +621,8 @@ export async function generateQuestionAndUpdateSlotsForTopic(input: {
     });
 
     throw error;
+  } finally {
+    stopLease();
   }
 }
 
@@ -567,12 +630,13 @@ function isUsableQuestionGenerationResult(
   nextQuestion: NextQuestionResult | null | undefined,
   nextActionDebug:
     | {
-        acceptedActionType: "ask_question" | "advance_topic";
+        acceptedActionType: "ask_question" | "advance_topic" | "opening_question";
       }
     | null
     | undefined,
 ) {
   if (!nextQuestion || !nextActionDebug) return false;
+  if (nextQuestion.policy?.decision === "opening_question") return nextActionDebug.acceptedActionType === "opening_question";
   if (nextQuestion.no_relevant_followup === true) {
     return (
       nextActionDebug.acceptedActionType === "advance_topic" &&
@@ -591,8 +655,8 @@ function isUsableQuestionGenerationResult(
     nextQuestion.target_slot.trim().length > 0 &&
     typeof nextQuestion.targetMainSlotId === "string" &&
     nextQuestion.targetMainSlotId.trim().length > 0 &&
-    typeof nextQuestion.targetSubSlotId === "string" &&
-    nextQuestion.targetSubSlotId.trim().length > 0 &&
+    (nextQuestion.policy?.selected_slot_id === null ||
+      (typeof nextQuestion.targetSubSlotId === "string" && nextQuestion.targetSubSlotId.trim().length > 0)) &&
     typeof nextQuestion.reason === "string" &&
     nextQuestion.reason.trim().length > 0
   );
@@ -610,7 +674,7 @@ async function claimSlotProcessingRange(input: {
   participantCode: string | null;
   topicId: string;
   rangeStartAt: Date | null;
-  rangeEndUtteranceId: string;
+  rangeEndUtteranceId: string | null;
   requestedAt: Date;
 }) {
   const staleBefore = new Date(
@@ -623,7 +687,7 @@ async function claimSlotProcessingRange(input: {
       OR: [
         { processingStatus: { in: ["idle", "ready", "failed"] } },
         { processingStartedAt: null },
-        { processingStartedAt: { lt: staleBefore } },
+        { AND: [{ processingStartedAt: { lt: staleBefore } }, { updatedAt: { lt: staleBefore } }] },
       ],
     },
     data: {
@@ -644,6 +708,7 @@ async function waitForSlotProcessingRange(input: {
   sessionId: string;
   topicId: string;
   rangeEndUtteranceId: string;
+  acceptReady?: boolean;
 }) {
   const deadline = Date.now() + SLOT_PROCESSING_TIMEOUT_MS;
 
@@ -660,7 +725,7 @@ async function waitForSlotProcessingRange(input: {
 
     if (
       state?.processingStatus === "ready" &&
-      state.lastProcessedUtteranceId === input.rangeEndUtteranceId
+      (input.acceptReady || state.lastProcessedUtteranceId === input.rangeEndUtteranceId)
     ) {
       return state;
     }
@@ -670,63 +735,43 @@ async function waitForSlotProcessingRange(input: {
   return null;
 }
 
-async function recordSlotProcessingFailure(input: {
-  sessionId: string;
-  participantCode: string | null;
-  topicId: string;
-  requestedAt: Date;
-  error: unknown;
-  stage: "update_slots" | "generate_question";
+type SlotProcessingOwner = { sessionId: string; topicId: string; requestedAt: Date };
+
+function slotProcessingOwnerWhere(input: SlotProcessingOwner) {
+  return { sessionId: input.sessionId, topicId: input.topicId, processingStartedAt: input.requestedAt, processingStatus: "updating_slots" };
+}
+
+function keepSlotProcessingLeaseAlive(input: SlotProcessingOwner) {
+  return keepProcessingLeaseAlive(() => prisma.slotProcessingState.updateMany({
+    where: slotProcessingOwnerWhere(input), data: { updatedAt: new Date() },
+  }));
+}
+
+async function assertSlotProcessingOwner(tx: Prisma.TransactionClient, input: SlotProcessingOwner) {
+  // The conditional update locks the row until the result transaction commits.
+  const owned = await tx.slotProcessingState.updateMany({
+    where: slotProcessingOwnerWhere(input), data: { updatedAt: new Date() },
+  });
+  if (!owned.count) throw new Error("slot_processing_ownership_lost");
+}
+
+async function recordSlotProcessingFailure(input: SlotProcessingOwner & {
+  participantCode: string | null; error: unknown; stage: "update_slots" | "generate_question";
 }) {
   const message = input.error instanceof Error ? input.error.message : String(input.error);
-
-  await Promise.allSettled([
-    prisma.slotProcessingState.update({
-      where: {
-        sessionId_topicId: {
-          sessionId: input.sessionId,
-          topicId: input.topicId,
-        },
-      },
-      data: {
-        processingStatus: "failed",
-        processingFinishedAt: new Date(),
-        lastError: message,
-        retryCount: { increment: 1 },
-      },
-    }),
-    prisma.aIProcessingState.upsert({
-      where: { sessionId: input.sessionId },
-      create: {
-        sessionId: input.sessionId,
-        participantCode: input.participantCode,
-        processingStatus: "failed",
-        processingStartedAt: input.requestedAt,
-        processingFinishedAt: new Date(),
-        lastError: message,
-        retryCount: 1,
-      },
-      update: {
-        processingStatus: "failed",
-        processingFinishedAt: new Date(),
-        lastError: message,
-        retryCount: { increment: 1 },
-      },
-    }),
-  ]).then((results) => {
-    const failed = results.filter((result) => result.status === "rejected");
-    if (failed.length === 0) return;
-
-    console.warn("[slot processing failure-state save failed]", {
-      sessionId: input.sessionId,
-      topicId: input.topicId,
-      stage: input.stage,
-      originalError: getErrorLogDetails(input.error),
-      failureSaveErrors: failed.map((result) =>
-        getErrorLogDetails((result as PromiseRejectedResult).reason),
-      ),
+  await prisma.$transaction(async tx => {
+    const owned = await tx.slotProcessingState.updateMany({
+      where: slotProcessingOwnerWhere(input),
+      data: { processingStatus: "failed", processingFinishedAt: new Date(), lastError: message, retryCount: { increment: 1 } },
     });
-  });
+    if (!owned.count) return;
+    await tx.aIProcessingState.upsert({
+      where: { sessionId: input.sessionId },
+      create: { sessionId: input.sessionId, participantCode: input.participantCode, processingStatus: "failed", processingStartedAt: input.requestedAt,
+        processingFinishedAt: new Date(), lastError: message, retryCount: 1 },
+      update: { processingStatus: "failed", processingFinishedAt: new Date(), lastError: message, retryCount: { increment: 1 } },
+    });
+  }).catch(error => console.warn("[slot processing failure-state save failed]", error instanceof Error ? error.name : "unknown"));
 }
 
 function toProcessingStateResponse(state: {

@@ -1,9 +1,11 @@
 "use client";
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { RealtimeSpeechPlayer } from "../../../lib/client/realtime-speech";
+import { fetchJsonResponse } from "../../../lib/client/fetch-json";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
-  createLiveTranscriptKey,
+  trackLiveTranscriptEvent,
   type LiveTranscriptEvent,
   type RemoteMicRealtimeEvent,
   type RemoteMicRole,
@@ -93,9 +95,6 @@ const PRACTICE_TOPICS: PracticeTopic[] = [
 const REMOTE_MIC_STATUS_POLL_MS = 1500;
 const REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS = 8000;
 const REMOTE_MIC_CONTROL_STATE_POLL_MS = 250;
-const AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS = 45000;
-const BROWSER_SPEECH_ENABLED =
-  process.env.NEXT_PUBLIC_BROWSER_SPEECH_ENABLED !== "false";
 const PARTICIPANT_ID_DRAFT_QUERY_PARAM = "participantId";
 
 export default function PracticePage() {
@@ -134,12 +133,14 @@ function PracticePageClient() {
   const [cleanupError, setCleanupError] = useState("");
 
   const sessionRef = useRef<PracticeSession | null>(null);
+  const settledLiveTranscriptsRef = useRef(new Set<string>());
   const remoteMicStatusesRef = useRef<Record<Speaker, RemoteMicRoleStatus>>(
     emptyRemoteMicStatuses(),
   );
   const questionInFlightRef = useRef<Promise<void> | null>(null);
   const logScrollRef = useRef<HTMLDivElement | null>(null);
   const logEndRef = useRef<HTMLDivElement | null>(null);
+  const speechPlayerRef = useRef<RealtimeSpeechPlayer | null>(null);
   const activePlaybackRef = useRef<{
     sessionId: string;
     playbackId: string;
@@ -217,13 +218,14 @@ function PracticePageClient() {
 
   useEffect(() => {
     return () => {
+      activePlaybackRef.current = null;
       const practiceSession = sessionRef.current;
       if (practiceSession) {
         void cleanupPracticeSession(practiceSession.id).catch((error) => {
           console.warn("[practice cleanup on leave failed]", error);
         });
       }
-      cancelBrowserSpeech();
+      void speechPlayerRef.current?.close();
     };
   }, []);
 
@@ -236,17 +238,17 @@ function PracticePageClient() {
     setStatusText("練習用マイク接続を準備しています");
 
     try {
-      const response = await fetch("/api/session/practice", {
+      const { response, data } = await fetchJsonResponse<{
+        session: PracticeSession;
+        active?: FixedRemoteMicActiveState;
+      }>("/api/session/practice", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "practice" }),
       });
       if (!response.ok) throw new Error(`practice session failed: ${response.status}`);
 
-      const data = (await response.json()) as {
-        session: PracticeSession;
-        active?: FixedRemoteMicActiveState;
-      };
+      if (!data?.session?.id) throw new Error("練習用の対話を確認できませんでした。");
 
       sessionRef.current = data.session;
       setSession(data.session);
@@ -305,6 +307,7 @@ function PracticePageClient() {
   }, [session?.id]);
 
   function handleStartPracticeTopic() {
+    getSpeechPlayer().prime();
     const currentSession = sessionRef.current;
     if (!currentSession || !bothMicsReady || speechPhase !== "idle") return;
     if (spokenTopicIds[currentTopic.id]) return;
@@ -331,6 +334,7 @@ function PracticePageClient() {
   }
 
   async function handleGeneratePracticeQuestion() {
+    getSpeechPlayer().prime();
     if (questionInFlightRef.current) {
       await questionInFlightRef.current;
       return;
@@ -381,6 +385,7 @@ function PracticePageClient() {
   }
 
   function handleNextOrFinish() {
+    getSpeechPlayer().prime();
     if (!topicStarted || speechPhase !== "idle") return;
 
     if (topicIndex < PRACTICE_TOPICS.length - 1) {
@@ -414,6 +419,7 @@ function PracticePageClient() {
   }
 
   async function handleRetrySpokenContent() {
+    getSpeechPlayer().prime();
     const retryInput = retryableSpokenContent;
     if (!retryInput || retryingSpeech || speechPhase !== "idle" || !bothMicsReady) return;
 
@@ -431,7 +437,8 @@ function PracticePageClient() {
   async function handleFinishPractice() {
     const practiceSession = sessionRef.current;
     setCleanupError("");
-    cancelBrowserSpeech();
+    speechPlayerRef.current?.cancel();
+    activePlaybackRef.current = null;
 
     if (!practiceSession) {
       clearPracticeState();
@@ -453,10 +460,12 @@ function PracticePageClient() {
   }
 
   function clearPracticeState() {
+    activePlaybackRef.current = null;
     setSession(null);
     sessionRef.current = null;
     setUtterances([]);
     setLiveTranscripts({});
+    settledLiveTranscriptsRef.current.clear();
     setRemoteMicStatuses(emptyRemoteMicStatuses());
     setSpokenTopicIds({});
     setQuestionShownTopicIds({});
@@ -485,7 +494,8 @@ function PracticePageClient() {
     }
 
     if (event.type === "transcript.discarded") {
-      const key = createLiveTranscriptKey(event);
+      const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+      if (!key) return;
       setLiveTranscripts((current) => {
         const next = { ...current };
         delete next[key];
@@ -513,7 +523,8 @@ function PracticePageClient() {
   }
 
   function applyLiveTranscriptEvent(event: LiveTranscriptEvent) {
-    const key = createLiveTranscriptKey(event);
+    const key = trackLiveTranscriptEvent(settledLiveTranscriptsRef.current, event);
+    if (!key) return;
     const transcript: LiveTranscript = {
       key,
       sessionId: event.sessionId,
@@ -558,6 +569,11 @@ function PracticePageClient() {
     }));
   }
 
+  function getSpeechPlayer() {
+    if (!speechPlayerRef.current) speechPlayerRef.current = new RealtimeSpeechPlayer();
+    return speechPlayerRef.current;
+  }
+
   async function playSpokenContent(input: SpokenContentInput) {
     const currentSession = sessionRef.current;
     const text = input.text.trim();
@@ -577,13 +593,15 @@ function PracticePageClient() {
 
     try {
       setSpeechPhase("preparing-mute");
+      speechStateStarted = true;
       const startResponse = await updateAiSpeechState({
         sessionId: currentSession.id,
         action: "start",
         playbackId,
         contentType: input.contentType,
+        expectedEndAt: new Date(Date.now() + 105000).toISOString(),
       });
-      speechStateStarted = true;
+      if (activePlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       if (getAiSpeechStateRevision(startResponse) === null) {
         throw new Error("speech-state revision missing");
       }
@@ -593,6 +611,7 @@ function PracticePageClient() {
         captureState: "suppressed",
         targetRoles: ackTargetRoles,
       });
+      if (activePlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       if (suppressed.ok === false) {
         playbackStatus = "not_started";
         playbackErrorCode = suppressed.reason;
@@ -603,25 +622,30 @@ function PracticePageClient() {
       }
 
       setSpeechPhase("ready-to-play");
-      if (BROWSER_SPEECH_ENABLED) {
-        const speechResult = await playBrowserSpeech(text, () => {
-          setSpeechPhase("playing");
-        });
-        playbackStatus = speechResult.status;
-        playbackErrorCode = speechResult.errorCode;
-        shouldOfferRetry = speechResult.status !== "completed";
-      } else {
-        playbackStatus = "text_only";
-        playbackErrorCode = "browser_speech_unavailable";
-        shouldOfferRetry = true;
+      if (activePlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) {
+        playbackStatus = "cancelled"; return;
       }
+      const speechResult = await getSpeechPlayer().play({
+        sessionId: currentSession.id, playbackId, text, onStart: () => setSpeechPhase("playing"),
+      });
+      if (activePlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      playbackStatus = speechResult.status;
+      playbackErrorCode = speechResult.errorCode;
+      shouldOfferRetry = speechResult.status !== "completed";
+      if (speechResult.status === "failed") setSetupError(speechResult.errorMessage || "読み上げに失敗しました。");
     } catch (error) {
+      if (activePlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       playbackStatus = "failed";
       playbackErrorCode =
         error instanceof Error ? error.name || error.message : "playback_failed";
       setSpeechPhase("error");
       shouldOfferRetry = true;
     } finally {
+      const isCurrentPlayback = () => activePlaybackRef.current?.playbackId === playbackId && sessionRef.current?.id === currentSession.id;
+      if (!isCurrentPlayback()) {
+        if (speechStateStarted) await updateAiSpeechState({ sessionId: currentSession.id, action: "cancel", playbackId, contentType: input.contentType }).catch(() => undefined);
+        return;
+      }
       if (speechStateStarted) {
         setSpeechPhase(playbackStatus === "completed" ? "echo-guard" : "resuming");
         await updateAiSpeechState({
@@ -634,12 +658,14 @@ function PracticePageClient() {
         }).catch((error) => {
           console.warn("[practice speech-state release failed]", error);
         });
+        if (!isCurrentPlayback()) return;
 
         const resumed = await waitForRemoteMicCaptureState({
           sessionId: currentSession.id,
           captureState: "listening",
           targetRoles: ackTargetRoles,
         });
+        if (!isCurrentPlayback()) return;
         if (resumed.ok === false) {
           setSetupError(getMicControlError("マイクの自動復帰を確認できませんでした", resumed.roles));
         }
@@ -880,15 +906,15 @@ function getPracticePromptPanel(input: {
   };
 }
 
-async function fetchFixedRemoteMicStatus(sessionId: string) {
-  const response = await fetch(
+async function fetchFixedRemoteMicStatus(sessionId: string, timeoutMs = 15000) {
+  const { response, data } = await fetchJsonResponse<FixedRemoteMicActiveResponse>(
     `/api/remote-mic/fixed/active?sessionId=${encodeURIComponent(sessionId)}`,
     { cache: "no-store" },
+    timeoutMs,
   );
   if (!response.ok) throw new Error(`remote mic status failed: ${response.status}`);
 
-  const data = (await response.json()) as FixedRemoteMicActiveResponse;
-  return data.active
+  return data?.active?.sessionId === sessionId && !data.active.endedAt
     ? { roles: normalizeRemoteMicStatuses(data.active.roles), dialogueStartedAt: data.active.dialogueStartedAt }
     : { roles: emptyRemoteMicStatuses(), dialogueStartedAt: null };
 }
@@ -900,19 +926,21 @@ async function updateAiSpeechState(input: {
   contentType: "topic" | "question";
   playbackStatus?: PlaybackStatus;
   playbackErrorCode?: string | null;
+  expectedEndAt?: string | null;
 }): Promise<AiSpeechStateResponse> {
-  const response = await fetch("/api/ai/speech-state", {
+  const { response, data } = await fetchJsonResponse<AiSpeechStateResponse>("/api/ai/speech-state", {
     method: "POST",
     headers: { "Content-Type": "application/json; charset=utf-8" },
     body: JSON.stringify(input),
   });
   if (!response.ok) throw new Error(`speech-state failed: ${response.status}`);
 
-  return response.json() as Promise<AiSpeechStateResponse>;
+  if (!data) throw new Error("読み上げの状態を確認できませんでした。");
+  return data;
 }
 
 async function cleanupPracticeSession(sessionId: string) {
-  const response = await fetch(`/api/session/practice?sessionId=${encodeURIComponent(sessionId)}`, {
+  const { response } = await fetchJsonResponse(`/api/session/practice?sessionId=${encodeURIComponent(sessionId)}`, {
     method: "DELETE",
     keepalive: true,
   });
@@ -928,11 +956,13 @@ async function waitForRemoteMicCaptureState(input: {
 
   const deadline = Date.now() + REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const status = await fetchFixedRemoteMicStatus(input.sessionId).catch(() => null);
+    const status = await fetchFixedRemoteMicStatus(input.sessionId, Math.max(1, deadline - Date.now())).catch(() => null);
     const roles = status?.roles ?? emptyRemoteMicStatuses();
     const notReady = input.targetRoles.filter((role) => {
       const roleStatus = roles[role];
-      return !roleStatus.ready || roleStatus.captureState !== input.captureState;
+      return roleStatus.status !== "connected" || !roleStatus.realtimeConnected ||
+        roleStatus.captureState !== input.captureState ||
+        roleStatus.muted !== (input.captureState === "suppressed");
     });
     if (notReady.length === 0) return { ok: true };
 
@@ -940,92 +970,6 @@ async function waitForRemoteMicCaptureState(input: {
   }
 
   return { ok: false, roles: input.targetRoles, reason: "state_update_failed" };
-}
-
-function playBrowserSpeech(
-  text: string,
-  onStart: (startedAt: string) => void,
-) {
-  return new Promise<{
-    startedAt: string | null;
-    endedAt: string;
-    status: Extract<PlaybackStatus, "completed" | "failed" | "cancelled">;
-    errorCode: string | null;
-  }>((resolve, reject) => {
-    if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-      reject(new Error("browser_speech_unavailable"));
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-    window.speechSynthesis.resume();
-    let settled = false;
-    let startedAt: string | null = null;
-    let timeoutId: number;
-    const utterance = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
-    const japaneseVoice =
-      voices.find((voice) => voice.lang.toLowerCase().startsWith("ja")) ??
-      voices.find((voice) => /japanese|japan/i.test(voice.name)) ??
-      null;
-
-    if (japaneseVoice) utterance.voice = japaneseVoice;
-    utterance.lang = "ja-JP";
-    utterance.rate = 0.88;
-    utterance.pitch = 1;
-    utterance.volume = 1;
-
-    const finish = (result: {
-      startedAt: string | null;
-      endedAt: string;
-      status: Extract<PlaybackStatus, "completed" | "failed" | "cancelled">;
-      errorCode: string | null;
-    }) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timeoutId);
-      resolve(result);
-    };
-
-    utterance.onstart = () => {
-      startedAt = new Date().toISOString();
-      onStart(startedAt);
-    };
-    utterance.onend = () => {
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "completed",
-        errorCode: null,
-      });
-    };
-    utterance.onerror = (event) => {
-      const errorCode = event.error || "browser_speech_error";
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: errorCode === "canceled" || errorCode === "interrupted" ? "cancelled" : "failed",
-        errorCode,
-      });
-    };
-    timeoutId = window.setTimeout(() => {
-      window.speechSynthesis.cancel();
-      finish({
-        startedAt,
-        endedAt: new Date().toISOString(),
-        status: "failed",
-        errorCode: "speech_safety_timeout",
-      });
-    }, AI_SPEECH_CLIENT_SAFETY_TIMEOUT_MS);
-    window.speechSynthesis.speak(utterance);
-    window.setTimeout(() => window.speechSynthesis.resume(), 0);
-  });
-}
-
-function cancelBrowserSpeech() {
-  if ("speechSynthesis" in window) {
-    window.speechSynthesis.cancel();
-  }
 }
 
 function getAiSpeechStateRevision(response: AiSpeechStateResponse | null) {
@@ -1052,11 +996,12 @@ function normalizeRoleStatus(
   const ready = Boolean(
     heartbeatFresh &&
     status?.realtimeConnected &&
-    (status.captureState === "listening" || status.captureState === "suppressed"),
+    status.captureState === "listening" && status.muted === false,
   );
 
   return {
-    status: heartbeatFresh ? "connected" : "disconnected",
+    status: heartbeatFresh && status?.realtimeConnected &&
+      (status.captureState === "listening" || status.captureState === "suppressed") ? "connected" : "disconnected",
     ready,
     readyReason: ready ? null : heartbeatFresh ? "realtime_disconnected" : "heartbeat_stale",
     lastHeartbeatAt: status?.lastSeenAt ?? null,

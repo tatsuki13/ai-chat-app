@@ -1,0 +1,35 @@
+{
+  "kind": "synthetic_session_integration_not_hardware_quality",
+  "participantCode": "STEREO-SYNTHETIC-1797501027496",
+  "sessionId": "cmxrdp9dc0039h9jut9fbdsbp",
+  "credit": [
+    "VOICEVOX:ずんだもん（ノーマル）",
+    "VOICEVOX:四国めたん（ノーマル）"
+  ],
+  "references": [
+    "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+    "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。"
+  ],
+  "assertions": [
+    "real RNNoise on two synthetic channels",
+    "real local Whisper and HTTP utterance save",
+    "both speakers/timestamps/topic preserved",
+    "same client ID retry produces no duplicate"
+  ],
+  "utterances": [
+    {
+      "speaker": "elder",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます",
+      "startMs": 159,
+      "endMs": 6419,
+      "topicIndex": 0
+    },
+    {
+      "speaker": "caregiver",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "startMs": 159,
+      "endMs": 6699,
+      "topicIndex": 0
+    }
+  ]
+}
