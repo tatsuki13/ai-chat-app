@@ -72,7 +72,7 @@ test("questions wait for the final PC audio chunk to be transcribed and saved", 
   const transcription = new Promise(resolve => { finishTranscription = () => { events.push("saved"); resolve(); }; });
   const g = {
     voiceInputServiceRef: { current: { stopCapture: () => new Promise(resolve => { finishCapture = () => { pending.add(transcription); resolve(); }; }) } },
-    pendingVoiceChunksRef: { current: pending }, sessionRef: { current: { id: "s" } },
+    stereoInputRef: { current: null }, pendingVoiceChunksRef: { current: pending }, sessionRef: { current: { id: "s" } },
     async commitLocalPendingUtterances() { events.push("committed"); },
     async refreshPersistedConversation() { events.push("refreshed"); },
     async withTranscriptDrain({ run }) { return run(); }, TranscriptDrainError: class extends Error {}, setStatusText() {},
