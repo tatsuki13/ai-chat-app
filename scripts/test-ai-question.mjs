@@ -514,3 +514,24 @@ test("unsafe but valid question JSON is rejected before it can reach the partici
     assert.equal(f.requests.length, 2);
   }
 });
+
+test("final-minutes preprocessing rejects partial classification instead of treating omitted speech as complete", async () => {
+  const f = serviceFixture(() => ({ classifications: [], unmatchedUtteranceIds: [], slot_updates: [] }));
+  await assert.rejects(f.slots.updateSlotsForAllTopics({ sessionId: "session-test" }),
+    /slot_classification_incomplete:current_life_values/);
+  assert.equal(f.state.lastProcessedUtteranceId, null);
+});
+
+test("final-minutes preprocessing preserves classified progress and can retry the omitted remainder", async () => {
+  let includeAll = false;
+  const f = serviceFixture(payload => ({ classifications: [], slot_updates: [],
+    unmatchedUtteranceIds: payload.conversation_log.filter(item => includeAll || item.id === 'u1').map(item => item.id),
+  }));
+  f.context.utterances.push(utterance('家族との電話も楽しみです。', 'u2', 'elder', '2026-10-01T00:02:00.000Z'));
+  await assert.rejects(f.slots.updateSlotsForAllTopics({ sessionId: 'session-test' }), /slot_classification_incomplete/);
+  assert.equal(f.state.lastProcessedUtteranceId, 'u1');
+  includeAll = true;
+  await f.slots.updateSlotsForAllTopics({ sessionId: 'session-test' });
+  assert.equal(f.state.lastProcessedUtteranceId, 'u2');
+  assert.deepEqual(f.requests[1].payload.conversation_log.map(item => item.id), ['u2']);
+});

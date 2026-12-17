@@ -49,6 +49,17 @@ export async function updateSlotsForAllTopics(input: {
       throw new Error(`slot_processing_in_progress:${topic.id}`);
     }
 
+    if (result.outcome === "updated") {
+      const latest = await getSessionContext(input.sessionId);
+      const remaining = getUnprocessedSlotUtterances(
+        getTopicUtterances(latest.utterances, topic.id),
+        result.processedThroughUtteranceId,
+      );
+      if (remaining.length > 0) {
+        throw new Error(`slot_classification_incomplete:${topic.id}`);
+      }
+    }
+
     results.push({
       topicId: topic.id,
       topicSlotName: topic.slot_name,

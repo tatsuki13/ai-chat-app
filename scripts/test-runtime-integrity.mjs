@@ -103,7 +103,7 @@ for (const sessionId of ["other-session", "practice-session"]) {
 }
 
 const row = (id, text) => ({ id, speaker: "elder", text, updatedAt: new Date(0), topicId: "t", topicIndex: 0, startMs: 0, endMs: 10 });
-function minutesFixture() {
+function minutesFixture({ classificationError } = {}) {
   const live = [row("u1", "最初の発言")], gate = deferred(), saved = [], lockOrder = [];
   const session = { id: "s", participantCode: "test", condition: "mvp", startedAt: new Date(0), dialogueStartedAt: new Date(0), endedAt: null };
   const db = { async $transaction(run) { return run(db); }, async $queryRaw() { lockOrder.push("lock"); return []; },
@@ -118,7 +118,7 @@ function minutesFixture() {
     keepAiRequestLeaseAlive: () => () => {},
     withLlmTrace: (_context, run) => run(),
     NextResponse: { json: (body, init) => Response.json(body, init) }, requiredString: v => typeof v === "string" ? v.trim() : "", optionalString: v => v,
-    claimFinalMinutesRequest: async () => ({ status: "claimed" }), updateSlotsForAllTopics: async () => ({ updated: [], results: [] }),
+    claimFinalMinutesRequest: async () => ({ status: "claimed" }), updateSlotsForAllTopics: async () => { if (classificationError) throw new Error(classificationError); return { updated: [], results: [] }; },
     getSessionContext: async () => ({ session: { ...session, utterances: live.map(r => ({ ...r })) }, utterances: live.map(r => ({ ...r })), slotStates: [], subSlotStates: [] }),
     generateFinalMinutes: async () => { generating = true; await gate.promise; return { markdown: "test", json: {} }; },
     saveFinalMinutes: async (id, minutes, tx) => { assert.equal(tx, db); lockOrder.push("save"); saved.push(minutes); return { id: "m", ...minutes, createdAt: new Date() }; },
@@ -174,3 +174,13 @@ for (const method of ["POST", "PATCH", "DELETE"]) {
     });
   }
 }
+
+
+test("incomplete classification cannot generate, save, or finalize minutes", async () => {
+  const f = minutesFixture({ classificationError: "slot_classification_incomplete:current_life_values" });
+  const response = await f.run();
+  assert.equal(response.status, 500);
+  assert.equal(f.generating(), false);
+  assert.equal(f.saved.length, 0);
+  assert.equal(f.session.endedAt, null);
+});
