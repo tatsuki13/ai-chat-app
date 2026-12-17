@@ -16,6 +16,13 @@ import { RealtimeSpeechPlayer } from "../../lib/client/realtime-speech";
 import { DialogueTimer } from "../../lib/dialogue-timer";
 import { fetchJsonResponse } from "../../lib/client/fetch-json";
 import { getSessionTopicIndex, restoreSessionTimer } from "../../lib/session-topic";
+import { SessionStereoInput, type SessionStereoSettings, type SessionStereoSegment } from "../../lib/client/stereo-mic/session-input";
+import { DEFAULT_CHANNEL_MAPPING } from "../../lib/client/stereo-mic/channel-mapping";
+import { DEFAULT_DETECTION_SETTINGS } from "../../lib/client/stereo-mic/segmentation";
+import { DEFAULT_ENHANCEMENT_OPTIONS } from "../../lib/client/stereo-mic/enhancement";
+import { speakerMeterLevels } from "../../lib/client/stereo-mic/diagnostics";
+import type { CaptureInfo } from "../../lib/client/stereo-mic/capture";
+import { StereoMicrophonePanel } from "./stereo-microphone-panel";
 import { ParticipantIdInput } from "./participant-id-input";
 import {
   buildSlotControlDebugState,
@@ -47,7 +54,7 @@ import {
   type PromptPanelState,
 } from "./session-ui";
 
-type MicrophoneMode = "smartphone" | "pc";
+type MicrophoneMode = "smartphone" | "pc" | "stereo";
 type Speaker = "caregiver" | "elder";
 type SpeakerRole = Speaker;
 type SpeakerWithUnknown = Speaker | "unknown";
@@ -450,6 +457,22 @@ function SessionPageClient() {
   const [utteranceTotal, setUtteranceTotal] = useState(0);
   const [microphoneMode, setMicrophoneMode] = useState<MicrophoneMode>("smartphone");
   const microphoneModeRef = useRef<MicrophoneMode>("smartphone");
+  const stereoInputRef = useRef<{ service: SessionStereoInput; sessionId: string | null } | null>(null);
+  const stereoConnectingRef = useRef(false);
+  const stereoMountedRef = useRef(false);
+  const [stereoSettings, setStereoSettings] = useState<SessionStereoSettings>({ mapping: DEFAULT_CHANNEL_MAPPING, detection: DEFAULT_DETECTION_SETTINGS, enhancement: DEFAULT_ENHANCEMENT_OPTIONS });
+  const [stereoDeviceId, setStereoDeviceId] = useState("");
+  const [stereoInfo, setStereoInfo] = useState<CaptureInfo | null>(null);
+  const [stereoConnecting, setStereoConnecting] = useState(false);
+  const [stereoListening, setStereoListening] = useState(false);
+  const [stereoPaused, setStereoPaused] = useState(false);
+  const [stereoBusy, setStereoBusy] = useState(false);
+  const [stereoPending, setStereoPending] = useState(0);
+  const [stereoError, setStereoError] = useState("");
+  const [stereoMeter, setStereoMeter] = useState({ left: 0, right: 0 });
+  const [stereoProcessedMeter, setStereoProcessedMeter] = useState({ left: 0, right: 0 });
+  const stereoRoleLevels = speakerMeterLevels(stereoProcessedMeter, stereoSettings.mapping);
+  const stereoContextRef = useRef<{ sessionId: string; topicId: string; topicIndex: number } | null>(null);
   const pendingVoiceChunksRef = useRef(new Set<Promise<void>>());
   const [speaker, setSpeaker] = useState<Speaker>("elder");
   const [draft, setDraft] = useState("");
@@ -563,6 +586,7 @@ function SessionPageClient() {
   const hasParticipantCode = Boolean(session?.participant_code?.trim());
   const dialogueStarted = Boolean(session?.dialogue_started_at);
   const currentTopic = DISCUSSION_TOPICS[currentTopicIndex] ?? DISCUSSION_TOPICS[0];
+  stereoContextRef.current = session?.dialogue_started_at && !session.ended_at ? { sessionId: session.id, topicId: currentTopic.id, topicIndex: currentTopicIndex } : null;
   const nextTopic = DISCUSSION_TOPICS[currentTopicIndex + 1] ?? null;
   const visibleUtterances = limitUtteranceState(utterances);
   const visibleConversationEntries = createSharedConversationEntries(
@@ -584,7 +608,7 @@ function SessionPageClient() {
   const isLastTopic = currentTopicIndex >= DISCUSSION_TOPICS.length - 1;
   const speechPhase = activePlaybackControl?.phase ?? "idle";
   const aiSpeechActive = speechPhase !== "idle";
-  const blocksConversationTimer = isConversationBlockingBusyAction(busyAction);
+  const blocksConversationTimer = isConversationBlockingBusyAction(busyAction) || (microphoneMode === "stereo" && (stereoPaused || stereoBusy || Boolean(stereoError) || !stereoInfo));
   const totalElapsedWithCurrentMs = Math.min(
     TOTAL_DIALOGUE_DURATION_MS,
     timerState.completedElapsedMs + topicElapsedMs,
@@ -633,7 +657,7 @@ function SessionPageClient() {
   useEffect(() => {
     try {
       const saved = window.localStorage.getItem(MICROPHONE_MODE_STORAGE_KEY);
-      if (saved === "pc" || saved === "smartphone") {
+      if (saved === "pc" || saved === "smartphone" || saved === "stereo") {
         microphoneModeRef.current = saved;
         setMicrophoneMode(saved);
       }
@@ -644,7 +668,8 @@ function SessionPageClient() {
     if (!session?.dialogue_started_at) return;
     let restoredMode: MicrophoneMode = "smartphone";
     try {
-      if (window.localStorage.getItem(`${MICROPHONE_MODE_STORAGE_KEY}:${session.id}`) === "pc") restoredMode = "pc";
+      const saved = window.localStorage.getItem(`${MICROPHONE_MODE_STORAGE_KEY}:${session.id}`);
+      if (saved === "pc" || saved === "stereo") restoredMode = saved;
     } catch {}
     microphoneModeRef.current = restoredMode;
     setMicrophoneMode(restoredMode);
@@ -1205,6 +1230,111 @@ function SessionPageClient() {
       release();
     };
   }, [session?.id, busyAction, selectedAudioDeviceId, microphoneMode]);
+
+  useEffect(() => {
+    const connection = stereoInputRef.current;
+    if (connection && (microphoneMode !== "stereo" || connection.sessionId !== (session?.id ?? null))) {
+      connection.service.dispose(); stereoInputRef.current = null;
+      setStereoInfo(null); setStereoListening(false); setStereoPending(0); setStereoError(""); setStereoMeter({ left: 0, right: 0 });
+    }
+  }, [session?.id, microphoneMode]);
+
+  useEffect(() => {
+    stereoMountedRef.current = true;
+    return () => { stereoMountedRef.current = false; stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const connection = stereoInputRef.current;
+    if (!connection || microphoneMode !== "stereo") return;
+    const allowed = dialogueStarted && !session?.ended_at && completionState === "active" && !busyAction && !aiSpeechActive && !stereoPaused && !stereoBusy && !stereoError;
+    const preview = !session?.ended_at && !busyAction && !aiSpeechActive && !stereoBusy && !stereoError && Boolean(stereoInfo) && (!dialogueStarted || stereoPaused);
+    let cancelled = false;
+    void (async () => {
+      setStereoListening(false);
+      await connection.service.pause();
+      if (cancelled || stereoInputRef.current !== connection) return;
+      if (allowed) await connection.service.resume(stereoSettings);
+      else if (preview) await connection.service.monitor(stereoSettings.enhancement);
+      if (!cancelled && stereoInputRef.current === connection) setStereoListening(connection.service.isListening);
+    })().catch(error => { if (!cancelled && stereoInputRef.current === connection) { setStereoError(error.message); setStereoListening(false); } });
+    return () => { cancelled = true; void connection.service.pause().catch(() => {}); };
+  }, [dialogueStarted, session?.ended_at, completionState, busyAction, aiSpeechActive, stereoPaused, stereoBusy, stereoInfo, stereoSettings, stereoError, microphoneMode]);
+
+  async function prepareSessionStereoInput(forDialogue = false) {
+    if (stereoConnectingRef.current) return false;
+    const id = sessionRef.current?.id ?? null;
+    const requireRecognition = forDialogue || Boolean(sessionRef.current?.dialogue_started_at);
+    if (requireRecognition && !id) return false;
+    stereoConnectingRef.current = true; setStereoConnecting(true);
+    setStereoBusy(true); setStereoListening(false); setStereoError(""); setStereoInfo(null); setStereoMeter({ left: 0, right: 0 });
+    try {
+      const previous = stereoInputRef.current;
+      if (previous) {
+        try { await previous.service.pause(); } catch (error) { if (previous.service.pendingCount) throw error; }
+        previous.service.dispose(); stereoInputRef.current = null;
+      }
+      if (requireRecognition) await deactivateFixedRemoteMics();
+      if (!stereoMountedRef.current || (sessionRef.current?.id ?? null) !== id || microphoneModeRef.current !== "stereo") return false;
+      const service = new SessionStereoInput({
+        getContext: () => stereoContextRef.current?.sessionId === id ? stereoContextRef.current : null,
+        save: saveStereoUtterance,
+        onError: error => { if (stereoInputRef.current?.service === service) { setStereoError(error.message); setStereoListening(false); if (!service.info) setStereoInfo(null); } },
+        onPending: count => { if (stereoInputRef.current?.service === service) setStereoPending(count); },
+        onMeasurement: measurement => { if (stereoInputRef.current?.service === service) console.info("[stereo timing]", measurement); },
+        onTranscriptPending: (id, item) => { if (stereoInputRef.current?.service === service) updateStereoPendingTranscript(id, item); },
+        onProcessedMeter: meter => { if (stereoInputRef.current?.service === service) setStereoProcessedMeter(meter); },
+        onMeter: meter => { if (stereoInputRef.current?.service === service) setStereoMeter(meter); },
+      });
+      const connection = { service, sessionId: id }; stereoInputRef.current = connection;
+      const info = await service.prepare(stereoDeviceId, { checkRecognition: requireRecognition });
+      if (stereoInputRef.current !== connection || (sessionRef.current?.id ?? null) !== id || microphoneModeRef.current !== "stereo") { service.dispose(); return false; }
+      setStereoInfo(info); setStereoError(""); return true;
+    } catch (error) {
+      setStereoError(error instanceof Error ? error.message : "ステレオマイクを確認してください。");
+      return false;
+    } finally { stereoConnectingRef.current = false; setStereoConnecting(false); setStereoBusy(false); }
+  }
+
+  function updateStereoPendingTranscript(id: string, item: SessionStereoSegment | null) {
+    const key = `stereo:${id}`;
+    if (!item) { removeVoicePendingTranscript(key); return; }
+    if (sessionRef.current?.id !== item.context.sessionId) return;
+    setLiveTranscripts(current => current[key] ? current : ({
+      ...current,
+      [key]: { key, sessionId: item.context.sessionId, role: item.segment.speaker,
+        streamId: "stereo", transcriptId: id, revision: 0, text: "…", status: "partial", startedAt: item.startedAt },
+    }));
+  }
+
+  async function saveStereoUtterance(item: SessionStereoSegment) {
+    if (sessionRef.current?.id !== item.context.sessionId || microphoneModeRef.current !== "stereo") throw new Error("保存先の対話が切り替わりました。");
+    const utterance = await addUtterance(item.context.sessionId, item.segment.speaker, item.text!, {
+      startedAt: item.startedAt, endedAt: item.endedAt, source: "local_voice",
+      topicId: item.context.topicId, topicIndex: item.context.topicIndex, clientUtteranceId: item.segment.id,
+    });
+    if (sessionRef.current?.id !== item.context.sessionId) return;
+    setUtterances(current => syncUtterancesRef(limitUtteranceState([...current.filter(row => row.id !== utterance.id), { ...utterance, persisted: true }].sort(compareUtterancesByTime))));
+    markSessionUsed(item.context.sessionId);
+    // Refresh the authoritative count too: a lost save response may be retried with the same ID.
+    const detail = await fetchSessionDetail(item.context.sessionId);
+    if (sessionRef.current?.id === item.context.sessionId) setUtteranceTotal(detail.utterance_count);
+  }
+
+  async function retryStereoInput() {
+    setStereoBusy(true);
+    try { await stereoInputRef.current?.service.retry(); setStereoError(""); }
+    catch (error) { setStereoError(error instanceof Error ? error.message : "再試行に失敗しました。"); }
+    finally { setStereoBusy(false); }
+  }
+
+  async function pauseStereoInput() {
+    pauseDialogueTimer();
+    setStereoPaused(true); setStereoListening(false); setStereoBusy(true);
+    try { await stereoInputRef.current?.service.pause(); }
+    catch (error) { setStereoError(error instanceof Error ? error.message : "音声を確定できませんでした。"); }
+    finally { setStereoBusy(false); }
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -1924,6 +2054,7 @@ function SessionPageClient() {
     return { ...detail, utterances: persistedUtterances };
   }
   async function withPersistedConversation<T>(sessionId: string, run: () => Promise<T>) {
+    await stereoInputRef.current?.service.pause();
     await voiceInputServiceRef.current?.stopCapture();
     await Promise.all([...pendingVoiceChunksRef.current]);
     await commitLocalPendingUtterances();
@@ -2074,6 +2205,10 @@ function SessionPageClient() {
         return;
       }
       playbackEndedAt = playbackEndedAt ?? new Date().toISOString();
+      if (microphoneModeRef.current === "stereo" && playbackStartedAt) {
+        await new Promise(resolve => window.setTimeout(resolve, 800));
+        if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      }
 
       if (speechStateStarted) {
         setPlaybackPhase(
@@ -2684,6 +2819,8 @@ function SessionPageClient() {
   function applyFreshSession(created: SessionInfo) {
     clearPromptRestoreTimeout();
     pendingSpokenContentRef.current = null;
+    stereoInputRef.current?.service.dispose(); stereoInputRef.current = null;
+    setStereoInfo(null); setStereoPaused(false); setStereoListening(false); setStereoPending(0); setStereoError(""); setStereoMeter({ left: 0, right: 0 });
     sessionRef.current = created;
     utterancesRef.current = [];
     settledLiveTranscriptsRef.current.clear();
@@ -2719,6 +2856,7 @@ function SessionPageClient() {
     setPromptPanel(createOpeningPrompt());
 
     try {
+      await stereoInputRef.current?.service.pause();
       await discardUnusedSession(sessionRef.current?.id);
       const created = await startSession();
       await cancelActiveAiSpeechPlayback();
@@ -2752,7 +2890,7 @@ function SessionPageClient() {
       setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
       setRemoteMicSessionMatches(null);
       if (next === "smartphone") await handleConnectRemoteMics();
-      else setStatusText("PCマイクを選択しました");
+      else setStatusText(next === "stereo" ? "外部ステレオマイクを選択しました" : "PCマイクを選択しました");
     } catch {
       showTemporaryErrorPrompt({ title: "マイクを切り替えられません", body: "接続状態を確認して、もう一度選択してください。", tone: "error" });
     } finally {
@@ -2819,7 +2957,7 @@ function SessionPageClient() {
     setBusyAction("dialogue_start");
     setRemoteMicConnecting(microphoneModeRef.current === "smartphone");
     setRemoteMicControlNotice(null);
-    setStatusText(microphoneModeRef.current === "smartphone" ? "スマホマイクを接続しています" : "PCマイクを確認しています");
+    setStatusText(microphoneModeRef.current === "smartphone" ? "スマホマイクを接続しています" : microphoneModeRef.current === "stereo" ? "ステレオマイクを確認しています" : "PCマイクを確認しています");
     setIdError("");
 
     try {
@@ -2858,8 +2996,8 @@ function SessionPageClient() {
         await deactivateFixedRemoteMics();
         setRemoteMicStatuses(emptyFixedRemoteMicStatus().roles);
         setRemoteMicSessionMatches(false);
-        if (!await startVoiceAudioInput()) {
-          setStatusText("PCマイクを確認してください");
+        if (microphoneModeRef.current === "stereo" ? !await prepareSessionStereoInput(true) : !await startVoiceAudioInput()) {
+          setStatusText(microphoneModeRef.current === "stereo" ? "外部ステレオマイクを確認してください" : "PCマイクを確認してください");
           return;
         }
       }
@@ -2955,6 +3093,7 @@ function SessionPageClient() {
 
     try {
       stopVoiceAudioInput();
+      await stereoInputRef.current?.service.pause();
       const updatedSession = await startSession(nextId);
       await cancelActiveAiSpeechPlayback();
       window.localStorage.setItem(STORAGE_KEY, updatedSession.id);
@@ -3006,6 +3145,7 @@ function SessionPageClient() {
     setIdError("");
 
     try {
+      await stereoInputRef.current?.service.pause();
       const replay = await createReplaySession(recallCode);
       if (replay.session.id !== session?.id) {
         await discardUnusedSession(session?.id);
@@ -3172,6 +3312,7 @@ async function completeSession() {
 
       setSession(data.session);
       setFinalMinutes(data.final_minutes);
+      stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; setStereoInfo(null); setStereoListening(false);
       dialogueTimerRef.current!.setRunning(false);
       publishTimerSnapshot();
       setStatusText("完了");
@@ -3345,7 +3486,7 @@ async function completeSession() {
                     <button
                       type="button"
                       onClick={() => void handleStartDialogue()}
-                      disabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
+                      disabled={Boolean(busyAction) || stereoConnecting || dialogueStarted || !idDraft.trim()}
                       className="min-h-8 rounded-md border border-emerald-200 bg-emerald-100 px-3 text-[12px] font-black text-emerald-900 shadow-sm active:scale-[0.99] disabled:border-stone-200 disabled:bg-stone-100 disabled:text-stone-400"
                     >
                       対話を開始
@@ -3371,12 +3512,13 @@ async function completeSession() {
                   >
                     <option value="smartphone">スマホマイク（本人用・介護者用）</option>
                     <option value="pc">PCマイク（Spaceを押している間だけ録音）</option>
+                    <option value="stereo">外部ステレオマイク（左右を自動認識）</option>
                   </select>
                 </label>
                 <p className="mt-1 text-[11px] font-bold text-stone-500">
                   {dialogueStarted ? "対話開始時に選んだマイクを使用しています。" : microphoneMode === "smartphone"
                     ? "本人用・介護者用の両方のマイク接続を確認してから開始します。"
-                    : "スマホの接続は不要です。開始後、本人・介護者を選び、Spaceを押しながら話してください。"}
+                    : microphoneMode === "stereo" ? "受信機をステレオモードにし、右側の設定で左右の入力と話者を確認してください。" : "スマホの接続は不要です。開始後、本人・介護者を選び、Spaceを押しながら話してください。"}
                 </p>
                 {idDraft.trim() && idDraft.trim() !== session?.participant_code ? (
                   <p className="mt-1 text-[12px] font-bold text-amber-900">
@@ -3526,13 +3668,13 @@ async function completeSession() {
                 <SpeakerButton
                   active={speaker === "elder"}
                   label="本人"
-                  level={audioInputLevels.A}
+                  level={microphoneMode === "stereo" ? stereoRoleLevels.elder : audioInputLevels.A}
                   onClick={() => setSpeaker("elder")}
                 />
                 <SpeakerButton
                   active={speaker === "caregiver"}
                   label="介護者"
-                  level={audioInputLevels.B}
+                  level={microphoneMode === "stereo" ? stereoRoleLevels.caregiver : audioInputLevels.B}
                   onClick={() => setSpeaker("caregiver")}
                 />
               </div>
@@ -3574,6 +3716,14 @@ async function completeSession() {
               statuses={remoteMicStatuses}
               retryDisabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
               onRetry={() => void handleStartDialogue()}
+            /> : microphoneMode === "stereo" ? <StereoMicrophonePanel
+              settings={stereoSettings} onSettings={setStereoSettings} deviceId={stereoDeviceId}
+              onDevice={id => { setStereoDeviceId(id); stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; setStereoInfo(null); setStereoError(""); }}
+              info={stereoInfo} listening={stereoListening} paused={dialogueStarted && !session?.ended_at && completionState === "active"}
+              busy={Boolean(busyAction) || stereoBusy || aiSpeechActive} pending={stereoPending} error={stereoError} connecting={stereoConnecting} meter={stereoMeter}
+              onConnect={() => void prepareSessionStereoInput()} onPause={() => void pauseStereoInput()}
+              onResume={() => setStereoPaused(false)}
+              onRetry={() => void retryStereoInput()}
             /> : <aside className="rounded-md border border-emerald-200 bg-white p-3 text-[12px] font-bold text-stone-700">
               <p className="font-black text-emerald-800">PCマイク</p>
               <p className="mt-2">{dialogueStarted ? "本人・介護者を選び、Spaceを押している間だけ録音します。離すと文字起こしして保存します。" : "参加者IDを入力して「対話を開始」を押してください。スマホの接続確認は行いません。"}</p>
@@ -4750,6 +4900,7 @@ function SpeakerButton(props: {
     >
       <span>{props.label}</span>
       <span
+        role="meter" aria-label={`${props.label}のマイク音量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={levelPercent}
         className={`mt-1 block h-1.5 overflow-hidden rounded-full ${
           props.active ? "bg-white/25" : "bg-stone-200"
         }`}
@@ -5091,6 +5242,7 @@ async function addUtterance(
     source?: "manual" | "local_voice" | "remote_voice";
     topicId?: string | null;
     topicIndex?: number | null;
+    clientUtteranceId?: string;
   },
 ): Promise<Utterance> {
   const data = await postJson<{ utterance: Utterance }>("/api/utterance", {
@@ -5100,6 +5252,7 @@ async function addUtterance(
     startedAt: timing?.startedAt,
     endedAt: timing?.endedAt,
     source: timing?.source ?? "manual",
+    clientUtteranceId: timing?.clientUtteranceId,
     topicId: timing?.topicId,
     topicIndex: timing?.topicIndex,
   });

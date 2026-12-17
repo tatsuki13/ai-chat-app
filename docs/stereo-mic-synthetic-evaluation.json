@@ -1,0 +1,324 @@
+{
+  "scope": "Synthetic Japanese test only; not hardware or human-speech acceptance. Small sample; mixed outcomes.",
+  "selectedDefault": {
+    "strength": 0.7,
+    "gainAttackMs": 120
+  },
+  "runs": [
+    {
+      "kind": "synthetic_Japanese_evaluation_not_hardware_validation",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_single",
+            "leftRms": 0.004,
+            "rightRms": 0,
+            "noiseRms": 0.003
+          },
+          "channel": "left",
+          "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+          "before": {
+            "text": "",
+            "skipped": true,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 1962,
+            "rms": 0.004918302543814714,
+            "cer": 1
+          },
+          "after": {
+            "text": "天気が良いので、近くの公園まで散歩に出かけます",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2095,
+            "rms": 0.02499760480697205,
+            "cer": 0.12
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "leftRms": 0.04,
+            "rightRms": 0.0045,
+            "noiseRms": 0.002
+          },
+          "channel": "left",
+          "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+          "before": {
+            "text": "今日は天気が良いので、近くの公園まで散歩に出かけます",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2062,
+            "rms": 0.03893794625659345,
+            "cer": 0
+          },
+          "after": {
+            "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2103,
+            "rms": 0.07981540007357125,
+            "cer": 0
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "leftRms": 0.04,
+            "rightRms": 0.0045,
+            "noiseRms": 0.002
+          },
+          "channel": "right",
+          "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+          "before": {
+            "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2188,
+            "rms": 0.004917889648474939,
+            "cer": 0.06666666666666667
+          },
+          "after": {
+            "text": "保護は家に戻って家族とお茶を飲みながら下の予定を相談します",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2184,
+            "rms": 0.032902473480446316,
+            "cer": 0.13333333333333333
+          }
+        }
+      ],
+      "gainAttackMs": 120,
+      "comparison": "selected_standard"
+    },
+    {
+      "kind": "synthetic_Japanese_evaluation_not_hardware_validation",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.5,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_single",
+            "leftRms": 0.004,
+            "rightRms": 0,
+            "noiseRms": 0.003
+          },
+          "channel": "left",
+          "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+          "before": {
+            "text": "",
+            "skipped": true,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2819,
+            "rms": 0.004918302543814714,
+            "cer": 1
+          },
+          "after": {
+            "text": "元気が良いので、 楽の公園まで散歩に出かけます",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2130,
+            "rms": 0.02691750538432708,
+            "cer": 0.24
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "leftRms": 0.04,
+            "rightRms": 0.0045,
+            "noiseRms": 0.002
+          },
+          "channel": "left",
+          "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+          "before": {
+            "text": "今日は天気が良いので、近くの公園まで散歩に出かけます",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2052,
+            "rms": 0.03893794625659345,
+            "cer": 0
+          },
+          "after": {
+            "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2077,
+            "rms": 0.07981099538405045,
+            "cer": 0
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "leftRms": 0.04,
+            "rightRms": 0.0045,
+            "noiseRms": 0.002
+          },
+          "channel": "right",
+          "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+          "before": {
+            "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2123,
+            "rms": 0.004917889648474939,
+            "cer": 0.06666666666666667
+          },
+          "after": {
+            "text": "母語は家に戻って家族とお茶を飲みながら下の予定を相談します",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2110,
+            "rms": 0.03361749598019099,
+            "cer": 0.13333333333333333
+          }
+        }
+      ],
+      "gainAttackMs": 120,
+      "comparison": "gentler_suppression_comparison"
+    },
+    {
+      "kind": "synthetic_Japanese_evaluation_not_hardware_validation",
+      "credit": [
+        "VOICEVOX:ずんだもん（ノーマル）",
+        "VOICEVOX:四国めたん（ノーマル）"
+      ],
+      "settings": {
+        "noiseSuppression": true,
+        "autoGain": true,
+        "strength": 0.7,
+        "maxGainDb": 18,
+        "maxGainDbByChannel": {
+          "left": 18,
+          "right": 18
+        }
+      },
+      "results": [
+        {
+          "trial": {
+            "name": "quiet_single",
+            "leftRms": 0.004,
+            "rightRms": 0,
+            "noiseRms": 0.003
+          },
+          "channel": "left",
+          "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+          "before": {
+            "text": "",
+            "skipped": true,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 1887,
+            "rms": 0.004918302543814714,
+            "cer": 1
+          },
+          "after": {
+            "text": "元気が良いので、近くの公園まで3本に出かけます",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 1988,
+            "rms": 0.026999163243673338,
+            "cer": 0.24
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "leftRms": 0.04,
+            "rightRms": 0.0045,
+            "noiseRms": 0.002
+          },
+          "channel": "left",
+          "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+          "before": {
+            "text": "今日は天気が良いので、近くの公園まで散歩に出かけます",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 1985,
+            "rms": 0.03893794625659345,
+            "cer": 0
+          },
+          "after": {
+            "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2022,
+            "rms": 0.09773841328779874,
+            "cer": 0
+          }
+        },
+        {
+          "trial": {
+            "name": "unequal_simultaneous",
+            "leftRms": 0.04,
+            "rightRms": 0.0045,
+            "noiseRms": 0.002
+          },
+          "channel": "right",
+          "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+          "before": {
+            "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2091,
+            "rms": 0.004917889648474939,
+            "cer": 0.06666666666666667
+          },
+          "after": {
+            "text": "母語は家に戻って家族とお茶を飲みながら下の予定を相談します",
+            "skipped": false,
+            "provider": "local-whisper",
+            "model": "small",
+            "elapsedMs": 2076,
+            "rms": 0.03415048616653589,
+            "cer": 0.13333333333333333
+          }
+        }
+      ],
+      "gainAttackMs": 30,
+      "comparison": "faster_gain_comparison_not_selected"
+    }
+  ]
+}

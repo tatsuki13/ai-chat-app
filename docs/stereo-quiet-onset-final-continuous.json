@@ -1,0 +1,691 @@
+{
+  "kind": "real_time_synthetic_endurance_not_hardware_or_smartphone_comparison",
+  "participantCode": "STEREO-ENDURANCE-1797510452893",
+  "sessionId": "cmxrjba1w00qkh9ju94bt1wni",
+  "requestedSeconds": 64,
+  "actualSeconds": 66.694871418,
+  "fedFrames": 3072000,
+  "fedSeconds": 64,
+  "stoppedEarly": false,
+  "settings": {
+    "mapping": {
+      "left": "elder",
+      "right": "caregiver"
+    },
+    "detection": {
+      "thresholdDb": {
+        "left": -48,
+        "right": -48
+      },
+      "noiseMarginDb": 10,
+      "silenceMs": 1600,
+      "maxDurationMs": 30000
+    },
+    "enhancement": {
+      "noiseSuppression": true,
+      "autoGain": true,
+      "strength": 0.7,
+      "maxGainDb": 18,
+      "maxGainDbByChannel": {
+        "left": 18,
+        "right": 18
+      }
+    }
+  },
+  "credit": [
+    "VOICEVOX:ずんだもん（ノーマル）",
+    "VOICEVOX:四国めたん（ノーマル）"
+  ],
+  "errors": [],
+  "plannedTurns": 12,
+  "unsentTurns": 0,
+  "incompleteTurns": 0,
+  "expectedTurns": 12,
+  "savedTurns": 12,
+  "missingTurns": 0,
+  "splitTurns": 0,
+  "falsePositives": 0,
+  "maximumPending": 2,
+  "queueElapsedMs": {
+    "count": 12,
+    "min": 2087.175123000001,
+    "median": 2202.3922500000044,
+    "p95": 4086.5507350000044,
+    "max": 4086.5507350000044
+  },
+  "speechToSavedMs": {
+    "count": 12,
+    "min": 3790,
+    "median": 3888,
+    "p95": 5784,
+    "max": 5784
+  },
+  "outcomes": [
+    {
+      "cycle": 0,
+      "condition": "left_only",
+      "speaker": "elder",
+      "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 0,
+      "condition": "right_only",
+      "speaker": "caregiver",
+      "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 0,
+      "condition": "simultaneous",
+      "speaker": "elder",
+      "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 0,
+      "condition": "simultaneous",
+      "speaker": "caregiver",
+      "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 0,
+      "condition": "unequal_simultaneous",
+      "speaker": "elder",
+      "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 0,
+      "condition": "unequal_simultaneous",
+      "speaker": "caregiver",
+      "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+      "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+      "segments": 1,
+      "cer": 0.06666666666666667
+    },
+    {
+      "cycle": 1,
+      "condition": "left_only",
+      "speaker": "elder",
+      "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 1,
+      "condition": "right_only",
+      "speaker": "caregiver",
+      "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 1,
+      "condition": "simultaneous",
+      "speaker": "elder",
+      "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 1,
+      "condition": "simultaneous",
+      "speaker": "caregiver",
+      "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 1,
+      "condition": "unequal_simultaneous",
+      "speaker": "elder",
+      "reference": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "segments": 1,
+      "cer": 0
+    },
+    {
+      "cycle": 1,
+      "condition": "unequal_simultaneous",
+      "speaker": "caregiver",
+      "reference": "午後は家に戻って、家族とお茶を飲みながら明日の予定を相談します。",
+      "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+      "segments": 1,
+      "cer": 0.06666666666666667
+    }
+  ],
+  "recognition": [
+    {
+      "id": "9145f8c4-808c-43fc-a145-98afceb1d1ae",
+      "status": "done",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2108.0974829999996,
+      "elapsedMs": 2108.3703370000003,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 8.417127558
+    },
+    {
+      "id": "1a28579e-be43-4668-b514-54cff916cc8a",
+      "status": "done",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2207.0435069999985,
+      "elapsedMs": 2207.101219999997,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 16.790840058
+    },
+    {
+      "id": "69620aba-8564-4fc1-96de-6781a4eb6dbc",
+      "status": "done",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2143.843990000001,
+      "elapsedMs": 2143.8962109999993,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 24.446959366
+    },
+    {
+      "id": "61248fb2-26c4-4494-a629-c438e5740fd0",
+      "status": "done",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2234.3172090000007,
+      "elapsedMs": 4069.688678999999,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 26.681569679
+    },
+    {
+      "id": "a260cd85-6baf-4fe2-9e48-ebe1d46cebf2",
+      "status": "done",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2087.122273000001,
+      "elapsedMs": 2087.175123000001,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 32.415172395999996
+    },
+    {
+      "id": "3ae8bc8d-2dfc-4a7c-828d-f095cda8258f",
+      "status": "done",
+      "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2220.1300189999965,
+      "elapsedMs": 4086.5507350000044,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 34.635636962999996
+    },
+    {
+      "id": "bee67495-4345-4565-8ce0-1f637a677e4d",
+      "status": "done",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2122.0387980000014,
+      "elapsedMs": 2122.0774600000004,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 40.419703184999996
+    },
+    {
+      "id": "90078837-2ad4-4e40-be9a-1e6e7ab67673",
+      "status": "done",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2202.3386390000014,
+      "elapsedMs": 2202.3922500000044,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 48.78626567399999
+    },
+    {
+      "id": "c1f33eb2-cc05-4e05-a402-83871a9665c1",
+      "status": "done",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2160.132516999998,
+      "elapsedMs": 2160.184465999999,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 56.463572433
+    },
+    {
+      "id": "fa498876-2dc6-407a-a53e-f33cdc6bb99b",
+      "status": "done",
+      "text": "午後は家に戻って家族とお茶を飲みながら明日の予定を相談します",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2221.7617020000034,
+      "elapsedMs": 4078.2269650000017,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 58.685667125
+    },
+    {
+      "id": "c9788903-a2c2-46b1-940d-064a02a62091",
+      "status": "done",
+      "text": "今日は天気が良いので、近くの公園まで散歩に出かけます。",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2088.0106650000016,
+      "elapsedMs": 2088.0542720000085,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 64.411329169
+    },
+    {
+      "id": "921c33b4-1feb-4fa2-b80d-b05ca8a60e9d",
+      "status": "done",
+      "text": "午後は家に戻って家族とお茶を飲みながら 下の予定を相談します",
+      "model": "small",
+      "attempts": 1,
+      "processingMs": 2197.073317999995,
+      "elapsedMs": 4065.051075000003,
+      "profile": "default",
+      "variant": "enhanced",
+      "atSeconds": 66.608668367
+    }
+  ],
+  "memory": [
+    {
+      "seconds": 0.0438381159999999,
+      "ownRssBytes": 205524992,
+      "heapUsedBytes": 49649480,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23695,
+          "rssBytes": 1123291136
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 845849,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 67,
+          "rssBytes": 205918208
+        }
+      ]
+    },
+    {
+      "seconds": 5.060068215,
+      "ownRssBytes": 210227200,
+      "heapUsedBytes": 29710336,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23700,
+          "rssBytes": 1123291136
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 845849,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 162,
+          "rssBytes": 210227200
+        }
+      ]
+    },
+    {
+      "seconds": 10.059803928,
+      "ownRssBytes": 245817344,
+      "heapUsedBytes": 39550512,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23708,
+          "rssBytes": 1123880960
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 846649,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 265,
+          "rssBytes": 246013952
+        }
+      ]
+    },
+    {
+      "seconds": 15.057723479999998,
+      "ownRssBytes": 266936320,
+      "heapUsedBytes": 46653392,
+      "pending": 1,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23717,
+          "rssBytes": 1126633472
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 846812,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 390,
+          "rssBytes": 266936320
+        }
+      ]
+    },
+    {
+      "seconds": 20.052646706,
+      "ownRssBytes": 270282752,
+      "heapUsedBytes": 36403544,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23725,
+          "rssBytes": 1128599552
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 847477,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 548,
+          "rssBytes": 270282752
+        }
+      ]
+    },
+    {
+      "seconds": 25.047653823,
+      "ownRssBytes": 266420224,
+      "heapUsedBytes": 47053424,
+      "pending": 1,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23737,
+          "rssBytes": 1130565632
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 848499,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 695,
+          "rssBytes": 266420224
+        }
+      ]
+    },
+    {
+      "seconds": 30.040273459999998,
+      "ownRssBytes": 266420224,
+      "heapUsedBytes": 25383648,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23760,
+          "rssBytes": 1132707840
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 849114,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 845,
+          "rssBytes": 266420224
+        }
+      ]
+    },
+    {
+      "seconds": 35.058489865999995,
+      "ownRssBytes": 288960512,
+      "heapUsedBytes": 59653936,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23769,
+          "rssBytes": 1132904448
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 850729,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 993,
+          "rssBytes": 290926592
+        }
+      ]
+    },
+    {
+      "seconds": 40.065720036,
+      "ownRssBytes": 309391360,
+      "heapUsedBytes": 35863648,
+      "pending": 1,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23791,
+          "rssBytes": 1088991232
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 851405,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 1071,
+          "rssBytes": 309391360
+        }
+      ]
+    },
+    {
+      "seconds": 45.07125849,
+      "ownRssBytes": 313323520,
+      "heapUsedBytes": 51109080,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23802,
+          "rssBytes": 1094299648
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 851533,
+          "rssBytes": 941682688
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 1207,
+          "rssBytes": 313323520
+        }
+      ]
+    },
+    {
+      "seconds": 50.044203128,
+      "ownRssBytes": 321687552,
+      "heapUsedBytes": 64633576,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23825,
+          "rssBytes": 1092206592
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 852363,
+          "rssBytes": 941879296
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 1354,
+          "rssBytes": 321687552
+        }
+      ]
+    },
+    {
+      "seconds": 55.046961832,
+      "ownRssBytes": 335605760,
+      "heapUsedBytes": 84923128,
+      "pending": 2,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23832,
+          "rssBytes": 1090330624
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 852630,
+          "rssBytes": 941879296
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 1508,
+          "rssBytes": 324841472
+        }
+      ]
+    },
+    {
+      "seconds": 60.029839857,
+      "ownRssBytes": 324841472,
+      "heapUsedBytes": 50059872,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23844,
+          "rssBytes": 1100554240
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 853993,
+          "rssBytes": 941879296
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 1678,
+          "rssBytes": 324841472
+        }
+      ]
+    },
+    {
+      "seconds": 66.69380430800001,
+      "ownRssBytes": 324866048,
+      "heapUsedBytes": 23740976,
+      "pending": 0,
+      "processes": [
+        {
+          "pid": 1168317,
+          "category": "nextjs",
+          "cpuTicks": 23875,
+          "rssBytes": 1104310272
+        },
+        {
+          "pid": 1191040,
+          "category": "whisper",
+          "cpuTicks": 855594,
+          "rssBytes": 941879296
+        },
+        {
+          "pid": 1431887,
+          "category": "evaluator",
+          "cpuTicks": 1798,
+          "rssBytes": 324866048
+        }
+      ]
+    }
+  ],
+  "limits": [
+    "Node capture/worker wrapper replaces browser hardware path",
+    "No acoustic crosstalk or smartphone browser processing",
+    "CPU ticks are raw Linux counters; UI/browser CPU is not measured",
+    "Fixed neutral synthetic sentences; not natural ACP dialogue quality"
+  ]
+}

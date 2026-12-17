@@ -1,0 +1,13 @@
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const entry = fileURLToPath(import.meta.resolve('@shiguredo/rnnoise-wasm'));
+const target = join(root, 'public/vendor/rnnoise');
+await mkdir(target, { recursive: true });
+await copyFile(entry, join(target, 'rnnoise.js'));
+await copyFile(join(dirname(entry), '../LICENSE'), join(target, 'LICENSE-APACHE-2.0.txt'));
+await copyFile(join(root, 'licenses/rnnoise-COPYING.txt'), join(target, 'RNNOISE-COPYING.txt'));
+const pkg = JSON.parse(await readFile(join(dirname(entry), '../package.json'), 'utf8'));
+await writeFile(join(target, 'version.json'), JSON.stringify({ package: pkg.name, version: pkg.version }) + '\n');
+console.log(`Prepared local RNNoise ${pkg.version}`);

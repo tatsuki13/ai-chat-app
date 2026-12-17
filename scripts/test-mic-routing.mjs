@@ -11,7 +11,7 @@ function pcFixture({ rejectActivation = false } = {}) {
   const created = { id: "new-session", participant_code: "NEW", ended_at: null };
   const activated = [], statuses = [];
   const g = {
-    microphoneModeRef: { current: "smartphone" },
+    stereoInputRef: { current: null }, microphoneModeRef: { current: "smartphone" },
     busyAction: null, sessionRef: { current: old }, window: { confirm: () => true, localStorage: { setItem() {} } },
     STORAGE_KEY: "session", router: { replace() {} },
     stopVoiceAudioInput() {}, createOpeningPrompt: () => ({}), setPromptPanel() {},

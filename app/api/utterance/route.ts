@@ -20,6 +20,10 @@ export async function POST(request: Request) {
     const rawSpeaker = requiredString(body.speaker);
     const speaker = normalizeSpeaker(rawSpeaker);
     const text = requiredString(body.text);
+    const clientUtteranceId = optionalString(body.clientUtteranceId);
+    if (clientUtteranceId && (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientUtteranceId) || body.source !== "local_voice")) {
+      return NextResponse.json({ error: "Invalid local utterance ID" }, { status: 400 });
+    }
     const requestedAt = new Date();
     const source = normalizeUtteranceSource(
       body.source,
@@ -63,9 +67,19 @@ export async function POST(request: Request) {
     });
 
     const utterance = await withConversationLock(sessionId, async tx => {
+      if (clientUtteranceId) {
+        const existing = await tx.sessionUtterance.findUnique({ where: { id: clientUtteranceId } });
+        if (existing) {
+          if (existing.sessionId !== sessionId || existing.speaker !== speaker || existing.text !== text) {
+            throw new ConversationWriteError("発話IDが既存の発話と一致しません。", 409);
+          }
+          return existing;
+        }
+      }
       await assertConversationOpen(tx, sessionId);
       return tx.sessionUtterance.create({
         data: {
+          ...(clientUtteranceId ? { id: clientUtteranceId } : {}),
           sessionId,
           participantCode: session.participantCode,
           speaker,

@@ -16,6 +16,10 @@ export async function POST(request: Request) {
     const rawSpeaker = requiredString(formData.get("speaker"));
     const speaker = normalizeConversationSpeaker(rawSpeaker);
     const audio = formData.get("audio");
+    const profile = requiredString(formData.get("recognitionProfile")) || 'default';
+    if (profile !== 'default' && profile !== 'stereo-context') {
+      return NextResponse.json({ error: "文字起こし設定が不正です。" }, { status: 400 });
+    }
     if (!["elder", "caregiver"].includes(rawSpeaker) || !(audio instanceof File)) {
       return NextResponse.json({ error: "speaker and audio are required" }, { status: 400 });
     }
@@ -24,7 +28,7 @@ export async function POST(request: Request) {
     }
     if (audio.size < 512) return NextResponse.json({ skipped: true, speaker, transcript: "" });
 
-    const result = await transcribeLocalWav(audio, request.signal, MAX_AUDIO_BYTES);
+    const result = await transcribeLocalWav(audio, request.signal, MAX_AUDIO_BYTES, profile);
     return NextResponse.json({
       speaker, transcript: result.text, skipped: !result.text,
       provider: result.provider, model: result.model,
