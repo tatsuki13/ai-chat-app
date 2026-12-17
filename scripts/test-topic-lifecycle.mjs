@@ -107,7 +107,7 @@ test("a stale topic response restores the saved topic without advancing or readi
   assert.equal(statuses.at(-1), "現在のテーマに更新しました");
 });
 
-function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true, microphoneMode = "smartphone", pcReady = true } = {}) {
+function startFixture({ sameParticipant = false, rejectCreate = false, micReady = true, microphoneMode = "smartphone", pcReady = true, stereoReady = true } = {}) {
   const clock = timer(); clock.reset(3);
   const old = { ...sessionAt(3), dialogue_started_at: null };
   const created = { ...sessionAt(0), id: "new-session", participant_code: "NEW", dialogue_started_at: null };
@@ -115,6 +115,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
   const spoken = [], prompts = [], activated = [], started = [], createdCodes = [];
   const g = {
     console: { warn() {} }, DISCUSSION_TOPICS, getSessionTopicIndex, restoreSessionTimer,
+    stereoInputRef: { current: null },
     MICROPHONE_MODE_STORAGE_KEY: "mic-mode", microphoneModeRef: { current: microphoneMode },
     busyAction: null, dialogueStarted: false, idDraft: sameParticipant ? "OLD" : "NEW",
     currentTopic: DISCUSSION_TOPICS[3], sessionRef: { current: old }, utterancesRef: { current: [{ id: "old-log" }] },
@@ -129,6 +130,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
     publishTimerSnapshot() {},
     async startSession(code) { createdCodes.push(code); if (rejectCreate) throw new Error("duplicate ID"); return created; },
     async deactivateFixedRemoteMics() { g.deactivated = true; },
+    async prepareSessionStereoInput() { g.stereoChecked = true; return stereoReady; },
     async startVoiceAudioInput() { g.pcChecked = true; return pcReady; },
     async activateFixedRemoteMics(id) { activated.push(id); return { roles: {} }; },
     async waitForFixedRemoteMicsReady() { return { ok: micReady, status: { roles: {} } }; },
@@ -139,7 +141,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
     setUtterances(value) { g.utterances = value; },
     showTemporaryErrorPrompt(value) { g.error = value; },
   };
-  for (const name of ["setSession", "setLiveTranscripts", "setUtteranceTotal", "setDraft", "setDeveloperSlotStates", "setDeveloperSlotControl", "setDeveloperSlotClassificationDebug", "setDeveloperSlotError", "setAiProcessingStatus", "setRemoteMicStatuses", "setRemoteMicControlNotice", "setTimerGeneration", "setTimerState", "setRetryableSpokenContent", "setRetryingSpeech", "setTopicTimerSource", "setDecisionPromptShownByTopic", "setMaxTimePromptShownByTopic", "setOverallEndPromptShown", "setTransitionProposal", "setProposalCooldownUntil", "setCompletionState", "setCompletionError", "setFinalMinutes", "setBusyAction", "setStatusText", "setRemoteMicConnecting", "setRemoteMicSessionMatches", "setIdError", "setIsEditingId", "setIdDraft"]) {
+  for (const name of ["setStereoMeter", "setStereoInfo", "setStereoPaused", "setStereoListening", "setStereoPending", "setStereoError", "setSession", "setLiveTranscripts", "setUtteranceTotal", "setDraft", "setDeveloperSlotStates", "setDeveloperSlotControl", "setDeveloperSlotClassificationDebug", "setDeveloperSlotError", "setAiProcessingStatus", "setRemoteMicStatuses", "setRemoteMicControlNotice", "setTimerGeneration", "setTimerState", "setRetryableSpokenContent", "setRetryingSpeech", "setTopicTimerSource", "setDecisionPromptShownByTopic", "setMaxTimePromptShownByTopic", "setOverallEndPromptShown", "setTransitionProposal", "setProposalCooldownUntil", "setCompletionState", "setCompletionError", "setFinalMinutes", "setBusyAction", "setStatusText", "setRemoteMicConnecting", "setRemoteMicSessionMatches", "setIdError", "setIsEditingId", "setIdDraft"]) {
     g[name] = value => { g[name.slice(3)] = value; };
   }
   componentFunctions(page, ["applyFreshSession", "resetTopicTiming", "handleStartDialogue", "startTopicTimer", "restoreTopicTiming"], g);
@@ -390,5 +392,18 @@ for (const scenario of ["external-advance", "late-old-response", "transition-in-
       assert.deepEqual(restored, [1]);
       assert.equal(g.sessionRef.current, newer);
     } else assert.equal(applied.length, 0, "an obsolete poll must not overwrite the current session");
+  });
+}
+
+for (const ready of [true, false]) {
+  test(`stereo start checks 2ch/local recognition and ${ready ? 'starts without smartphones or PC capture' : 'blocks dialogue on failure'}`, async () => {
+    const f = startFixture({ microphoneMode: "stereo", micReady: false, stereoReady: ready });
+    await f.g.handleStartDialogue();
+    assert.equal(f.g.deactivated, true); assert.equal(f.g.stereoChecked, true);
+    assert.equal(f.g.pcChecked, undefined); assert.deepEqual(f.activated, []);
+    assert.deepEqual(f.started, ready ? ["new-session"] : []);
+    assert.deepEqual(f.spoken, ready ? [DISCUSSION_TOPICS[0].id] : []);
+    assert.equal(f.clock.snapshot().started, ready);
+    if (ready) assert.equal(f.storage.get("mic-mode:new-session"), "stereo");
   });
 }

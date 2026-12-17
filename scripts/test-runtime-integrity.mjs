@@ -21,7 +21,7 @@ test("completed minutes navigate immediately without optional developer informat
   const g = { crypto: globalThis.crypto, session: { id: "s" }, completionState: "active", currentTopic: { id: "t", slot_name: "t", title: "t" },
     stopVoiceAudioInput() {}, setCompletionState() {}, setBusyAction() {}, setCompletionError() {}, setStatusText() {},
     withPersistedConversation: async (id, run) => run(), postJson: async () => ({ session: { id: "s" }, final_minutes: { id: "m" } }),
-    setSession() {}, setFinalMinutes() {}, dialogueTimerRef: { current: { setRunning() {} } }, publishTimerSnapshot() {},
+    stereoInputRef: { current: null }, setStereoInfo() {}, setStereoListening() {}, setSession() {}, setFinalMinutes() {}, dialogueTimerRef: { current: { setRunning() {} } }, publishTimerSnapshot() {},
     refreshDeveloperSlotStates: () => new Promise(() => {}), router: { push: path => navigations.push(path) }, TranscriptDrainError: class extends Error {} };
   componentFunctions(page, ["completeSession"], g);
   await g.completeSession();
@@ -34,7 +34,7 @@ for (const stage of ["release", "resume", "log"]) {
     const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
       sessionRef: { current: { id: "old" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
       setRetryableSpokenContent() {}, setPlaybackControlValue(v) { g.activePlaybackControlRef.current = v; }, setPlaybackPhase() {},
-      endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
+      microphoneModeRef: { current: "smartphone" }, endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
       updateAiSpeechState: async ({ action }) => { if (stage === "release" && action === "end") { waiting = true; await gate.promise; } return { state: { revision: 1 } }; },
       getAiSpeechStateRevision: data => data.state.revision, getConnectedRemoteMicRoles: () => ["elder"],
       waitForRemoteMicCaptureState: async ({ captureState }) => { if (stage === "resume" && captureState === "listening") { waiting = true; await gate.promise; } return { ok: true }; },

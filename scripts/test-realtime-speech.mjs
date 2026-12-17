@@ -187,7 +187,7 @@ for (const fail of [false, true]) {
     const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
       sessionRef: { current: { id: "s" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
       setRetryableSpokenContent() {}, setPlaybackControlValue(value) { g.activePlaybackControlRef.current = value; }, setPlaybackPhase() {},
-      endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
+      microphoneModeRef: { current: "smartphone" }, endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
       updateAiSpeechState: async body => { actions.push(body.action); return { state: { revision: 1 } }; },
       getAiSpeechStateRevision: data => data.state.revision, getConnectedRemoteMicRoles: () => ["elder", "caregiver"],
       waitForRemoteMicCaptureState: async ({ captureState }) => { phases.push(captureState); return { ok: true }; },
@@ -206,7 +206,7 @@ test("cancellation while the start request is pending also releases its late mic
   const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
     sessionRef: { current: { id: "s" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
     setRetryableSpokenContent() {}, setPlaybackControlValue() {}, setPlaybackPhase() {},
-    endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
+    microphoneModeRef: { current: "smartphone" }, endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
     updateAiSpeechState: async body => {
       actions.push(body.action);
       if (body.action === "start") { await tick(); g.aiSpeechPlaybackRef.current = { playbackId: "newer" }; }

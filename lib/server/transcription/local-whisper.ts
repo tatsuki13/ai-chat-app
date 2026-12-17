@@ -45,11 +45,13 @@ function requireLocalVad(modelPath: string) {
 let activeRequests = 0;
 const MAX_LOCAL_REQUESTS = 4;
 
-export async function transcribeLocalWav(audio: File, signal?: AbortSignal, maxAudioBytes = 400_000) {
+export type LocalRecognitionProfile = 'default' | 'stereo-context';
+
+export async function transcribeLocalWav(audio: File, signal?: AbortSignal, maxAudioBytes = 400_000, profile: LocalRecognitionProfile = 'default') {
   const config = getLocalWhisperConfig();
   requireLocalVad(config.vadModelPath);
   await validateLocalWav(audio, maxAudioBytes);
-  if (!hasAudibleSpeechCandidate(await audio.arrayBuffer())) return { text: "", model: config.model, provider: config.provider };
+  if (!hasAudibleSpeechCandidate(await audio.arrayBuffer(), profile === 'stereo-context' ? 0.002 : 0.008)) return { text: "", model: config.model, provider: config.provider };
   if (activeRequests >= MAX_LOCAL_REQUESTS) throw new LocalTranscriptionError("文字起こしの処理待ちです。", 429);
   activeRequests++;
   try {
@@ -59,7 +61,12 @@ export async function transcribeLocalWav(audio: File, signal?: AbortSignal, maxA
     form.append("response_format", "verbose_json");
     form.append("no_language_probabilities", "true");
     form.append("token_timestamps", "false");
-    form.append("vad", "true");
+    // Stereo capture already segments speech. Avoid splitting it again at every short pause.
+    form.append("vad", profile === 'stereo-context' ? "false" : "true");
+    if (profile === 'stereo-context') {
+      form.append("beam_size", "5");
+      form.append("best_of", "5");
+    }
     form.append("vad_threshold", "0.6");
     form.append("vad_min_speech_duration_ms", "120");
     form.append("vad_min_silence_duration_ms", "200");

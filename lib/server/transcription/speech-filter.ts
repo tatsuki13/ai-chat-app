@@ -42,7 +42,7 @@ export function selectSpeechTranscript(response: unknown): string {
 }
 
 /** Cheap preflight: silence, DC offsets and isolated clicks never reach the recognizer. */
-export function hasAudibleSpeechCandidate(wav: ArrayBuffer): boolean {
+export function hasAudibleSpeechCandidate(wav: ArrayBuffer, minimumRms = 0.008): boolean {
   const view = new DataView(wav);
   let activeFrames = 0;
   const samples = (wav.byteLength - 44) / 2;
@@ -54,7 +54,7 @@ export function hasAudibleSpeechCandidate(wav: ArrayBuffer): boolean {
       sum += value; squares += value * value;
     }
     const variance = Math.max(0, squares / length - (sum / length) ** 2);
-    if (variance >= 0.008 ** 2 && ++activeFrames >= 4) return true;
+    if (variance >= minimumRms ** 2 && ++activeFrames >= 4) return true;
   }
   return false;
 }
