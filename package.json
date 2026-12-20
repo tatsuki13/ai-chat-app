@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "test:theme-minutes": "node --test scripts/test-theme-minutes.mjs",
+    "test:shared-dialogue": "node --test scripts/test-shared-dialogue.mjs",
     "dev": "next dev",
     "dev:all": "node scripts/start-system.mjs dev",
     "start:all": "node scripts/start-system.mjs start",
@@ -58,15 +59,17 @@
     "@next/env": "16.2.4",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
+    "@shiguredo/rnnoise-wasm": "2025.1.5",
     "next": "16.2.4",
     "openai": "^6.42.0",
     "pg": "^8.21.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "ws": "^8.23.1",
-    "@shiguredo/rnnoise-wasm": "2025.1.5"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.4.1",
+    "@electric-sql/pglite-socket": "0.1.1",
     "@tailwindcss/postcss": "^4.3.1",
     "@types/node": "^20",
     "@types/react": "^19",

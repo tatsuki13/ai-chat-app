@@ -24,6 +24,7 @@ model Session {
   aiPolicyVersion         String?                  @map("ai_policy_version")
   finalMinutes            FinalMinute[]
   minuteParts             MinutePart[]
+  sharedDialogueVersions  SharedDialogueVersion[]
   aiInterventionLogs      AIInterventionLog[]
   aiActionEvents          AIActionEvent[]
   aiProcessingState       AIProcessingState?
@@ -159,6 +160,76 @@ model MinutePart {
   @@unique([sessionId, inputVersion, partId])
   @@index([sessionId, updatedAt])
   @@map("minute_parts")
+}
+
+model SharedDialogueVersion {
+  id                          String   @id @default(cuid())
+  sessionId                   String   @map("session_id")
+  revision                    Int
+  basedOnRevision             Int      @map("based_on_revision")
+  inputKey                    String   @map("input_key")
+  sourceFingerprint           String   @map("source_fingerprint")
+  sourceSnapshot              Json     @map("source_snapshot")
+  sourceCount                 Int      @map("source_count")
+  processedThroughUtteranceId  String?  @map("processed_through_utterance_id")
+  analysisConfig              Json     @map("analysis_config")
+  createdAt                   DateTime @default(now()) @map("created_at")
+  session                     Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  informationRevisions        SharedInformationRevision[]
+
+  @@unique([id, sessionId])
+  @@unique([sessionId, revision])
+  @@unique([sessionId, inputKey])
+  @@map("shared_dialogue_versions")
+}
+
+model SharedInformationRevision {
+  id                  String   @id @default(cuid())
+  sessionId           String   @map("session_id")
+  versionId           String   @map("version_id")
+  informationId       String   @map("information_id")
+  revision            Int
+  content             String
+  subjectSpeaker      String   @map("subject_speaker")
+  relationType        String   @map("relation_type")
+  previousRevisionId  String?  @map("previous_revision_id")
+  createdAt           DateTime @default(now()) @map("created_at")
+  version             SharedDialogueVersion @relation(fields: [versionId, sessionId], references: [id, sessionId], onDelete: Cascade)
+  previousRevision    SharedInformationRevision? @relation("SharedInformationHistory", fields: [previousRevisionId, sessionId, informationId], references: [id, sessionId, informationId], onDelete: NoAction, onUpdate: NoAction)
+  nextRevisions       SharedInformationRevision[] @relation("SharedInformationHistory")
+  evidencePairs       SharedEvidencePair[]
+  slotAssignments     SharedSlotAssignment[]
+
+  @@unique([id, sessionId, informationId])
+  @@unique([sessionId, informationId, revision])
+  @@index([sessionId, versionId])
+  @@map("shared_information_revisions")
+}
+
+model SharedEvidencePair {
+  id                    String @id @default(cuid())
+  informationRevisionId String @map("information_revision_id")
+  ordinal               Int
+  contextUtteranceIds   Json   @map("context_utterance_ids")
+  evidenceUtteranceIds  Json   @map("evidence_utterance_ids")
+  startUtteranceId      String @map("start_utterance_id")
+  endUtteranceId        String @map("end_utterance_id")
+  informationRevision   SharedInformationRevision @relation(fields: [informationRevisionId], references: [id], onDelete: Cascade)
+
+  @@unique([informationRevisionId, ordinal])
+  @@map("shared_evidence_pairs")
+}
+
+model SharedSlotAssignment {
+  id                    String @id @default(cuid())
+  informationRevisionId String @map("information_revision_id")
+  mainSlotId            String @map("main_slot_id")
+  subSlotId             String @map("sub_slot_id")
+  informationRevision   SharedInformationRevision @relation(fields: [informationRevisionId], references: [id], onDelete: Cascade)
+
+  @@unique([informationRevisionId, mainSlotId, subSlotId])
+  @@index([mainSlotId, subSlotId])
+  @@map("shared_slot_assignments")
 }
 
 model AIInterventionLog {
