@@ -50,6 +50,9 @@ for (const [profile, expected, think] of [
     assert.equal(options.env.DB_PROVIDER, "local"); assert.equal(options.env.DB_LOCAL_ONLY, "1");
     assert.equal(options.env.LLM_LOCAL_ONLY, "1"); assert.equal(options.env.OPENAI_API_KEY, "");
     assert.equal(options.env.OLLAMA_DIALOGUE_MODEL, expected); assert.equal(options.env.OLLAMA_MINUTES_MODEL, expected);
+    assert.equal(options.env.ACP_OLLAMA_MAX_CONCURRENCY, "1");
+    assert.equal(options.env.OLLAMA_DIALOGUE_NUM_CTX, options.env.OLLAMA_MINUTES_NUM_CTX);
+    assert.equal(options.env.OLLAMA_MINUTES_KEEP_ALIVE, "5m");
     assert.equal(options.env.OLLAMA_DIALOGUE_THINK, think ?? "high");
     assert.equal(options.env.OLLAMA_MINUTES_THINK, think ?? "low");
     assert.equal(options.env.ACP_OLLAMA_DIALOGUE_DIGEST, "installed-dialogue-digest");
@@ -79,6 +82,22 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 test("missing or unavailable local models stop before starting any service", async t => {
   const f = fixture(t, { failModel: true });
   await assert.rejects(f.run("gemma26"), /model unavailable/); assert.equal(f.spawned.length, 0);
+});
+
+test("parallel mode and explicit per-purpose runtime settings survive the launcher", async t => {
+  const f = fixture(t);
+  Object.assign(process.env, { ACP_OLLAMA_MAX_CONCURRENCY: "2", OLLAMA_MINUTES_NUM_CTX: "16384", OLLAMA_MINUTES_KEEP_ALIVE: "0" });
+  const pending = f.run("gemma26"); await tick();
+  assert.equal(f.spawned[0][2].env.ACP_OLLAMA_MAX_CONCURRENCY, "2");
+  assert.equal(f.spawned[0][2].env.OLLAMA_MINUTES_NUM_CTX, "16384");
+  assert.equal(f.spawned[0][2].env.OLLAMA_MINUTES_KEEP_ALIVE, "0");
+  f.child.emit("exit", 0); await pending;
+});
+
+test("unsupported concurrency stops before model inspection or service startup", async t => {
+  const f = fixture(t); process.env.ACP_OLLAMA_MAX_CONCURRENCY = "3";
+  await assert.rejects(f.run("gemma26"), /must be 1 or 2/);
+  assert.deepEqual(f.order, ["environment"]); assert.equal(f.spawned.length, 0);
 });
 
 test("other model profiles are rejected before starting services", async t => {

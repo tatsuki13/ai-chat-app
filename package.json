@@ -8,6 +8,7 @@
     "test:shared-extraction": "node --test scripts/test-shared-extraction.mjs",
     "test:shared-background": "node --test scripts/test-shared-background.mjs",
     "test:shared-memory": "node --test scripts/test-shared-memory.mjs",
+    "test:inference-queue": "node --test scripts/test-inference-queue.mjs",
     "dev": "next dev",
     "dev:all": "node scripts/start-system.mjs dev",
     "start:all": "node scripts/start-system.mjs start",

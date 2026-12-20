@@ -1,5 +1,9 @@
 # localブランチのGemma26構成
 
+統合版プレACP開発では、`ACP_SHARED_CONTEXT=1` で共有文脈方式、`ACP_OLLAMA_MAX_CONCURRENCY=1|2` でアプリの要求枠を選べる。既定は従来文脈・直列。共有方式は追加マイグレーションが必要。
+議事録用モデルの既定保持時間は5分、コンテキスト容量は質問用と同じ値。明示した設定は維持する。Ollama側の2並列と実機性能は別途確認する。
+詳細は `preacp-local-llm-development-plan-v3.md` と `preacp-phase4-report.md`、`preacp-phase5-report.md` を参照。
+
 ## 起動
 
 ```sh
