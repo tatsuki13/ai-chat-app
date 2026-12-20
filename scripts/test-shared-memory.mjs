@@ -141,6 +141,12 @@ test("theme minutes persist the shared version and individual paired context wit
   assert.equal(generated.json.shared_dialogue.history[0].evidencePairs[0].evidence[0].text, "庭の手入れです。");
   assert.match(generated.markdown, /水やりでは周囲の手助けを希望している/);
   assert.equal(calls.length, 7); assert.equal(await database.prisma.minutePart.count(), 7);
+  const questionOnlyChange = context(shared);
+  questionOnlyChange.slotStates[0].summary = "質問のためだけの補助状態が変わった";
+  questionOnlyChange.subSlotStates = acp.createEmptySubSlotStates();
+  const reused = await load("lib/ai/final-minutes.ts").generateFinalMinutes(questionOnlyChange);
+  assert.equal(reused.json.acp_minutes_generation.inputVersion, generated.json.acp_minutes_generation.inputVersion);
+  assert.equal(calls.length, 7);
   assert.deepEqual((await database.db.query(`SELECT * FROM slot_states UNION ALL SELECT * FROM slot_sub_states ORDER BY id`)).rows, before.rows);
 });
 

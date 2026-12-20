@@ -225,15 +225,17 @@ test("daemon capacity errors latch serial mode without retrying the failed reque
 });
 
 test("a timeout while two requests are active switches later work to serial", { timeout: 3000 }, async t => {
-  const started = deferred(); let chats = 0;
-  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2", OLLAMA_DIALOGUE_TIMEOUT_MS: "30" }, async path => {
+  const started = [deferred(), deferred()], release = deferred(), controller = new AbortController(); let chats = 0;
+  t.mock.method(AbortSignal, "timeout", () => controller.signal);
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2" }, async path => {
     if (path !== "/api/chat") return;
-    chats++; started.resolve(); await delay(60);
+    started[chats++]?.resolve(); await release.promise;
   });
   const background = assert.rejects(f.generate("slot_classification", json), { code: "timeout" });
-  await started.promise;
-  await assert.rejects(f.generate("question", json), { code: "timeout" });
-  await background; await delay(70);
+  await started[0].promise;
+  const question = assert.rejects(f.generate("question", json), { code: "timeout" });
+  await started[1].promise;
+  controller.abort(); await Promise.all([background, question]); release.resolve();
   assert.equal(chats, 2);
   assert.equal(f.llm.getOllamaInferenceState().serialFallbackReason, "concurrent_timeout");
   assert.equal(f.llm.getOllamaInferenceState().effectiveLimit, 1);

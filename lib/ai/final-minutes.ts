@@ -51,8 +51,10 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
   const configuration = describeLlmConfiguration();
   const inputVersion = createHash("sha256").update(JSON.stringify({
     promptVersion: PROMPT_VERSION, input, utterances: context.utterances,
-    slots: context.slotStates.map(({ updated_at: _time, ...state }) => state),
-    subSlots: (context.subSlotStates ?? []).map(({ updatedAt: _time, ...state }) => state),
+    ...(!context.sharedDialogue ? {
+      slots: context.slotStates.map(({ updated_at: _time, ...state }) => state),
+      subSlots: (context.subSlotStates ?? []).map(({ updatedAt: _time, ...state }) => state),
+    } : {}),
     model: configuration.minutes, localOnly: configuration.localOnly,
     ...(context.sharedDialogue ? { sharedDialogue: context.sharedDialogue } : {}),
   })).digest("hex");

@@ -9,6 +9,8 @@
     "test:shared-background": "node --test scripts/test-shared-background.mjs",
     "test:shared-memory": "node --test scripts/test-shared-memory.mjs",
     "test:inference-queue": "node --test scripts/test-inference-queue.mjs",
+    "evaluate:preacp": "node scripts/evaluate-preacp.mjs",
+    "test:preacp-evaluation": "node --test scripts/test-preacp-evaluation.mjs",
     "dev": "next dev",
     "dev:all": "node scripts/start-system.mjs dev",
     "start:all": "node scripts/start-system.mjs start",
