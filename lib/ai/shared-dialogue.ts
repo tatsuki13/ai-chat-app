@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { getSubSlotDefinitions } from "../acp-mvp";
+import { getSubSlotDefinitions, DISCUSSION_TOPICS } from "../acp-mvp";
 
 export type DialogueSource = {
   id: string;
@@ -32,6 +32,28 @@ export type SharedInformationInput = {
 
 export class SharedDialogueError extends Error {
   constructor(public readonly code: string) { super(code); this.name = "SharedDialogueError"; }
+}
+
+// Lossless factoring of repeated definition text keeps all six themes within a smaller prompt.
+export function buildSharedSlotCatalog() {
+  const fields = ["description", "completeCriteria", "partialCriteria", "exclusionCriteria"] as const;
+  const templates: string[] = [];
+  const topics = DISCUSSION_TOPICS.map(topic => ({ id: topic.id, title: topic.title }));
+  const slots = getSubSlotDefinitions().map(definition => {
+    const title = topics.find(topic => topic.id === definition.mainSlotId)!.title;
+    return { id: definition.id, mainSlotId: definition.mainSlotId, label: definition.label,
+      completionRule: definition.completionRule,
+      templates: fields.map(field => {
+        const value = definition[field];
+        if (value === undefined) return null;
+        const template = value.split(definition.label).join("{項目}").split(title).join("{テーマ}");
+        let index = templates.indexOf(template);
+        if (index < 0) { index = templates.length; templates.push(template); }
+        return index;
+      }),
+    };
+  });
+  return { topics, fields, templates, slots };
 }
 
 export function sharedInputFingerprint(value: unknown) {

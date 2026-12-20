@@ -1,0 +1,172 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { tsLoader } from "./test-helpers/load-ts.mjs";
+import { sharedDialogueDatabase } from "./test-helpers/shared-dialogue-db.mjs";
+
+const real = tsLoader();
+const provider = real("lib/ai/provider.ts");
+const acp = real("lib/acp-mvp.ts");
+const definitions = acp.getSubSlotDefinitions();
+const slot = theme => ({ mainSlotId: theme, subSlotId: definitions.find(item => item.mainSlotId === theme).id });
+const sources = ["何を続けたいですか。", "庭の手入れです。", "それが大切な理由は何ですか。", "気持ちが落ち着くからです。"]
+  .map((text, index) => ({ id: `u${index + 1}`, ordinal: index, text, speaker: index % 2 ? "elder" : "caregiver",
+    topicId: "current_life_values", topicIndex: 0, startMs: null, endMs: null,
+    createdAt: `2026-01-01T00:00:0${index + 1}.000Z`, updatedAt: `2026-01-01T00:00:0${index + 1}.000Z` }));
+const pair = (context = "u1", evidence = "u2") => ({ contextUtteranceIds: [context], evidenceUtteranceIds: [evidence],
+  startUtteranceId: context, endUtteranceId: evidence });
+const information = () => ({ content: "庭の手入れを落ち着いて過ごすための楽しみにしている。",
+  subjectSpeaker: "elder", relationType: "initial", previousRevisionId: null,
+  slotAssignments: [slot("current_life_values"), slot("future_life_continuity")],
+  evidencePairs: [pair(), pair("u3", "u4")] });
+const result = () => ({ information: [information()], unmatchedUtteranceIds: [] });
+const input = () => ({ sources: structuredClone(sources), targetUtteranceIds: sources.map(source => source.id) });
+const code = expected => error => error?.code === expected;
+
+function fixture(response = result()) {
+  const calls = [], logs = [];
+  let reply = response, failure;
+  const load = tsLoader({ "lib/ai/provider.ts": { ...provider,
+    logLlmValidation: (...args) => logs.push(args),
+    generateLlm: async request => {
+      calls.push(request); if (failure) throw failure;
+      return { content: typeof reply === "string" ? reply : JSON.stringify(reply), provider: "ollama", callId: "test-call" };
+    },
+  } });
+  return { calls, logs, run: load("lib/ai/shared-dialogue-extraction.ts").extractSharedDialogueInformation,
+    reply(value) { reply = value; }, fail(error) { failure = error; } };
+}
+
+test("classifies one fact into all six existing themes without flattening context/evidence pairs", async () => {
+  const response = result(); response.information[0].slotAssignments = acp.DISCUSSION_TOPICS.map(topic => slot(topic.id));
+  const f = fixture(response); const captured = input(); const before = structuredClone(captured);
+  const extracted = await f.run(captured);
+  assert.equal(extracted.information[0].slotAssignments.length, 6);
+  assert.deepEqual(extracted.information[0].evidencePairs, [pair(), pair("u3", "u4")]);
+  assert.equal(extracted.information[0].subjectSpeaker, "elder");
+  assert.deepEqual(captured, before);
+  const sent = JSON.parse(f.calls[0].messages[1].content);
+  assert.equal(sent.slotCatalog.slots.length, definitions.length);
+  assert.equal(f.calls[0].operation, "slot_classification");
+  assert.doesNotMatch(JSON.stringify(extracted), /completion|canAskAgain|isDeferred/);
+});
+
+test("compact catalog reproduces every existing definition and completion rule without changing its meaning", () => {
+  const { buildSharedSlotCatalog } = real("lib/ai/shared-dialogue.ts");
+  const catalog = buildSharedSlotCatalog();
+  for (const slot of catalog.slots) {
+    const original = definitions.find(item => item.id === slot.id && item.mainSlotId === slot.mainSlotId);
+    const title = catalog.topics.find(topic => topic.id === slot.mainSlotId).title;
+    const restored = Object.fromEntries(catalog.fields.map((field, index) => [field, slot.templates[index] === null ? undefined
+      : catalog.templates[slot.templates[index]].split("{項目}").join(slot.label).split("{テーマ}").join(title)]));
+    for (const field of catalog.fields) assert.equal(restored[field], original[field]);
+    assert.deepEqual(slot.completionRule, original.completionRule);
+  }
+  assert.ok(JSON.stringify(catalog).length < JSON.stringify(definitions).length);
+});
+
+test("supports supplement, correction, changed intention and unresolved contradiction by explicit prior ID", async () => {
+  const f = fixture();
+  for (const relationType of ["supplements", "corrects", "changes", "unresolved"]) {
+    const response = result(); Object.assign(response.information[0], { relationType, previousRevisionId: "current-information-revision" });
+    f.reply(response);
+    const extracted = await f.run({ ...input(), existingInformation: [{ id: "current-information-revision",
+      content: "以前の考え", subjectSpeaker: "elder", relationType: "initial", slotAssignments: [slot("current_life_values")] }] });
+    assert.equal(extracted.information[0].relationType, relationType);
+    assert.equal(extracted.information[0].previousRevisionId, "current-information-revision");
+  }
+});
+
+test("allows no new facts when all target speech is explicitly unmatched", async () => {
+  const f = fixture({ information: [], unmatchedUtteranceIds: sources.map(source => source.id) });
+  assert.deepEqual((await f.run(input())).information, []);
+});
+
+test("rejects incomplete coverage, overlap and duplicated unmatched IDs instead of silently advancing", async () => {
+  const f = fixture();
+  for (const response of [
+    { information: [], unmatchedUtteranceIds: ["u1"] },
+    { ...result(), unmatchedUtteranceIds: ["u1"] },
+    { information: [], unmatchedUtteranceIds: ["u1", "u2", "u3", "u4", "u4"] },
+  ]) {
+    f.reply(response); await assert.rejects(f.run(input()), code("shared_extraction_incomplete_coverage"));
+  }
+});
+
+test("rejects nonexistent IDs, invented fields, wrong slot tuples and reversed ranges", async () => {
+  const f = fixture();
+  const cases = [
+    response => { response.information[0].evidencePairs[0].evidenceUtteranceIds = ["another-session-utterance"]; },
+    response => { response.information[0].completion = "complete"; },
+    response => { response.information[0].slotAssignments = [{ ...slot("selfhood"), mainSlotId: "care_support" }]; },
+    response => { response.information[0].evidencePairs[0].startUtteranceId = "u4"; },
+    response => { response.information[0].previousRevisionId = "not-current"; response.information[0].relationType = "corrects"; },
+  ];
+  for (const mutate of cases) {
+    const response = result(); mutate(response); f.reply(response);
+    await assert.rejects(f.run(input()), error => error.name === "SharedDialogueError");
+  }
+});
+
+test("rejects duplicate updates to a single previous revision", async () => {
+  const response = result(); Object.assign(response.information[0], { previousRevisionId: "known", relationType: "supplements" });
+  response.information.push(structuredClone(response.information[0]));
+  const f = fixture(response);
+  await assert.rejects(f.run({ ...input(), existingInformation: [{ id: "known", content: "以前の考え",
+    subjectSpeaker: "elder", relationType: "initial", slotAssignments: [slot("current_life_values")] }] }), code("shared_duplicate_revision_update"));
+});
+
+test("old context alone cannot be registered again as new information", async () => {
+  const response = result(); response.information[0].evidencePairs = [pair()]; response.unmatchedUtteranceIds = ["u3", "u4"];
+  const f = fixture(response);
+  await assert.rejects(f.run({ ...input(), targetUtteranceIds: ["u3", "u4"] }), code("shared_extraction_old_information_only"));
+});
+
+test("invalid target order or incomplete target suffix is rejected before inference", async () => {
+  const f = fixture();
+  for (const ids of [[], ["u1", "u3"], ["u3", "u2"], ["missing"], ["u1"]]) {
+    await assert.rejects(f.run({ ...input(), targetUtteranceIds: ids }), code("shared_invalid_analysis_targets"));
+  }
+  assert.equal(f.calls.length, 0);
+});
+
+test("invalid JSON and provider failures preserve no raw output in error or validation logs", async () => {
+  const f = fixture("private-participant-marker invalid json");
+  await assert.rejects(f.run(input()), code("shared_extraction_invalid_json"));
+  f.fail(new Error("private-participant-marker network error"));
+  await assert.rejects(f.run(input()), code("shared_extraction_request_failed"));
+  assert.doesNotMatch(JSON.stringify(f.logs), /private-participant-marker/);
+});
+
+test("rejects generated treatment instructions and newly invented end-of-life content", async () => {
+  const f = fixture();
+  for (const text of ["服薬の量を減らしてください。", "終末期を意識している。将来の最期を自宅で迎えたい。"] ) {
+    const response = result(); response.information[0].content = text; f.reply(response);
+    await assert.rejects(f.run(input()), code("shared_extraction_unsafe_content"));
+  }
+});
+
+test("anonymizes free text while retaining utterance IDs needed for evidence matching", async () => {
+  const f = fixture(); const captured = input();
+  captured.sources[1].text = "連絡先は090-1234-5678とprivate@example.comです。";
+  await f.run(captured);
+  const sent = f.calls[0].messages[1].content;
+  assert.doesNotMatch(sent, /090-1234-5678|private@example.com/);
+  assert.deepEqual(JSON.parse(sent).targetUtteranceIds, ["u1", "u2", "u3", "u4"]);
+});
+
+test("extracted cross-theme information can commit through the real versioned store", async () => {
+  const database = await sharedDialogueDatabase();
+  try {
+    await database.reset();
+    const captured = await database.store.captureSharedDialogueInput("s");
+    const response = result(); response.unmatchedUtteranceIds = ["u5"];
+    const f = fixture(response);
+    const extracted = await f.run({ sources: captured.sources, targetUtteranceIds: captured.sources.map(source => source.id) });
+    await database.store.saveSharedDialogueAnalysis({ ...captured,
+      analysisConfig: { promptVersion: "extraction-integration-test" }, information: extracted.information });
+    const stored = await database.store.readSharedDialogueSnapshot("s");
+    assert.equal(stored.current.length, 1); assert.equal(stored.current[0].evidencePairs.length, 2);
+    assert.equal(stored.current[0].slotAssignments.length, 2);
+    assert.equal(stored.version.processedThroughUtteranceId, "u5");
+  } finally { await database.close(); }
+});
