@@ -1,4 +1,5 @@
 import { anonymizeACPText } from "./anonymize-acp-text";
+import type { SharedDialogueMemory } from "./ai/shared-dialogue-view";
 
 export const ACP_SLOT_NAMES = [
   "今の生活で大切にしていること",
@@ -617,6 +618,9 @@ export type QuestionDecisionReason =
   | "no_useful_question" | "no_topic_utterances" | "technical_error";
 export type QuestionSlotReference = { topic_id: string; slot_id: string };
 export type QuestionPolicyMetadata = {
+  shared_context_revision?: number | null;
+  shared_context_id?: string | null;
+  shared_pending_utterance_ids?: string[];
   question_type: QuestionType | null;
   decision: "next_question" | "advance_topic" | "opening_question" | "error";
   decision_reason: QuestionDecisionReason;
@@ -672,6 +676,7 @@ export type FinalMinutesResult = {
     slots: AcpSlotState[];
     acp_minutes?: ACPMinutes;
     acp_minutes_llm_input?: ACPMinutesLLMInput;
+    shared_dialogue?: SharedDialogueMemory;
     acp_minutes_generation?: {
       mode: "theme";
       inputVersion: string;
@@ -746,6 +751,8 @@ export type ACPAspectCertainty = "明確" | "条件付き" | "迷いあり" | "�
 export type ACPAspectSpeaker = "本人" | "家族" | "その他";
 
 export type ACPAspectEvidence = {
+  isHistorical?: boolean;
+  informationRevisionId?: string;
   value: string;
   evidence?: string;
   speaker?: ACPAspectSpeaker;
@@ -2171,7 +2178,7 @@ function getAspectValues(
   return uniqueStrings(
     theme.aspects
       .filter((aspect) => idSet.has(aspect.aspect_id))
-      .flatMap((aspect) => aspect.evidence.map(formatACPAspectForMinutes)),
+      .flatMap((aspect) => aspect.evidence.filter(evidence => !evidence.isHistorical).map(formatACPAspectForMinutes)),
   );
 }
 
@@ -2417,7 +2424,7 @@ function groundedTextDebugRows(
 function normalizeGroundedTextArray(
   value: unknown,
   themeId: keyof ACPMinutes["themes"],
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null,
   fallback: GroundedMinutesText[] = [],
   options: { rejectRawCopy?: boolean; section?: "uncertainties" | "tensions" } = {},
 ) {
@@ -2433,7 +2440,7 @@ function normalizeGroundedTextArray(
 function normalizeGroundedText(
   value: unknown,
   themeId: keyof ACPMinutes["themes"],
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null,
   options: { rejectRawCopy?: boolean } = {},
 ): GroundedMinutesText | null {
   if (!value || typeof value !== "object") return null;
@@ -2445,7 +2452,7 @@ function normalizeGroundedText(
   if (evidenceIndex) {
     const validSourceUtteranceIds = sourceUtteranceIds.filter((id) => {
       const evidence = evidenceIndex.get(id);
-      if (!evidence || evidence.themeId !== themeId) return false;
+      if (!evidence || (evidence.themeId !== themeId && !evidence.themeIds?.includes(themeId))) return false;
       return evidence.speaker === "本人" || evidence.speaker === "家族";
     });
     if (validSourceUtteranceIds.length === 0) return null;
@@ -2500,13 +2507,14 @@ function hasExplicitTensionForMinutes(text: string) {
 }
 
 function buildMinutesEvidenceIndex(input: ACPMinutesLLMInput) {
-  const index = new Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }>();
+  const index = new Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }>();
   input.themes.forEach((theme) => {
     theme.aspects.forEach((aspect) => {
       aspect.evidence.forEach((evidence) => {
         if (!evidence.sourceUtteranceId) return;
         index.set(evidence.sourceUtteranceId, {
           themeId: theme.theme_id,
+          themeIds: [...new Set([...(index.get(evidence.sourceUtteranceId)?.themeIds ?? []), theme.theme_id])],
           speaker: evidence.speaker,
           text: evidence.evidence ?? evidence.value,
         });
@@ -2682,7 +2690,7 @@ function normalizeStringArray(value: unknown) {
 
 function normalizeGeneratedSummaries(
   value: unknown,
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
 ): ACPGeneratedSummary[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -2706,7 +2714,7 @@ function normalizeGeneratedSummaries(
 
 function normalizeGeneratedConnections(
   value: unknown,
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
 ): ACPGeneratedConnection[] {
   if (!Array.isArray(value)) return [];
   return value

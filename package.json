@@ -6,6 +6,8 @@
     "test:theme-minutes": "node --test scripts/test-theme-minutes.mjs",
     "test:shared-dialogue": "node --test scripts/test-shared-dialogue.mjs",
     "test:shared-extraction": "node --test scripts/test-shared-extraction.mjs",
+    "test:shared-background": "node --test scripts/test-shared-background.mjs",
+    "test:shared-memory": "node --test scripts/test-shared-memory.mjs",
     "dev": "next dev",
     "dev:all": "node scripts/start-system.mjs dev",
     "start:all": "node scripts/start-system.mjs start",

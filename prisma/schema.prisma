@@ -25,6 +25,7 @@ model Session {
   finalMinutes            FinalMinute[]
   minuteParts             MinutePart[]
   sharedDialogueVersions  SharedDialogueVersion[]
+  sharedAnalysisJob       SharedAnalysisJob?
   aiInterventionLogs      AIInterventionLog[]
   aiActionEvents          AIActionEvent[]
   aiProcessingState       AIProcessingState?
@@ -160,6 +161,20 @@ model MinutePart {
   @@unique([sessionId, inputVersion, partId])
   @@index([sessionId, updatedAt])
   @@map("minute_parts")
+}
+
+model SharedAnalysisJob {
+  sessionId           String   @id @map("session_id")
+  requestedGeneration Int      @default(1) @map("requested_generation")
+  status              String   @default("pending")
+  leaseOwner          String?  @map("lease_owner")
+  leaseExpiresAt      DateTime? @map("lease_expires_at")
+  attempts            Int      @default(0)
+  lastError           String?  @map("last_error")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+  session             Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@map("shared_analysis_jobs")
 }
 
 model SharedDialogueVersion {

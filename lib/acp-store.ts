@@ -1,6 +1,7 @@
 import { assertSessionLlmProfile, LLM_PROFILE_ACTION } from "./ai/session-profile";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
+import { sharedContextEnabled } from "./ai/shared-context-config";
 import {
   createEmptySlotStates,
   createEmptySubSlotStates,
@@ -54,9 +55,15 @@ export async function getSessionContext(sessionId: string) {
     evidence_utterance: slot.evidenceUtterance ?? "",
     updated_at: slot.updatedAt.toISOString(),
   }));
+  const sharedDialogue = sharedContextEnabled() ? await (async () => {
+    const { readSharedDialogueSnapshot } = await import("./server/shared-dialogue-store");
+    const { dialogueSourcesFromRows, sharedMemoryFromSnapshot } = await import("./ai/shared-dialogue-view");
+    return sharedMemoryFromSnapshot(await readSharedDialogueSnapshot(sessionId), dialogueSourcesFromRows(session.utterances));
+  })() : undefined;
 
   return {
     session,
+    ...(sharedDialogue ? { sharedDialogue } : {}),
     utterances: session.utterances.map((utterance) => ({
       id: utterance.id,
       speaker: normalizeConversationSpeaker(utterance.speaker),

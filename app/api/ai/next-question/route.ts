@@ -2,6 +2,7 @@ import { withLlmTrace } from "../../../../lib/ai/provider";
 import { after, NextResponse } from "next/server";
 import { generateAiQuestionForTopic } from "../../../../lib/server/ai-question";
 import { updateSlotsForTopic } from "../../../../lib/server/slot-processing";
+import { runSharedAnalysis } from "../../../../lib/server/shared-dialogue-background";
 
 export const runtime = "nodejs";
 
@@ -34,6 +35,8 @@ export async function POST(request: Request) {
     // Failures leave the cursor unchanged and can be retried by the next update/finalization.
     if (result.request_status === "completed" && !("idempotent_replay" in result && result.idempotent_replay)) {
       after(async () => {
+        try { await runSharedAnalysis(sessionId); }
+        catch { console.warn("[shared analysis pending]", { sessionId }); }
         const startedAt = Date.now();
         try {
           const classification = await withLlmTrace({ requestId, sessionId }, () => updateSlotsForTopic({

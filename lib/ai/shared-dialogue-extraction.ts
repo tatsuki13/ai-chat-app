@@ -22,6 +22,7 @@ export type SharedExtractionInput = {
   sources: DialogueSource[];
   targetUtteranceIds: string[];
   existingInformation?: KnownSharedInformation[];
+  maxInputChars?: number;
 };
 
 type Extraction = { information: SharedInformationInput[]; unmatchedUtteranceIds: string[] };
@@ -90,19 +91,23 @@ export async function extractSharedDialogueInformation(input: SharedExtractionIn
     throw new SharedDialogueError("shared_invalid_existing_information");
   }
   const schema = responseSchema(captured.sources, targets, existing.map(item => item.id));
+  const userContent = buildAnonymizedAIUserContent({
+    utterances: captured.sources, targetUtteranceIds: targets,
+    existingInformation: existing.map(item => ({ id: item.id, content: item.content,
+      subjectSpeaker: item.subjectSpeaker, relationType: item.relationType,
+      slotAssignments: item.slotAssignments, sourceStale: item.sourceStale ?? false })),
+    slotCatalog: buildSharedSlotCatalog(),
+  }, { compact: true });
+  if (captured.maxInputChars !== undefined && SYSTEM_SHARED_EXTRACTION.length + userContent.length > captured.maxInputChars) {
+    throw new SharedDialogueError("shared_analysis_input_budget_exceeded");
+  }
   let callId: string | undefined;
   try {
     const result = await generateLlm({
       operation: "slot_classification", disableRetries: true,
       messages: [
         { role: "system", content: SYSTEM_SHARED_EXTRACTION },
-        { role: "user", content: buildAnonymizedAIUserContent({
-          utterances: captured.sources, targetUtteranceIds: targets,
-          existingInformation: existing.map(item => ({ id: item.id, content: item.content,
-            subjectSpeaker: item.subjectSpeaker, relationType: item.relationType,
-            slotAssignments: item.slotAssignments, sourceStale: item.sourceStale ?? false })),
-          slotCatalog: buildSharedSlotCatalog(),
-        }) },
+        { role: "user", content: userContent },
       ],
       format: { type: "json_schema", json_schema: { name: "shared_dialogue_extraction", strict: true, schema } },
     });

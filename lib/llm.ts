@@ -1,4 +1,6 @@
 import { ollamaQuestionOutputSchema, ollamaSlotClassificationSchema } from "./ai/acp-output-formats";
+import { sharedMemoryPrompt, sharedMemorySources, type SharedDialogueMemory } from "./ai/shared-dialogue-view";
+import { sharedAnalysisSettings } from "./ai/shared-context-config";
 import { containsEndOfLifeContent, hasGeneratedTreatmentAdvice, isSafeGeneratedAcpQuestion } from "./ai/acp-output-safety";
 import {
   QUESTION_POLICY_VERSION, buildDialogueGuards, currentParticipantUtterances,
@@ -80,6 +82,7 @@ import {
 } from "./acp-mvp";
 
 type ConversationContext = {
+  sharedDialogue?: SharedDialogueMemory;
   utterances: ConversationUtterance[];
   utterancesToClassify?: ConversationUtterance[];
   slotStates: AcpSlotState[];
@@ -658,6 +661,9 @@ export async function updateSlotsAndGenerateNextQuestionAction(
   const guards = buildDialogueGuards(context.utterances, context.aiQuestionHistory ?? [], topic.id, subSlotStates);
   const candidates = selectQuestionCandidates(current, guards);
   const policy: QuestionPolicyMetadata = {
+    ...(context.sharedDialogue ? { shared_context_revision: context.sharedDialogue.version?.revision ?? null,
+      shared_context_id: context.sharedDialogue.version?.id ?? null,
+      shared_pending_utterance_ids: context.sharedDialogue.pendingUtterances.map(item => item.id!).filter(Boolean) } : {}),
     question_type: null, decision: "advance_topic", decision_reason: "question_limit_reached",
     source_type: null, candidate_slot_ids: candidates.map((item) => ({ topic_id: topic.id, slot_id: item.subSlotId })),
     selected_slot_id: null, evidence_utterance_ids: [], model_reported_reason: null,
@@ -684,9 +690,12 @@ export async function updateSlotsAndGenerateNextQuestionAction(
   const payload = classify ? fullPayload : {
     ...fullPayload,
     // Bounded recent conversation and saved evidence remain available to the question validator.
-    unprocessed_utterances: [],
+    unprocessed_utterances: (context.sharedDialogue?.pendingUtterances ?? []).map(toQuestionUtterancePayload),
     sub_slot_definitions: [],
   };
+  if (context.sharedDialogue && buildAnonymizedAIUserContent(payload).length > sharedAnalysisSettings().maxInputChars) {
+    throw new QuestionGenerationError("shared_context_input_budget_exceeded", policy);
+  }
   const ollamaSchema = ollamaQuestionOutputSchema({
     candidateIds: candidates.map(candidate => candidate.subSlotId),
     topicId: topic.id, classify,
@@ -694,6 +703,7 @@ export async function updateSlotsAndGenerateNextQuestionAction(
     evidenceIds: [...new Set([
       ...payload.unprocessed_utterances, ...payload.recent_context, ...payload.current_topic_context,
       ...payload.evidence_memory.flatMap(item => item.evidenceUtterances),
+      ...sharedMemorySources(context.sharedDialogue),
     ].map(item => item.id).filter((id): id is string => Boolean(id)))],
   });
   let lastFailure = "invalid_result";
@@ -826,6 +836,8 @@ function buildAiQuestionWithSlotUpdatesPayload(
     opening_question: currentTopic.openingQuestion,
     dialogue_guards: buildDialogueGuards(context.utterances, context.aiQuestionHistory ?? [], currentTopic.id, subSlotStates),
     evidence_memory: buildSlotBackedQuestionMemory(currentTopic.id, subSlotStates, context.utterances),
+    ...(context.sharedDialogue ? { shared_dialogue: sharedMemoryPrompt(context.sharedDialogue),
+      shared_information_rules: "共有情報は文脈理解に用いる。evidencePairsの対応ID組をsourceUtterancesの原文と照合する。historyは過去版で現在の意思と区別する。unprocessed_utterancesは最新の未処理原文であり、保存済み情報との相違や意思変更を見落とさない。質問の充足・拒否・保留・候補・回数制限は既存ルールを維持する。" } : {}),
     current_topic: {
       id: currentTopic.id,
       slot_name: currentTopic.slot_name,
@@ -934,6 +946,7 @@ function normalizeCombinedNextQuestionAction(input: {
   const suppliedIds = new Set([
     ...input.payload.unprocessed_utterances, ...input.payload.recent_context, ...input.payload.current_topic_context,
     ...input.payload.evidence_memory.flatMap((item) => item.evidenceUtterances),
+    ...sharedMemorySources(context.sharedDialogue),
   ].map((item) => item.id));
   const byId = new Map(context.utterances.map((item) => [item.id, item]));
   if (evidence.some((id) => !suppliedIds.has(id) || !byId.has(id) || !participantSpeaker(byId.get(id)!.original_speaker ?? byId.get(id)!.speaker))) throw new AiQuestionValidationError("invalid_question_evidence");
@@ -1896,7 +1909,11 @@ function hasNarrativeText(value: unknown): boolean {
 }
 
 function buildStructuredMinutesPayload(minutes: FinalMinutesResult) {
+  const themeIds = new Set(minutes.json.acp_minutes_llm_input?.themes.map(theme => theme.theme_id));
+  const shared = minutes.json.shared_dialogue;
   return {
+    ...(shared ? { shared_dialogue: sharedMemoryPrompt(shared, themeIds),
+      shared_information_rules: "informationは現在の情報、historyは旧版を含む。旧版を現在の意思として扱わず、補足・訂正・意思変更・未解決の関係を保持する。各evidencePairsの文脈と根拠をsourceUtterancesの原文と照合し、対応付けたまま解釈する。isHistoricalの根拠は以前の考えとしてのみ使う。" } : {}),
     generated_at: minutes.json.generated_at,
     acp_minutes_input: minutes.json.acp_minutes_llm_input,
     writing_process: [
@@ -1945,6 +1962,7 @@ function buildMinutesEvidenceGuide(input: FinalMinutesResult["json"]["acp_minute
         condition: evidence.condition,
         value: evidence.value,
         text: evidence.evidence,
+        ...(evidence.isHistorical !== undefined ? { isHistorical: evidence.isHistorical, informationRevisionId: evidence.informationRevisionId } : {}),
       })),
     })),
   }));

@@ -13,6 +13,7 @@ export type SharedAnalysisInput = {
   sources: DialogueSource[];
   analysisConfig: { promptVersion: string; [key: string]: unknown };
   information: SharedInformationInput[];
+  leaseOwner?: string;
 };
 
 const sourceSelect = {
@@ -73,6 +74,13 @@ export function saveSharedDialogueAnalysis(input: SharedAnalysisInput) {
     basedOnRevision: snapshot.basedOnRevision, analysisConfig: snapshot.analysisConfig });
   return withConversationLock(snapshot.sessionId, async tx => {
     await assertSession(tx, snapshot.sessionId);
+    if (snapshot.leaseOwner) {
+      const owned = await tx.sharedAnalysisJob.updateMany({
+        where: { sessionId: snapshot.sessionId, leaseOwner: snapshot.leaseOwner, leaseExpiresAt: { gt: new Date() } },
+        data: { updatedAt: new Date() },
+      });
+      if (!owned.count) throw new SharedDialogueError("shared_analysis_lease_lost");
+    }
     const existing = await tx.sharedDialogueVersion.findUnique({
       where: { sessionId_inputKey: { sessionId: snapshot.sessionId, inputKey } },
     });

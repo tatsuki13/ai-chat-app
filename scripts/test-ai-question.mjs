@@ -52,6 +52,49 @@ test("slotless grounded questions work with zero candidate slots and preserve al
   assert.deepEqual(result.debug.classifiedUtteranceIds, ["u1"]);
 });
 
+test("question-only generation reads shared memory and pending speech without waiting or changing saved states", async () => {
+  const pending = utterance("花を見る時間は減らして別の楽しみを探したいです。", "u2");
+  const f = fixture(() => action({ evidence_utterance_ids: ["u2"], question: "これからの楽しみとして、どのようなことを大切にしたいですか？" }));
+  const ctx = context({ utterances: [utterance(), pending] });
+  const originalStates = structuredClone(ctx.subSlotStates);
+  ctx.sharedDialogue = { version: { id: "memory-v7", revision: 7, sourceFingerprint: "test", processedThroughUtteranceId: "u1" },
+    sourceChanged: false, information: [], history: [], pendingUtterances: [pending] };
+  const result = await f.load("lib/llm.ts").generateNextQuestionAction(ctx);
+  assert.deepEqual(f.requests[0].payload.unprocessed_utterances.map(item => item.id), ["u2"]);
+  assert.equal(f.requests[0].payload.shared_dialogue.version.revision, 7);
+  assert.equal(result.nextQuestion.policy.shared_context_id, "memory-v7");
+  assert.deepEqual(result.nextQuestion.policy.shared_pending_utterance_ids, ["u2"]);
+  assert.deepEqual(result.subSlotStates, originalStates);
+  assert.deepEqual(result.debug.classifiedUtteranceIds, []);
+});
+
+test("older shared evidence remains usable beyond the recent-utterance window", async () => {
+  const root = utterance("庭の手入れは気持ちが落ち着きます。", "old-root");
+  const ctx = context({ incomplete: true, utterances: [root, ...Array.from({ length: 24 }, (_, i) => utterance(`日常の発話${i}`, `recent-${i}`))] });
+  const source = { id: root.id, ordinal: 0, text: root.text, speaker: root.speaker, topicId: topic.id,
+    topicIndex: 0, startMs: null, endMs: null, createdAt: root.created_at, updatedAt: root.created_at };
+  const item = { id: "info", informationId: "logical-info", revision: 1, content: "庭仕事を大切にしている。",
+    subjectSpeaker: "elder", relationType: "initial", previousRevisionId: null, sourceRevision: 1, sourceStale: false,
+    slotAssignments: [{ mainSlotId: topic.id, subSlotId: topic.aspects[0].id }],
+    evidencePairs: [{ contextUtteranceIds: [], evidenceUtteranceIds: [root.id], startUtteranceId: root.id, endUtteranceId: root.id,
+      context: [], evidence: [source], dialogue: [source] }] };
+  ctx.sharedDialogue = { version: { id: "memory", revision: 1, sourceFingerprint: "test", processedThroughUtteranceId: "recent-23" },
+    sourceChanged: false, information: [item], history: [item], pendingUtterances: [] };
+  const f = fixture(() => action({ evidence_utterance_ids: [root.id], question: "庭を手入れする時間のどのようなところを大切にしていますか？" }));
+  const result = await f.load("lib/llm.ts").generateNextQuestionAction(ctx);
+  assert.equal(result.nextQuestion.policy.decision, "next_question");
+  assert.ok(!f.requests[0].payload.current_topic_context.some(item => item.id === root.id));
+  assert.ok(!f.requests[0].payload.recent_context.some(item => item.id === root.id));
+});
+
+test("shared information does not bypass the existing question-count cap", async () => {
+  const f = fixture(); const ctx = context({ count: 2 });
+  ctx.sharedDialogue = { version: null, sourceChanged: false, information: [], history: [], pendingUtterances: ctx.utterances };
+  const result = await f.load("lib/llm.ts").generateNextQuestionAction(ctx);
+  assert.equal(result.nextQuestion.policy.decision_reason, "question_limit_reached");
+  assert.equal(f.requests.length, 0);
+});
+
 test("shortlist is deterministic, at most two, without changing the full-pool three-question condition", async () => {
   const f = fixture();
   const first = await f.generate(context({ incomplete: true, count: 2 }));
@@ -444,6 +487,7 @@ for (const failure of [false, true]) {
     const { POST } = tsLoader({
       "next/server": { NextResponse: { json: (body, options) => Response.json(body, options) }, after: callback => scheduled.push(callback) },
       "lib/server/ai-question.ts": { generateAiQuestionForTopic: async () => ({ request_status: "completed", suggestion: { question: "質問" } }) },
+      "lib/server/shared-dialogue-background.ts": { runSharedAnalysis: async () => ({ outcome: "disabled" }) },
       "lib/server/slot-processing.ts": { updateSlotsForTopic: async input => {
         calls++;
         assert.equal(input.topicId, topic.id);
@@ -466,6 +510,7 @@ test("replayed and failed requests do not enqueue duplicate background classific
     const { POST } = tsLoader({
       "next/server": { NextResponse: { json: body => Response.json(body) }, after: () => assert.fail("unexpected classification") },
       "lib/server/ai-question.ts": { generateAiQuestionForTopic: async () => result },
+      "lib/server/shared-dialogue-background.ts": { runSharedAnalysis: async () => ({ outcome: "disabled" }) },
       "lib/server/slot-processing.ts": { updateSlotsForTopic: () => assert.fail("unexpected classification") },
     })("app/api/ai/next-question/route.ts");
     await POST(new Request("http://localhost/api/ai/next-question", { method: "POST", body: JSON.stringify({ request_id: "r", session_id: "s" }) }));

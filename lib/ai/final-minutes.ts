@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import {
-  buildFallbackMinutes, renderACPMinutesMarkdown, validateACPMinutes,
+  buildACPMinutesFromStructuredInput, buildFallbackMinutes, renderACPMinutesMarkdown, validateACPMinutes,
   type ACPMinutes, type FinalMinutesResult,
 } from "../acp-mvp";
 import { generateFinalMinutes as generateBaseline, generateFinalMinutesPart } from "../llm";
 import { describeLlmConfiguration } from "./provider";
 import { containsEndOfLifeContent } from "./acp-output-safety";
+import { sharedDisplayThemes, sharedMinutesInput } from "./shared-dialogue-view";
 
 const PROMPT_VERSION = "theme-minutes-v1";
 type Context = Parameters<typeof generateBaseline>[0];
@@ -20,12 +21,24 @@ export class MinutesIncompleteError extends Error {
 
 export async function generateFinalMinutes(context: Context): Promise<FinalMinutesResult> {
   const mode = process.env.ACP_MINUTES_MODE?.trim() || "theme";
-  if (mode === "single") return generateBaseline(context);
+  if (mode === "single") {
+    if (context.sharedDialogue) throw new Error("Shared context requires ACP_MINUTES_MODE=theme");
+    return generateBaseline(context);
+  }
   if (mode !== "theme") throw new Error("ACP_MINUTES_MODE must be single or theme");
   if (!context.sessionId) throw new Error("sessionId is required for theme minutes");
   const { loadMinutePart, saveMinutePart } = await import("../server/minute-parts");
   const fallback = buildFallbackMinutes(context.utterances, context.slotStates,
     { id: context.sessionId, participant_code: context.participantCode }, context.subSlotStates ?? []);
+  if (context.sharedDialogue) {
+    if (context.sharedDialogue.sourceChanged || context.sharedDialogue.pendingUtterances.length || !context.sharedDialogue.version) {
+      throw new MinutesIncompleteError("shared_analysis_pending", ["shared_analysis"]);
+    }
+    fallback.json.shared_dialogue = context.sharedDialogue;
+    fallback.json.acp_minutes_llm_input = sharedMinutesInput(context.sharedDialogue);
+    fallback.json.themes = sharedDisplayThemes(context.sharedDialogue, fallback.json.acp_minutes_llm_input);
+    fallback.json.acp_minutes = buildACPMinutesFromStructuredInput(fallback.json.acp_minutes_llm_input);
+  }
   const base = fallback.json.acp_minutes!;
   const extractedInput = fallback.json.acp_minutes_llm_input!;
   // The baseline omits empty themes. The split workflow checkpoints all six, even if empty.
@@ -41,6 +54,7 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
     slots: context.slotStates.map(({ updated_at: _time, ...state }) => state),
     subSlots: (context.subSlotStates ?? []).map(({ updatedAt: _time, ...state }) => state),
     model: configuration.minutes, localOnly: configuration.localOnly,
+    ...(context.sharedDialogue ? { sharedDialogue: context.sharedDialogue } : {}),
   })).digest("hex");
   const narratives: NonNullable<ACPMinutes["narratives"]> = {};
   const failed: string[] = [];

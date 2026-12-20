@@ -129,6 +129,12 @@ test("invalid target order or incomplete target suffix is rejected before infere
   assert.equal(f.calls.length, 0);
 });
 
+test("excessive input fails before inference without dropping target speech", async () => {
+  const f = fixture();
+  await assert.rejects(f.run({ ...input(), maxInputChars: 1 }), code("shared_analysis_input_budget_exceeded"));
+  assert.equal(f.calls.length, 0);
+});
+
 test("invalid JSON and provider failures preserve no raw output in error or validation logs", async () => {
   const f = fixture("private-participant-marker invalid json");
   await assert.rejects(f.run(input()), code("shared_extraction_invalid_json"));

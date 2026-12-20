@@ -19,7 +19,9 @@ export async function sharedDialogueDatabase() {
     CREATE TABLE slot_states (id TEXT PRIMARY KEY, state TEXT);
     CREATE TABLE slot_sub_states (id TEXT PRIMARY KEY, state TEXT);
   `);
+  await db.exec(await readFile("prisma/migrations/20261220140000_add_minute_parts/migration.sql", "utf8"));
   await db.exec(await readFile("prisma/migrations/20261220150000_add_shared_dialogue_memory/migration.sql", "utf8"));
+  await db.exec(await readFile("prisma/migrations/20261220160000_add_shared_analysis_jobs/migration.sql", "utf8"));
   const server = new PGLiteSocketServer({ db, host: "127.0.0.1", port: 0, maxConnections: 5 });
   await server.start();
   const prisma = new PrismaClient({ adapter: new PrismaPg({

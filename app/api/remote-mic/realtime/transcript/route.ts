@@ -6,6 +6,7 @@ import { getFixedRemoteMicActiveSession } from "../../../../../lib/remote-mic/ac
 import { parseRemoteMicRole } from "../../../../../lib/remote-mic/config";
 import { UTTERANCE_ANALYSIS_VERSION } from "../../../../../lib/server/utterance-metadata";
 import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../../../lib/server/conversation-write";
+import { markSharedAnalysisPending, scheduleSharedAnalysis } from "../../../../../lib/server/shared-dialogue-background";
 import {
   createUtteranceTiming,
   pickUtteranceTimingBase,
@@ -314,9 +315,9 @@ async function createRealtimeUtterance(
   },
 ) {
   try {
-    return await withConversationLock(input.sessionId, async tx => {
+    const utterance = await withConversationLock(input.sessionId, async tx => {
       await assertConversationOpen(tx, input.sessionId);
-      return tx.sessionUtterance.create({
+      const saved = await tx.sessionUtterance.create({
         data: {
           sessionId: input.sessionId,
           participantCode: context.participantCode,
@@ -341,11 +342,15 @@ async function createRealtimeUtterance(
           analysisVersion: UTTERANCE_ANALYSIS_VERSION,
         },
       });
+      await markSharedAnalysisPending(input.sessionId, tx);
+      return saved;
     });
+    await scheduleSharedAnalysis(input.sessionId);
+    return utterance;
   } catch (error) {
     if (isUniqueConstraintError(error)) {
       const existing = await findExistingRealtimeUtterance(input);
-      if (existing) return existing;
+      if (existing) { await scheduleSharedAnalysis(input.sessionId); return existing; }
     }
 
     throw error;

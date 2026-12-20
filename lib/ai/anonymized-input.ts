@@ -28,8 +28,8 @@ function anonymizeInput(value: unknown, field = ""): unknown {
   return value;
 }
 
-export function buildAnonymizedAIUserContent(payload: unknown): string {
+export function buildAnonymizedAIUserContent(payload: unknown, options?: { compact?: boolean }): string {
   // Transform strings before serialization: masking a JSON string directly
   // could change its keys, references, escaping, or structure.
-  return JSON.stringify(anonymizeInput(payload), null, 2);
+  return JSON.stringify(anonymizeInput(payload), null, options?.compact ? undefined : 2);
 }
