@@ -1735,6 +1735,55 @@ export async function generateFinalMinutes(
   );
 }
 
+// Same writing policy and safety checks as the baseline, with a smaller response.
+export async function generateFinalMinutesPart(input: {
+  minutes: FinalMinutesResult;
+  themeId?: keyof ACPMinutes["themes"];
+  narratives?: ACPMinutes["narratives"];
+  endOfLifeMentioned: boolean;
+}) {
+  const properties = finalMinutesResponseFormat.json_schema.schema.properties;
+  const theme = input.themeId;
+  const format: Extract<LlmFormat, { type: "json_schema" }> = {
+    type: "json_schema",
+    json_schema: {
+      name: theme ? "theme_minutes" : "minutes_overall_summary", strict: true,
+      schema: theme ? {
+        type: "object", additionalProperties: false, required: ["narratives"],
+        properties: { narratives: {
+          type: "object", additionalProperties: false, required: [theme],
+          properties: { [theme]: narrativeSchema },
+        } },
+      } : {
+        type: "object", additionalProperties: false, required: ["overall_summary"],
+        properties: { overall_summary: properties.overall_summary },
+      },
+    },
+  };
+  const scopedMinutes = theme ? {
+    ...input.minutes,
+    json: { ...input.minutes.json, acp_minutes_llm_input: input.minutes.json.acp_minutes_llm_input && {
+      ...input.minutes.json.acp_minutes_llm_input,
+      themes: input.minutes.json.acp_minutes_llm_input.themes.filter(item => item.theme_id === theme),
+    } },
+  } : input.minutes;
+  const result = await requestJson<{ narratives?: unknown; overall_summary?: unknown; __requestMeta?: JsonRequestMeta }>(
+    `${SYSTEM_FINAL_MINUTES_FROM_STRUCTURED.split("Return exactly this top-level JSON shape.")[0]}\n${theme
+      ? `今回は ${theme} のみを生成する。出力は narratives オブジェクトのみで、その中には ${theme} のみを含める。全体要約や他テーマは生成しない。`
+      : "保存済みの6テーマのnarrativesから全体要約のみを生成する。出力はoverall_summaryオブジェクトのみとし、入力の根拠で直接確認できる内容だけを書く。"}`,
+    theme ? buildStructuredMinutesPayload(scopedMinutes) : {
+      completed_narratives: input.narratives,
+      acp_minutes_input: scopedMinutes.json.acp_minutes_llm_input,
+    },
+    {}, format, { operation: "minutes", endOfLifeMentioned: input.endOfLifeMentioned },
+  );
+  const { __requestMeta, ...content } = result;
+  if (!__requestMeta?.llmSucceeded || !matchesLlmSchema(content, format.json_schema.schema)) {
+    throw new Error(__requestMeta?.failureReason ?? "minutes_part_invalid_schema");
+  }
+  return { content, meta: { source: __requestMeta.source, llmSucceeded: true as const } };
+}
+
 type NarrativeGenerationStatus =
   | "success"
   | "no_supported_content"

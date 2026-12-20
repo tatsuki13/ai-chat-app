@@ -184,9 +184,11 @@ export async function POST(request: Request) {
       error: error instanceof Error ? error.message : String(error),
     });
 
+    const incomplete = error instanceof Error && error.name === "MinutesIncompleteError";
     return NextResponse.json(
-      { error: error instanceof ConversationWriteError ? error.message : "Failed to generate final minutes" },
-      { status: error instanceof ConversationWriteError ? error.status : 500 },
+      { error: error instanceof ConversationWriteError || incomplete ? error.message : "Failed to generate final minutes",
+        ...(incomplete ? { retryable: true, error_code: "minutes_incomplete" } : {}) },
+      { status: error instanceof ConversationWriteError ? error.status : incomplete ? 503 : 500 },
     );
   } finally {
     stopRequestLease?.();

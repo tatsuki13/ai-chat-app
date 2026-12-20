@@ -23,6 +23,7 @@ model Session {
   appVersion              String?                  @map("app_version")
   aiPolicyVersion         String?                  @map("ai_policy_version")
   finalMinutes            FinalMinute[]
+  minuteParts             MinutePart[]
   aiInterventionLogs      AIInterventionLog[]
   aiActionEvents          AIActionEvent[]
   aiProcessingState       AIProcessingState?
@@ -139,6 +140,25 @@ model FinalMinute {
   @@index([participantCode])
   @@index([createdAt])
   @@map("final_minutes")
+}
+
+// Durable checkpoints, independent of the final-minute transaction.
+model MinutePart {
+  id           String   @id @default(cuid())
+  sessionId    String   @map("session_id")
+  inputVersion String   @map("input_version")
+  partId       String   @map("part_id")
+  status       String
+  content      Json?
+  lastError    String?  @map("last_error")
+  attempts     Int      @default(0)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+  session      Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, inputVersion, partId])
+  @@index([sessionId, updatedAt])
+  @@map("minute_parts")
 }
 
 model AIInterventionLog {
