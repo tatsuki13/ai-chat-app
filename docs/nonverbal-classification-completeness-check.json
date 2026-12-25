@@ -1,0 +1,355 @@
+{
+  "kind": "read-only local classification contract and completeness check",
+  "sessionId": "cmy2rjizu001l8oju5ui55en4",
+  "conditions": {
+    "inputFormat": "compact with request-local short references and required per-utterance decisions; no saved classification state or timestamps; all pending utterances retained",
+    "numCtx": 8192,
+    "maxOutputTokens": 3072,
+    "model": "gemma4:26b-a4b-it-q4_K_M"
+  },
+  "processingAndSourceStateUnchanged": true,
+  "results": [
+    {
+      "topicId": "current_life_values",
+      "inputCount": 25,
+      "classifiedCount": 25,
+      "prefixCount": 25,
+      "llmSucceeded": true,
+      "candidateCount": 4,
+      "acceptedCount": 4,
+      "unmatchedCount": 20,
+      "rejectionReasons": {},
+      "metrics": [
+        {
+          "event": "inference",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "1bfd5a64-098f-49f1-b044-1733de224ac3",
+          "provider": "ollama",
+          "model": "gemma4:26b-a4b-it-q4_K_M",
+          "operation": "slot_classification",
+          "format": "json_schema",
+          "promptVersion": "260763220e319592",
+          "regenerationCount": 0,
+          "durationMs": 6430,
+          "outcome": "received",
+          "errorCode": null,
+          "modelLoadMs": 0.791907,
+          "inputProcessingMs": 660.719,
+          "outputGenerationMs": 5653.444,
+          "inputTokens": 3244,
+          "outputTokens": 623,
+          "ollamaTotalMs": 6423.96953,
+          "stopReason": "stop",
+          "queueMs": 0
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "1bfd5a64-098f-49f1-b044-1733de224ac3",
+          "stage": "json",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "1bfd5a64-098f-49f1-b044-1733de224ac3",
+          "stage": "schema",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "1bfd5a64-098f-49f1-b044-1733de224ac3",
+          "stage": "slots",
+          "result": "valid"
+        }
+      ]
+    },
+    {
+      "topicId": "future_life_continuity",
+      "inputCount": 23,
+      "classifiedCount": 23,
+      "prefixCount": 23,
+      "llmSucceeded": true,
+      "candidateCount": 5,
+      "acceptedCount": 5,
+      "unmatchedCount": 17,
+      "rejectionReasons": {},
+      "metrics": [
+        {
+          "event": "inference",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "a65bfd67-a40a-4fbd-b2e2-d2fff85f67fc",
+          "provider": "ollama",
+          "model": "gemma4:26b-a4b-it-q4_K_M",
+          "operation": "slot_classification",
+          "format": "json_schema",
+          "promptVersion": "260763220e319592",
+          "regenerationCount": 0,
+          "durationMs": 7057,
+          "outcome": "received",
+          "errorCode": null,
+          "modelLoadMs": 1.479723,
+          "inputProcessingMs": 770.135,
+          "outputGenerationMs": 6211.061,
+          "inputTokens": 3423,
+          "outputTokens": 683,
+          "ollamaTotalMs": 7055.039035,
+          "stopReason": "stop",
+          "queueMs": 0
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "a65bfd67-a40a-4fbd-b2e2-d2fff85f67fc",
+          "stage": "json",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "a65bfd67-a40a-4fbd-b2e2-d2fff85f67fc",
+          "stage": "schema",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "a65bfd67-a40a-4fbd-b2e2-d2fff85f67fc",
+          "stage": "slots",
+          "result": "valid"
+        }
+      ]
+    },
+    {
+      "topicId": "selfhood",
+      "inputCount": 30,
+      "classifiedCount": 30,
+      "prefixCount": 30,
+      "llmSucceeded": true,
+      "candidateCount": 4,
+      "acceptedCount": 4,
+      "unmatchedCount": 22,
+      "rejectionReasons": {},
+      "metrics": [
+        {
+          "event": "inference",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "4e868551-f257-450c-90b2-494adac6a0ae",
+          "provider": "ollama",
+          "model": "gemma4:26b-a4b-it-q4_K_M",
+          "operation": "slot_classification",
+          "format": "json_schema",
+          "promptVersion": "260763220e319592",
+          "regenerationCount": 0,
+          "durationMs": 6420,
+          "outcome": "received",
+          "errorCode": null,
+          "modelLoadMs": 0.719076,
+          "inputProcessingMs": 843.347,
+          "outputGenerationMs": 5500.95,
+          "inputTokens": 3885,
+          "outputTokens": 604,
+          "ollamaTotalMs": 6417.021252,
+          "stopReason": "stop",
+          "queueMs": 0
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "4e868551-f257-450c-90b2-494adac6a0ae",
+          "stage": "json",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "4e868551-f257-450c-90b2-494adac6a0ae",
+          "stage": "schema",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "4e868551-f257-450c-90b2-494adac6a0ae",
+          "stage": "slots",
+          "result": "valid"
+        }
+      ]
+    },
+    {
+      "topicId": "care_support",
+      "inputCount": 52,
+      "classifiedCount": 52,
+      "prefixCount": 52,
+      "llmSucceeded": true,
+      "candidateCount": 6,
+      "acceptedCount": 6,
+      "unmatchedCount": 45,
+      "rejectionReasons": {},
+      "metrics": [
+        {
+          "event": "inference",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "26f67fc9-3a31-402c-bfd7-3c9a1f47fb8b",
+          "provider": "ollama",
+          "model": "gemma4:26b-a4b-it-q4_K_M",
+          "operation": "slot_classification",
+          "format": "json_schema",
+          "promptVersion": "260763220e319592",
+          "regenerationCount": 0,
+          "durationMs": 10314,
+          "outcome": "received",
+          "errorCode": null,
+          "modelLoadMs": 0.805148,
+          "inputProcessingMs": 875.47,
+          "outputGenerationMs": 9359.486,
+          "inputTokens": 3981,
+          "outputTokens": 1022,
+          "ollamaTotalMs": 10311.037458,
+          "stopReason": "stop",
+          "queueMs": 0
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "26f67fc9-3a31-402c-bfd7-3c9a1f47fb8b",
+          "stage": "json",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "26f67fc9-3a31-402c-bfd7-3c9a1f47fb8b",
+          "stage": "schema",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "26f67fc9-3a31-402c-bfd7-3c9a1f47fb8b",
+          "stage": "slots",
+          "result": "valid"
+        }
+      ]
+    },
+    {
+      "topicId": "family_communication",
+      "inputCount": 5,
+      "classifiedCount": 5,
+      "prefixCount": 5,
+      "llmSucceeded": true,
+      "candidateCount": 1,
+      "acceptedCount": 1,
+      "unmatchedCount": 3,
+      "rejectionReasons": {},
+      "metrics": [
+        {
+          "event": "inference",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "2458d66b-8f1d-450b-9e15-2e47d9e45d33",
+          "provider": "ollama",
+          "model": "gemma4:26b-a4b-it-q4_K_M",
+          "operation": "slot_classification",
+          "format": "json_schema",
+          "promptVersion": "260763220e319592",
+          "regenerationCount": 0,
+          "durationMs": 1921,
+          "outcome": "received",
+          "errorCode": null,
+          "modelLoadMs": 0.778808,
+          "inputProcessingMs": 557.956,
+          "outputGenerationMs": 1287.963,
+          "inputTokens": 2365,
+          "outputTokens": 142,
+          "ollamaTotalMs": 1918.122022,
+          "stopReason": "stop",
+          "queueMs": 0
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "2458d66b-8f1d-450b-9e15-2e47d9e45d33",
+          "stage": "json",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "2458d66b-8f1d-450b-9e15-2e47d9e45d33",
+          "stage": "schema",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "2458d66b-8f1d-450b-9e15-2e47d9e45d33",
+          "stage": "slots",
+          "result": "valid"
+        }
+      ]
+    },
+    {
+      "topicId": "proxy_decision_support",
+      "inputCount": 56,
+      "classifiedCount": 56,
+      "prefixCount": 56,
+      "llmSucceeded": true,
+      "candidateCount": 4,
+      "acceptedCount": 4,
+      "unmatchedCount": 48,
+      "rejectionReasons": {},
+      "metrics": [
+        {
+          "event": "inference",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "5ea2622e-4bee-4d5d-a0c2-e840bbadd783",
+          "provider": "ollama",
+          "model": "gemma4:26b-a4b-it-q4_K_M",
+          "operation": "slot_classification",
+          "format": "json_schema",
+          "promptVersion": "260763220e319592",
+          "regenerationCount": 0,
+          "durationMs": 8620,
+          "outcome": "received",
+          "errorCode": null,
+          "modelLoadMs": 0.791341,
+          "inputProcessingMs": 1007.357,
+          "outputGenerationMs": 7539.213,
+          "inputTokens": 4357,
+          "outputTokens": 820,
+          "ollamaTotalMs": 8617.908116,
+          "stopReason": "stop",
+          "queueMs": 0
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "5ea2622e-4bee-4d5d-a0c2-e840bbadd783",
+          "stage": "json",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "5ea2622e-4bee-4d5d-a0c2-e840bbadd783",
+          "stage": "schema",
+          "result": "valid"
+        },
+        {
+          "event": "validation",
+          "sessionId": "cmy2rjizu001l8oju5ui55en4",
+          "callId": "5ea2622e-4bee-4d5d-a0c2-e840bbadd783",
+          "stage": "slots",
+          "result": "valid"
+        }
+      ]
+    }
+  ],
+  "limitations": [
+    "No session, speech, slot processing, camera or minutes data were changed.",
+    "This checks explicit completeness and existing evidence guards, not human semantic accuracy.",
+    "This does not mean final minutes or session completion succeeded.",
+    "No CPU/RSS/swap comparison; 8192 context memory cost needs hardware evaluation."
+  ]
+}

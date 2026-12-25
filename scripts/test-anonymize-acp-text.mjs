@@ -82,6 +82,8 @@ test("masks nested question inputs and histories without changing reference IDs 
   };
   const original = structuredClone(payload);
   const sent = JSON.parse(buildAnonymizedAIUserContent(payload));
+  assert.deepEqual(JSON.parse(buildAnonymizedAIUserContent(payload, true)), sent);
+  assert.equal(buildAnonymizedAIUserContent(payload, true).includes("\n"), false);
   assert.equal(sent.unprocessed_utterances[0].text, "[氏名]さんは[住所]に住んでいます。");
   assert.equal(sent.recent_context[0].text, "メールは[メール]です。");
   assert.equal(sent.previous_ai_questions[0].content, "[氏名]先生に相談しますか？");

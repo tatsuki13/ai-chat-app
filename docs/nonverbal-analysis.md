@@ -1,8 +1,8 @@
 # 非言語行動分析：既存システム調査と実装計画
 
-作成日：2026-12-18（JST）。状態：Phase 1完了、Phase 2は利用者の計画確認待ち。
+作成日：2026-12-18（JST）。現行状態：2026-12-25に利用者が動作確認済みの実装を今回の到達点として了承。人手正解注釈・精度評価は2027年の課題。
 
-これは実装前の設計書であり、カメラ、MediaPipe、DBマイグレーションはまだ導入していない。実機での二人検出、角度の符号、検出精度、負荷は未検証。非言語行動から同意・理解・感情・心理的負担は推定しない。
+本書の第1〜8節は承認時の設計記録であり、後続の更新を末尾に記載する。現在の実装・確認済み範囲は [現行状態一覧](nonverbal-status.md)、操作方法は各フェーズの手順、実績は [評価記録](nonverbal-analysis-evaluation.md) を参照。非言語行動から同意・理解・感情・心理的負担は推定しない。
 
 ## 1. 調査した構成と接続箇所
 
@@ -38,18 +38,18 @@
 - mac、feature/bookにもステレオ対応があるが、今回必要なlocal固有のLLM構成を直接の起点にできるlocalを優先する。
 - `origin/feature/local-llm` のコミットはlocalに対して履歴上未包含だが、localには別の移植実装がある。ブランチ名だけで追加マージしない。multi-llm-comparisonも一括で取り込まない。
 
-Phase 2承認後に起点の差分を再確認し、`/home/acp/.codex/worktrees/nonverbal-analysis/ai-chat-app` にGit worktreeを作成してこのチャットに添付する。既存チェックアウトと別ブランチの作業は変更しない。今回の成果物は本設計書のみで、開発ブランチはまだ作成していない。
+Phase 2の承認を受け、`dc875ef` から `feature/nonverbal-analysis` を作成し、`/home/acp/.codex/worktrees/nonverbal-analysis/ai-chat-app` にGit worktreeを作成してこのチャットに添付済み。既存チェックアウトと別ブランチのコードは変更していない。
 
 ## 3. 追加・変更予定ファイル
 
-以下は実装予定で、既存ファイル以外はまだ存在しない。
+以下は承認時の実装予定。Phase 2で追加した実ファイルはプロトタイプ操作手順に記載し、Phase 3の独立した検出コア・合成データ・再計算CLIは先行準備済み（[検出コアの説明](nonverbal-nod-detector.md)）。[聞き手集計・反応時間・観測区間のコア](nonverbal-analysis-metrics.md) も先行準備した。利用者のPhase 2復帰確認と次段階の指示を経て、カメラ画面への検出結果表示と停止中の閾値調整UIを接続した（[操作方法](nonverbal-nod-prototype.md)）。Phase 3実機精度とPhase 4以降の接続は未完了。
 
 | フェーズ | 追加予定 |
 | --- | --- |
 | 2 | `app/nonverbal-test/page.tsx`、同ディレクトリのclient/UI/CSS、`lib/nonverbal/{types,pose,tracking,clock}.ts`、`lib/client/nonverbal/{capture,worker-protocol}.ts`、`lib/workers/nonverbal.worker.ts` |
 | 2 | `scripts/prepare-nonverbal-assets.mjs`、`public/nonverbal/` のWASM・モデル・manifest、ライセンス記録、pose/tracking/clock/Workerのテスト |
 | 3 | `lib/nonverbal/nod-detector.ts`、`scripts/test-nonverbal-nods.mjs`、`tests/fixtures/nonverbal/` の合成姿勢系列・正解イベント |
-| 4 | `lib/nonverbal/config.ts`、`lib/server/nonverbal/{guard,store,validation}.ts`、`lib/server/researcher-auth.ts`、`app/api/researcher/session/route.ts`（研究者ログイン・ログアウト）、`app/researcher/login/page.tsx` |
+| 2・4 | 研究者認証 `lib/server/researcher-auth.ts`、`app/api/researcher/session/route.ts` はPhase 2に前倒しし、テストページ内にログイン画面を実装。Phase 4で `lib/nonverbal/config.ts`、`lib/server/nonverbal/{guard,store,validation}.ts` とDB保存用ガードを追加 |
 | 4 | `app/api/nonverbal/runs/route.ts`、`app/api/nonverbal/runs/[runId]/{chunks,events,stop}/route.ts`、`app/api/nonverbal/clock/route.ts`、`lib/client/nonverbal/{recorder,event-recorder}.ts`、`app/session/nonverbal-panel.tsx`、加算的migration |
 | 5 | `lib/nonverbal/{intervals,summaries,responses}.ts`、`app/admin/nonverbal/[sessionId]/page.tsx` とtimeline UI、`app/api/admin/nonverbal/[sessionId]/{route.ts,analyze/route.ts,annotations/route.ts,csv/route.ts}` |
 | 6 | `scripts/evaluate-nonverbal.mjs`、`scripts/measure-nonverbal-load.mjs`、`docs/nonverbal-analysis-evaluation.md`、注釈・計測手順と匿名化した評価結果 |
@@ -72,9 +72,11 @@ requestVideoFrameCallback等でフレームを取得し、**取得時刻をWorke
 
 ### 座席と役割
 
-未反転の画像座標x/yを追跡基準にし、ミラープレビューの左右表示との対応を明示する。開始前に研究者がelder/caregiverを左右の座席領域へ割り当てる。前フレームの中心・サイズ・移動量と座席領域から二通りの一対一対応を比較する。MediaPipeの配列順序はIDにしない。
+2026-12-18の利用者の補足「場所が変わることはない」を受け、座席固定方式へ変更した。未反転画像の左右とelder/caregiverを開始前に手動対応付けし、その後は各顔の現在の左右領域から役割を割り当てる。MediaPipeの配列順序や顔の特徴を人物IDには使わない。
 
-顔の交差、対応コストの接近、過大移動、重なり、離席・再出現では割当を無効にし、理由を記録する。片方だけ見える場合も、その役割を確定できるときだけ有効とする。紛らわしい再出現や座席交換は手動再確認まで復帰させない。顔の特徴による再識別を行わない以上、すべての座席交換を自動検出できるとは保証できない。
+横向きや遮蔽で顔が消えても、時間制限なく左右の設定を保持する。再び顔が映れば、その側の役割で直ちに再開する。見えない間の角度は欠測。中央・重なり・同じ側に複数の顔がある場合は観測不能にするが、設定自体は解除しない。旧方式の0.5秒/2秒期限、位置・サイズ連続性、2フレームの再取得条件は廃止した。
+
+停止・再接続・明示的な座席変更では設定を確認し直す。この運用では座席の人の入替を自動検出できないため、座席変更時は研究者が役割を設定し直す。
 
 姿勢は変換行列の回転成分からEuler角へ変換し、単位をdegreeに統一する。行列の配置・回転順序・鏡映・角度unwrap・特異姿勢をテストする。原行列の座標仕様と実機の上下左右回転を照合し、「下向きを正」とする正規化の符号を実機確認後に固定・バージョン管理する。
 
@@ -185,7 +187,7 @@ FROM nonverbal_events WHERE run_id = $1 ORDER BY t_start_ms;
 | 16GBでOllama/Whisperと競合 | A=既存のみ、B=カメラのみ、C=同時で比較。CPU/RSS/swap、UI遅延、推論Hz/p50/p95、ASR/LLM応答を収集 |
 | 推論・保存待ち | フレームは一件、保存キューも上限を設ける。429/DB停止/再送/終了flushを試験し、欠損を隠さない |
 | 不正確な発話境界 | 取得方式別に注釈・精度情報を付け、確定時刻やpaddingを使わない。種別・境界不明は集計対象外 |
-| 役割の取り違え | 交差・離席・再出現・座席交換の合成/実機試験。曖昧時はinvalid・再確認へ |
+| 役割の取り違え | 固定座席での遮蔽・再出現、中央・重なりの合成/実機試験。曖昧なフレームはinvalid、座席変更時は研究者が再設定 |
 | 欠測とうなずきなしの混同 | UIに欠測帯、分母秒数、coverage、算出不可を表示。欠測またぎでイベントを生成しない |
 | 研究条件の誤推定 | 現状conditionは任意Stringで対話画面からmvp等も使う。実験割付情報が未確認なので条件比較は今回行わない |
 
@@ -208,4 +210,14 @@ FROM nonverbal_events WHERE run_id = $1 ORDER BY t_start_ms;
 
 Phase 2承認後の最初の到達点は `/nonverbal-test` で二人の頭部角度をリアルタイムに確認できる状態。通常セッションの映像保存・顔認証・感情推定・AI介入は追加しない。実験参加者での運用は倫理審査と同意内容の確認後に行う。
 
-今回の検証はソース・Git履歴・公式API仕様の照合と文書の差分確認のみ。既存機能のコード変更がないためビルド・音声試験・DB試験は実行していない。未実施の実機・精度・負荷評価を完了扱いにしない。
+Phase 1ではソース・Git履歴・公式API仕様の照合を実施。Phase 2では合成テスト、通常ビルド、研究者認証のHTTP統合テスト、ブラウザ内でのローカルモデル推論まで確認した。詳細と未実施項目は評価記録に記載し、二人の実機検出・精度・負荷評価を完了扱いにしない。
+
+Phase 2のプロトタイプはDB/APIへの特徴量保存を実装しておらず、localhostに限定して動作する。上記DBガードはPhase 4で保存導入前に実装する。研究者認証と既定無効のフラグはPhase 2から適用済み。
+
+## 2026-12-25 Phase 4実装の更新
+
+利用者の指示を受け、欠測の明示保存と既存発話のstarted_at基準へ接続した。現行の実装・操作・実DB証拠は [Phase 4手順](nonverbal-storage.md) を参照。四つの追加モデルを実装し、注釈テーブルと分析revision全体の公開処理はまだ未実装。上記の設計案のすべてを実装済みとみなさない。
+
+## 2026-12-25 Phase 5実装の更新
+
+利用者が実機で保存完了を確認し、Phase 5へ進行した。研究者用 `/admin/nonverbal/[sessionId]` に共通タイムライン、手動注釈履歴、不変の分析revision、役割別・テーマ別集計、提示後の反応時間、CSVを追加した。注釈と分析モデルも追加済みで、上記Phase 4時点の未実装事項を更新する。操作と算出不可の条件は [Phase 5手順](nonverbal-timeline.md) を参照。Phase 6の精度・30分・同時負荷の実測は未完了。

@@ -182,6 +182,7 @@ export default function AdminPage() {
           ) : (
             <>
               <Panel title="セッション">
+                <a className="mb-3 inline-block text-sm font-bold text-sky-800 underline" href={`/admin/nonverbal/${encodeURIComponent(detail.session.id)}`}>非言語分析・発話との時間軸</a>
                 <div className="grid gap-3 text-[14px] font-bold text-stone-700 md:grid-cols-4">
                   <Info label="参加者ID" value={detail.session.participant_code ?? "-"} />
                   <Info label="内部ID" value={detail.session.id} />

@@ -1,0 +1,1144 @@
+{
+  "kind": "synthetic component browser network observations; not full-session acceptance",
+  "recordedDateJst": "2026-12-25",
+  "playwrightVersion": "1.62.1",
+  "runs": [
+    {
+      "version": "nonverbal-browser-network-0.1.0",
+      "generatedAt": "2026-12-25T10:17:11.759Z",
+      "mode": "baseline",
+      "chrome": "159.0.8154.58",
+      "origin": "http://127.0.0.1:3012",
+      "syntheticInput": false,
+      "capture": null,
+      "workerPaths": [],
+      "browserRequests": [],
+      "network": {
+        "urlObservationCount": 20,
+        "urls": [
+          {
+            "origin": "http://clients2.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://accounts.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.gstatic.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.google.com",
+            "path": "[path omitted]"
+          }
+        ],
+        "tcpConnectAddresses": [
+          "[2001:4860:482a:e00::]:80",
+          "[2001:4860:482c:7800::]:443",
+          "[2404:6800:400b:c019::54]:443"
+        ],
+        "udpConnectAddresses": [
+          "[2001:4860:4860::8888]:443",
+          "127.0.0.53:53",
+          "[2001:4860:482a:7700::]:443"
+        ],
+        "externalHttpOrigins": [
+          "http://clients2.google.com",
+          "https://accounts.google.com",
+          "https://www.gstatic.com",
+          "https://www.google.com"
+        ]
+      },
+      "appExternalOrigins": [],
+      "pageErrors": [],
+      "checks": {
+        "browserPageErrorsAbsent": true,
+        "appRequestsLoopbackOnly": true,
+        "requiredAssetsObserved": null,
+        "fakeCaptureStopped": null,
+        "tcpConnectionsLoopbackOnly": false,
+        "noExternalHttpOriginsObserved": false
+      },
+      "proxy": null,
+      "limitations": [
+        "Isolated headless Chrome; camera modes use only fake video and never request audio. No real participants or images were recorded.",
+        "No role confirmation, DB recording, dialogue, ASR, Ollama or VOICEVOX path was exercised. Not full-session acceptance.",
+        "Playwright default flags suppress some browser background services. No app request interception or offline API was installed. Proxy mode deliberately rejects external HTTP(S); it does not prove the absence of attempted requests.",
+        "NetLog covers this browser process and Workers, not the server or the whole machine. TCP/UDP observations are separate; this is not an OS firewall or packet capture.",
+        "External URL paths, all query strings, headers, bodies, cookies, credentials, images, face data and transcripts are omitted. Raw NetLog and temporary profile are deleted.",
+        "No two-person precision, Mac compatibility or A/B/C performance claim is supported by this synthetic component observation."
+      ]
+    },
+    {
+      "version": "nonverbal-browser-network-0.1.0",
+      "generatedAt": "2026-12-25T10:17:05.981Z",
+      "mode": "camera",
+      "chrome": "159.0.8154.58",
+      "origin": "http://127.0.0.1:3012",
+      "syntheticInput": true,
+      "capture": {
+        "frames": 100,
+        "workerCreated": 1,
+        "workerTerminated": 1,
+        "constraints": [
+          {
+            "audio": false,
+            "videoRequested": true
+          }
+        ],
+        "tracks": [
+          {
+            "kind": "video",
+            "readyState": "ended"
+          }
+        ],
+        "videoDetached": true
+      },
+      "workerPaths": [
+        "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js"
+      ],
+      "browserRequests": [
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal-test",
+          "type": "document",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0o0_yftdsy7w..css",
+          "type": "stylesheet",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0b8c~3q243u17.css",
+          "type": "stylesheet",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/04n19f6b5m10r.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/1683bx2og-ppu.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0wyz3fzjhpvhl.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0n~dq4kpx9xxx.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-17upvwsdi84fy.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0dbhjjzl8qfwv.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0f6fg_25sh88e.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/13quj6f-vpr.s.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "POST"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-01mbeycbvn0j6.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0_ckouv~m.ryt.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0f57fh1kwl074.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/manifest.json",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/face_landmarker.task",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.js",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.wasm",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.js",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.wasm",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "DELETE"
+        }
+      ],
+      "network": {
+        "urlObservationCount": 150,
+        "urls": [
+          {
+            "origin": "http://clients2.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://accounts.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.gstatic.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal-test"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0o0_yftdsy7w..css"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0b8c~3q243u17.css"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/04n19f6b5m10r.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/1683bx2og-ppu.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0wyz3fzjhpvhl.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0n~dq4kpx9xxx.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-17upvwsdi84fy.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0dbhjjzl8qfwv.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0f6fg_25sh88e.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/13quj6f-vpr.s.js"
+          },
+          {
+            "origin": "https://content-autofill.googleapis.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/favicon.ico"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/api/researcher/session"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-01mbeycbvn0j6.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0_ckouv~m.ryt.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0f57fh1kwl074.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/manifest.json"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/face_landmarker.task"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_internal.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_internal.wasm"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.wasm"
+          }
+        ],
+        "tcpConnectAddresses": [
+          "[2001:4860:482a:e00::]:80",
+          "[2001:4860:482d:7800::]:443",
+          "127.0.0.1:3012",
+          "[2404:6800:400b:c019::54]:443",
+          "[2001:4860:4840:400::]:443",
+          "[2001:4860:4841:400::]:443"
+        ],
+        "udpConnectAddresses": [
+          "[2001:4860:4860::8888]:443",
+          "127.0.0.53:53",
+          "[2001:4860:482a:7700::]:443",
+          "[2001:4860:4840:400::]:443"
+        ],
+        "externalHttpOrigins": [
+          "http://clients2.google.com",
+          "https://accounts.google.com",
+          "https://www.gstatic.com",
+          "https://www.google.com",
+          "https://content-autofill.googleapis.com"
+        ]
+      },
+      "appExternalOrigins": [],
+      "pageErrors": [],
+      "checks": {
+        "browserPageErrorsAbsent": true,
+        "appRequestsLoopbackOnly": true,
+        "requiredAssetsObserved": true,
+        "fakeCaptureStopped": true,
+        "tcpConnectionsLoopbackOnly": false,
+        "noExternalHttpOriginsObserved": false
+      },
+      "proxy": null,
+      "limitations": [
+        "Isolated headless Chrome; camera modes use only fake video and never request audio. No real participants or images were recorded.",
+        "No role confirmation, DB recording, dialogue, ASR, Ollama or VOICEVOX path was exercised. Not full-session acceptance.",
+        "Playwright default flags suppress some browser background services. No app request interception or offline API was installed. Proxy mode deliberately rejects external HTTP(S); it does not prove the absence of attempted requests.",
+        "NetLog covers this browser process and Workers, not the server or the whole machine. TCP/UDP observations are separate; this is not an OS firewall or packet capture.",
+        "External URL paths, all query strings, headers, bodies, cookies, credentials, images, face data and transcripts are omitted. Raw NetLog and temporary profile are deleted.",
+        "No two-person precision, Mac compatibility or A/B/C performance claim is supported by this synthetic component observation."
+      ]
+    },
+    {
+      "version": "nonverbal-browser-network-0.1.0",
+      "generatedAt": "2026-12-25T10:17:05.449Z",
+      "mode": "camera-proxy",
+      "chrome": "159.0.8154.58",
+      "origin": "http://127.0.0.1:3012",
+      "syntheticInput": true,
+      "capture": {
+        "frames": 100,
+        "workerCreated": 1,
+        "workerTerminated": 1,
+        "constraints": [
+          {
+            "audio": false,
+            "videoRequested": true
+          }
+        ],
+        "tracks": [
+          {
+            "kind": "video",
+            "readyState": "ended"
+          }
+        ],
+        "videoDetached": true
+      },
+      "workerPaths": [
+        "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js"
+      ],
+      "browserRequests": [
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal-test",
+          "type": "document",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0o0_yftdsy7w..css",
+          "type": "stylesheet",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0b8c~3q243u17.css",
+          "type": "stylesheet",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/04n19f6b5m10r.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/1683bx2og-ppu.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0wyz3fzjhpvhl.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0n~dq4kpx9xxx.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-17upvwsdi84fy.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0dbhjjzl8qfwv.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0f6fg_25sh88e.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/13quj6f-vpr.s.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "POST"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-01mbeycbvn0j6.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0_ckouv~m.ryt.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0f57fh1kwl074.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/manifest.json",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/face_landmarker.task",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.js",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.wasm",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.js",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.wasm",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "DELETE"
+        }
+      ],
+      "network": {
+        "urlObservationCount": 175,
+        "urls": [
+          {
+            "origin": "http://clients2.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://accounts.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.gstatic.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal-test"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0o0_yftdsy7w..css"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0b8c~3q243u17.css"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/04n19f6b5m10r.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/1683bx2og-ppu.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0wyz3fzjhpvhl.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0n~dq4kpx9xxx.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-17upvwsdi84fy.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0dbhjjzl8qfwv.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0f6fg_25sh88e.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/13quj6f-vpr.s.js"
+          },
+          {
+            "origin": "https://content-autofill.googleapis.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/favicon.ico"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/api/researcher/session"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-01mbeycbvn0j6.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0_ckouv~m.ryt.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0f57fh1kwl074.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/manifest.json"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/face_landmarker.task"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_internal.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_internal.wasm"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.wasm"
+          }
+        ],
+        "tcpConnectAddresses": [
+          "127.0.0.1:46621",
+          "127.0.0.1:3012"
+        ],
+        "udpConnectAddresses": [
+          "[2001:4860:4860::8888]:443"
+        ],
+        "externalHttpOrigins": [
+          "http://clients2.google.com",
+          "https://accounts.google.com",
+          "https://www.gstatic.com",
+          "https://www.google.com",
+          "https://content-autofill.googleapis.com"
+        ]
+      },
+      "appExternalOrigins": [],
+      "pageErrors": [],
+      "checks": {
+        "browserPageErrorsAbsent": true,
+        "appRequestsLoopbackOnly": true,
+        "requiredAssetsObserved": true,
+        "fakeCaptureStopped": true,
+        "tcpConnectionsLoopbackOnly": true,
+        "noExternalHttpOriginsObserved": false
+      },
+      "proxy": {
+        "mode": "loopback HTTP reject proxy; app loopback bypasses proxy",
+        "origin": "http://127.0.0.1:46621",
+        "deniedRequests": 19
+      },
+      "limitations": [
+        "Isolated headless Chrome; camera modes use only fake video and never request audio. No real participants or images were recorded.",
+        "No role confirmation, DB recording, dialogue, ASR, Ollama or VOICEVOX path was exercised. Not full-session acceptance.",
+        "Playwright default flags suppress some browser background services. No app request interception or offline API was installed. Proxy mode deliberately rejects external HTTP(S); it does not prove the absence of attempted requests.",
+        "NetLog covers this browser process and Workers, not the server or the whole machine. TCP/UDP observations are separate; this is not an OS firewall or packet capture.",
+        "External URL paths, all query strings, headers, bodies, cookies, credentials, images, face data and transcripts are omitted. Raw NetLog and temporary profile are deleted.",
+        "No two-person precision, Mac compatibility or A/B/C performance claim is supported by this synthetic component observation."
+      ]
+    },
+    {
+      "version": "nonverbal-browser-network-0.3.0",
+      "generatedAt": "2026-12-25T10:21:02.362Z",
+      "mode": "camera-restricted",
+      "chrome": "159.0.8154.58",
+      "origin": "http://127.0.0.1:3012",
+      "syntheticInput": true,
+      "additionalBrowserRestrictions": [
+        "--disable-quic",
+        "--host-resolver-rules=MAP * ^NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE ::1"
+      ],
+      "capture": {
+        "frames": 100,
+        "workerCreated": 1,
+        "workerTerminated": 1,
+        "constraints": [
+          {
+            "audio": false,
+            "videoRequested": true
+          }
+        ],
+        "tracks": [
+          {
+            "kind": "video",
+            "readyState": "ended"
+          }
+        ],
+        "videoDetached": true
+      },
+      "workerPaths": [
+        "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js"
+      ],
+      "browserRequests": [
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal-test",
+          "type": "document",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0o0_yftdsy7w..css",
+          "type": "stylesheet",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0b8c~3q243u17.css",
+          "type": "stylesheet",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/04n19f6b5m10r.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/1683bx2og-ppu.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0wyz3fzjhpvhl.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0n~dq4kpx9xxx.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-17upvwsdi84fy.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0dbhjjzl8qfwv.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0f6fg_25sh88e.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/13quj6f-vpr.s.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "POST"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js",
+          "type": "script",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/turbopack-01mbeycbvn0j6.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0_ckouv~m.ryt.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/_next/static/chunks/0f57fh1kwl074.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/manifest.json",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/face_landmarker.task",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.js",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.wasm",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.js",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.wasm",
+          "type": "fetch",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/nonverbal/wasm/vision_wasm_internal.js",
+          "type": "other",
+          "method": "GET"
+        },
+        {
+          "origin": "http://127.0.0.1:3012",
+          "path": "/api/researcher/session",
+          "type": "fetch",
+          "method": "DELETE"
+        }
+      ],
+      "network": {
+        "urlObservationCount": 175,
+        "urls": [
+          {
+            "origin": "http://clients2.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://accounts.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.gstatic.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "https://www.google.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal-test"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0o0_yftdsy7w..css"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0b8c~3q243u17.css"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/04n19f6b5m10r.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/1683bx2og-ppu.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0wyz3fzjhpvhl.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0n~dq4kpx9xxx.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-17upvwsdi84fy.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0dbhjjzl8qfwv.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0f6fg_25sh88e.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/13quj6f-vpr.s.js"
+          },
+          {
+            "origin": "https://content-autofill.googleapis.com",
+            "path": "[path omitted]"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/favicon.ico"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/api/researcher/session"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-worker-0sjn--fhq~1cg.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/turbopack-01mbeycbvn0j6.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0_ckouv~m.ryt.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/_next/static/chunks/0f57fh1kwl074.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/manifest.json"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/face_landmarker.task"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_internal.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_internal.wasm"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.js"
+          },
+          {
+            "origin": "http://127.0.0.1:3012",
+            "path": "/nonverbal/wasm/vision_wasm_nosimd_internal.wasm"
+          }
+        ],
+        "tcpConnectAddresses": [
+          "127.0.0.1:35481",
+          "127.0.0.1:3012"
+        ],
+        "udpConnectAddresses": [
+          "[2001:4860:4860::8888]:443"
+        ],
+        "udpSockets": [
+          {
+            "address": "[2001:4860:4860::8888]:443",
+            "sendEvents": 0,
+            "knownBytesSent": 0,
+            "unknownSendSizes": 0,
+            "receiveEvents": 0,
+            "knownBytesReceived": 0
+          },
+          {
+            "address": "[2001:4860:4860::8888]:443",
+            "sendEvents": 0,
+            "knownBytesSent": 0,
+            "unknownSendSizes": 0,
+            "receiveEvents": 0,
+            "knownBytesReceived": 0
+          },
+          {
+            "address": "[2001:4860:4860::8888]:443",
+            "sendEvents": 0,
+            "knownBytesSent": 0,
+            "unknownSendSizes": 0,
+            "receiveEvents": 0,
+            "knownBytesReceived": 0
+          },
+          {
+            "address": "[2001:4860:4860::8888]:443",
+            "sendEvents": 0,
+            "knownBytesSent": 0,
+            "unknownSendSizes": 0,
+            "receiveEvents": 0,
+            "knownBytesReceived": 0
+          },
+          {
+            "address": "[2001:4860:4860::8888]:443",
+            "sendEvents": 0,
+            "knownBytesSent": 0,
+            "unknownSendSizes": 0,
+            "receiveEvents": 0,
+            "knownBytesReceived": 0
+          }
+        ],
+        "externalHttpOrigins": [
+          "http://clients2.google.com",
+          "https://accounts.google.com",
+          "https://www.gstatic.com",
+          "https://www.google.com",
+          "https://content-autofill.googleapis.com"
+        ]
+      },
+      "appExternalOrigins": [],
+      "pageErrors": [],
+      "checks": {
+        "browserPageErrorsAbsent": true,
+        "appRequestsLoopbackOnly": true,
+        "requiredAssetsObserved": true,
+        "fakeCaptureStopped": true,
+        "tcpConnectionsLoopbackOnly": true,
+        "noNonLoopbackUdpConnectObserved": false,
+        "noNonLoopbackOrUnknownUdpSendObserved": true,
+        "networkEventsObserved": true,
+        "noExternalHttpOriginsObserved": false
+      },
+      "proxy": {
+        "mode": "loopback HTTP reject proxy; app loopback bypasses proxy",
+        "origin": "http://127.0.0.1:35481",
+        "deniedRequests": 19
+      },
+      "limitations": [
+        "Isolated headless Chrome; camera modes use only fake video and never request audio. No real participants or images were recorded.",
+        "No role confirmation, DB recording, dialogue, ASR, Ollama or VOICEVOX path was exercised. Not full-session acceptance.",
+        "Playwright default flags suppress some browser background services. No app request interception or offline API was installed. Proxy mode deliberately rejects external HTTP(S); it does not prove the absence of attempted requests.",
+        "NetLog covers this browser process and Workers, not the server or the whole machine. TCP/UDP observations are separate; this is not an OS firewall or packet capture.",
+        "External URL paths, all query strings, headers, bodies, cookies, credentials, images, face data and transcripts are omitted. Raw NetLog and temporary profile are deleted.",
+        "No two-person precision, Mac compatibility or A/B/C performance claim is supported by this synthetic component observation."
+      ]
+    }
+  ],
+  "acceptance": "incomplete: ordinary Chrome attempts external requests; server-side, full session and OS traffic unverified"
+}

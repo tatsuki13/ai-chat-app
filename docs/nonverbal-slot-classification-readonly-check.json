@@ -1,0 +1,61 @@
+{
+  "kind": "read-only local classification contract check on existing failed topic",
+  "sessionId": "cmy2rjizu001l8oju5ui55en4",
+  "topicId": "current_life_values",
+  "inputCount": 25,
+  "classifiedCount": 14,
+  "prefixCount": 0,
+  "llmSucceeded": true,
+  "rejectionReasons": {},
+  "processingStateUnchanged": true,
+  "metrics": [
+    {
+      "event": "inference",
+      "sessionId": "cmy2rjizu001l8oju5ui55en4",
+      "callId": "a81a9213-7d62-4bf0-aa6e-098ada3b7792",
+      "provider": "ollama",
+      "model": "gemma4:26b-a4b-it-q4_K_M",
+      "operation": "slot_classification",
+      "format": "json_schema",
+      "promptVersion": "38599ccac42c5497",
+      "regenerationCount": 0,
+      "durationMs": 7786,
+      "outcome": "received",
+      "errorCode": null,
+      "modelLoadMs": 1.507543,
+      "inputProcessingMs": 491.547,
+      "outputGenerationMs": 7190.907,
+      "inputTokens": 2051,
+      "outputTokens": 695,
+      "ollamaTotalMs": 7780.1975,
+      "stopReason": "stop",
+      "queueMs": 0
+    },
+    {
+      "event": "validation",
+      "sessionId": "cmy2rjizu001l8oju5ui55en4",
+      "callId": "a81a9213-7d62-4bf0-aa6e-098ada3b7792",
+      "stage": "json",
+      "result": "valid"
+    },
+    {
+      "event": "validation",
+      "sessionId": "cmy2rjizu001l8oju5ui55en4",
+      "callId": "a81a9213-7d62-4bf0-aa6e-098ada3b7792",
+      "stage": "schema",
+      "result": "valid"
+    },
+    {
+      "event": "validation",
+      "sessionId": "cmy2rjizu001l8oju5ui55en4",
+      "callId": "a81a9213-7d62-4bf0-aa6e-098ada3b7792",
+      "stage": "slots",
+      "result": "valid"
+    }
+  ],
+  "limitations": [
+    "No derived slot states, original speech or camera data were written.",
+    "Does not imply that final minutes or session completion succeeded.",
+    "No human ground truth: this tests format/completeness, not semantic or clinical accuracy."
+  ]
+}

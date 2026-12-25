@@ -24,6 +24,23 @@ export const ollamaSlotClassificationSchema = object({
   classifications: classificationList, unmatchedUtteranceIds: textList,
 });
 
+/** Restrict local classification to the exact topic, sub-slots and evidence
+ * supplied by this request. Runtime evidence/consent checks still apply. */
+export function ollamaSlotClassificationOutputSchema(input: { topicId: string; subSlotIds: string[]; evidenceIds: string[]; explicitDecisions?: boolean }): JsonSchema {
+  if (!input.topicId || !input.subSlotIds.length || !input.evidenceIds.length) throw new Error("classification_schema_scope_missing");
+  const evidence = { type: "array", items: oneOf([...new Set(input.evidenceIds)]) } as const;
+  return object({
+    classifications: { type: "array", items: object({
+      ...classificationFields,
+      mainSlotId: oneOf([input.topicId]),
+      subSlotId: oneOf([...new Set(input.subSlotIds)]),
+      evidenceUtteranceIds: evidence,
+      classificationNote: text,
+    }, Object.keys(classificationFields)) },
+    ...(input.explicitDecisions ? { unmatchedByUtteranceId: object(Object.fromEntries([...new Set(input.evidenceIds)].map(id => [id, flag]))) } : { unmatchedUtteranceIds: evidence }),
+  });
+}
+
 export function ollamaQuestionOutputSchema(input: {
   candidateIds: string[];
   topicId: string;
