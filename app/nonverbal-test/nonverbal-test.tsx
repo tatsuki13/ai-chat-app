@@ -14,7 +14,9 @@ const roleName = { elder: "親世代", caregiver: "子世代" };
 const reasons: Record<string, string> = { confirm_roles: "役割の確認待ち", face_missing: "顔が見えていません（角度は欠測、左右の役割設定は保持）", reacquiring: "戻った顔の位置を確認中（角度は欠測）", tracking_lost: "追跡が途切れました。この役割は再確認が必要です", tracking_gap: "計測時刻が不正なため、このフレームは欠測です", role_ambiguous: "顔が中央・重なり・同じ側にあり、このフレームは欠測です", pose_unavailable: "頭部角度を取得できません", face_too_small: "顔が小さく映っています", frame_edge: "顔が画角の端にあります", large_rotation: "大きな横向き・傾きのため角度は欠測です（役割は保持）" };
 const blank: Observation[] = ["elder", "caregiver"].map(role => ({ role: role as "elder" | "caregiver", face: null, valid: false, reason: "confirm_roles" }));
 const number = (n: number | null | undefined, unit = "") => n == null ? "—" : `${n.toFixed(1)}${unit}`;
-export default function NonverbalTest({ authenticated: initial, boundSession, onAuthenticationChange }: { authenticated: boolean; onAuthenticationChange?: (authenticated: boolean) => void; boundSession?: { id: string; dialogueStarted: boolean; ended: boolean } }) {
+import type { NonverbalOperationalState } from "../../lib/client/nonverbal/session-status";
+import { watchCameraPage } from "../../lib/client/nonverbal/camera-page";
+export default function NonverbalTest({ authenticated: initial, boundSession, onAuthenticationChange, researcherView = false, onOperationalState }: { authenticated: boolean; researcherView?: boolean; onOperationalState?: (state: NonverbalOperationalState) => void; onAuthenticationChange?: (authenticated: boolean) => void; boundSession?: { id: string; dialogueStarted: boolean; ended: boolean } }) {
   const [authenticated, setAuthenticated] = useState(initial), [key, setKey] = useState("");
   useEffect(() => { onAuthenticationChange?.(authenticated); }, [authenticated, onAuthenticationChange]);
   const [status, setStatus] = useState("停止中"), [error, setError] = useState("");
@@ -32,6 +34,8 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
   const saveId = useRef<string | null>(null);
   const recorder = useRef<SessionRecorder | null>(null), connecting = useRef(false), storageGeneration = useRef(0);
   const metricsRef = useRef<CameraMetrics | null>(null);
+  const operationalObserver = useRef(onOperationalState); operationalObserver.current = onOperationalState;
+  useEffect(() => { if (boundSession) operationalObserver.current?.({ sessionId: boundSession.id, capture: starting ? "starting" : running ? "running" : "stopped", error: !!error }); }, [boundSession?.id, running, starting, error]);
   const saving = saveState?.status === "starting" || saveState?.status === "saving";
   function closeRecording(reason: "user_stop" | "session_end" | "page_hidden" | "camera_error" | "role_change" = "user_stop") {
     storageGeneration.current++; const current = recorder.current; recorder.current = null;
@@ -42,7 +46,7 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
     connecting.current = true; pendingSignals.current = []; saveId.current = null; const attempt = ++storageGeneration.current;
     try {
       const next = await SessionRecorder.start({ sessionId: sessionId.trim(), elderOnLeft: elderLeft, parameters, metrics: metricsRef.current,
-        notify: state => { if (attempt === storageGeneration.current || saveId.current === state.runId) { saveId.current = state.runId; setSaveState(state); } },
+        notify: state => { if (attempt === storageGeneration.current || saveId.current === state.runId) { saveId.current = state.runId; setSaveState(state); operationalObserver.current?.({ sessionId: sessionId.trim(), save: state.status, error: state.status === "failed" }); } },
         fatal: message => { if (attempt === storageGeneration.current) { stop("非言語計測を停止しました", "camera_error"); setError(message); } },
       });
       if (attempt !== storageGeneration.current) { await next.close("user_stop"); return; }
@@ -90,13 +94,12 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
   }
   useEffect(() => {
     const stopForPage = () => stop("画面を離れたため停止しました。再接続してください。", "page_hidden");
-    const hidden = () => { if (document.hidden) stopForPage(); };
-    window.addEventListener("pagehide", stopForPage); document.addEventListener("visibilitychange", hidden);
+    const unwatch = watchCameraPage(video.current?.ownerDocument ?? document, stopForPage);
     const auth = setInterval(() => { void fetch("/api/researcher/session", { cache: "no-store" }).then(r => r.json()).then(data => {
       if (!data.authenticated) { stop("研究者認証の有効期限が切れました。"); setAuthenticated(false); }
     }).catch(() => stop("認証状態を確認できないため停止しました。")); }, 30000);
-    return () => { generation.current++; capture.current?.stop(); closeRecording("page_hidden"); nodTrial.current?.finish(); nodTrial.current = null; clearInterval(auth); window.removeEventListener("pagehide", stopForPage); document.removeEventListener("visibilitychange", hidden); };
-  }, []);
+    return () => { generation.current++; capture.current?.stop(); closeRecording("page_hidden"); nodTrial.current?.finish(); nodTrial.current = null; clearInterval(auth); unwatch(); };
+  }, [authenticated, researcherView]);
   async function login(event: React.FormEvent) {
     event.preventDefault(); setError("");
     try { const response = await fetch("/api/researcher/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }) });
@@ -141,9 +144,9 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
     setTrial(nodTrial.current.snapshot());
     setError(""); setStatus("計測中・役割確認済み"); setHistory([]);
   }
-  const compact = !!boundSession?.dialogueStarted && assigned;
+  const compact = !researcherView && !!boundSession?.dialogueStarted && assigned;
   const Root = boundSession ? "section" : "main";
-  return <Root className={`nv-page ${boundSession ? "nv-embedded" : ""} ${compact ? "nv-compact" : ""}`}>
+  return <Root className={`nv-page ${boundSession && !researcherView ? "nv-embedded" : ""} ${compact ? "nv-compact" : ""}`}>
     <header className="nv-header"><div><p className="nv-kicker">研究者向け · Phase 4</p><h1>カメラ・うなずき検出の確認</h1><p>座席固定で計測します。最初に左右と役割を設定してください。</p></div><span className={`nv-status ${running ? "active" : ""}`} role="status">{status}</span></header>
     <p className="nv-notice">映像・画像・ランドマークは保存しません。DB保存を開始した場合は角度と欠測理由だけをこのPCへ保存します。角度から同意・理解・心理状態を判定しません。</p>
     {!authenticated ? <form onSubmit={login} className="nv-card nv-login"><h2>研究者の確認</h2><label>研究者キー（ログイン用パスワード）<input type="password" autoComplete="current-password" value={key} onChange={e => setKey(e.target.value)} required /></label><button type="submit">確認画面を開く</button><p>この画面を起動した研究者が設定したログイン用パスワードを入力してください。</p></form> : <>
