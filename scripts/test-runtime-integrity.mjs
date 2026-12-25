@@ -117,6 +117,7 @@ function minutesFixture({ classificationError } = {}) {
   const g = { ...nonverbalSignals, performance: globalThis.performance, ...helper, prisma: db, Date, console: { error() {} },
     FINAL_MINUTES_ACTION_TYPE: "FINAL_MINUTES_REQUEST", FINAL_MINUTES_PROCESSING_TIMEOUT_MS: 180000,
     keepAiRequestLeaseAlive: () => () => {},
+    sharedContextEnabled: () => false,
     withLlmTrace: (_context, run) => run(),
     NextResponse: { json: (body, init) => Response.json(body, init) }, requiredString: v => typeof v === "string" ? v.trim() : "", optionalString: v => v,
     claimFinalMinutesRequest: async () => ({ status: "claimed" }), updateSlotsForAllTopics: async () => { if (classificationError) throw new Error(classificationError); return { updated: [], results: [] }; },

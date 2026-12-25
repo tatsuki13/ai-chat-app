@@ -8,6 +8,7 @@ import {
   getMinutesOpenAIModel,
 } from "./client";
 import { isLocalLlmOnly } from "./local-only";
+import { InferenceQueue } from "./inference-queue";
 
 type Purpose = "dialogue" | "minutes";
 type Provider = "openai" | "ollama";
@@ -52,12 +53,18 @@ type Metrics = {
 
 type ErrorCode = "invalid_config" | "cloud_disabled" | "missing_api_key" | "timeout"
   | "connection_failed" | "http_error" | "invalid_response" | "incomplete_response"
-  | "nonlocal_model" | "model_revision_changed" | "unload_failed";
+  | "nonlocal_model" | "model_revision_changed" | "unload_failed" | "queue_full";
 
+const llmErrorBrand = Symbol.for("acp.llm.error");
 export class LlmError extends Error {
+  readonly [llmErrorBrand] = true;
   constructor(public readonly code: ErrorCode, public readonly status?: number, detail?: string, public readonly metrics?: Metrics) {
     super(`LLM ${code}${detail ? `: ${detail}` : ""}`);
   }
+}
+
+function isLlmError(error: unknown): error is LlmError {
+  return error instanceof LlmError || Boolean(error && typeof error === "object" && (error as Record<symbol, unknown>)[llmErrorBrand] === true);
 }
 
 function resolveProvider(purpose: Purpose): Provider {
@@ -216,7 +223,7 @@ async function ollamaRequest(path: "/api/chat" | "/api/show" | "/api/generate" |
         resolve(data as OllamaResponse);
       } catch (error) {
         reject(signal.aborted ? new LlmError("timeout")
-          : error instanceof LlmError ? error : new LlmError("invalid_response"));
+          : isLlmError(error) ? error : new LlmError("invalid_response"));
       }
     });
     req.on("error", () => reject(new LlmError(signal.aborted ? "timeout" : "connection_failed")));
@@ -226,25 +233,37 @@ async function ollamaRequest(path: "/api/chat" | "/api/show" | "/api/generate" |
 
 // Next routes can load separate module instances inside one server process.
 const ollamaStateKey = Symbol.for("acp.ollama.inference");
-const server = globalThis as typeof globalThis & { [ollamaStateKey]?: { tail: Promise<void>; model?: string } };
-const ollamaState = server[ollamaStateKey] ??= { tail: Promise.resolve() };
+type OllamaState = { queue: InferenceQueue; model?: string; serialFallbackReason?: string };
+const server = globalThis as typeof globalThis & { [ollamaStateKey]?: OllamaState };
+if (server[ollamaStateKey] && !server[ollamaStateKey]?.queue) {
+  throw new LlmError("invalid_config", undefined, "Restart application after inference scheduler update");
+}
+const ollamaState: OllamaState = server[ollamaStateKey] ??= {
+  queue: new InferenceQueue({ limit: () => ollamaState.serialFallbackReason ? 1 : configuredConcurrency(),
+    abortError: () => new LlmError("timeout"), fullError: () => new LlmError("queue_full") }),
+};
 
-async function runQueued<T>(signal: AbortSignal, operation: () => Promise<T>) {
-  const pending = ollamaState.tail.then(() => {
-    if (signal.aborted) throw new LlmError("timeout");
-    return operation();
-  });
-  ollamaState.tail = pending.then(() => {}, () => {});
-  let abort: () => void = () => {};
-  const timeout = new Promise<never>((_, reject) => {
-    abort = () => reject(new LlmError("timeout"));
-    signal.addEventListener("abort", abort, { once: true });
-  });
-  try {
-    return await Promise.race([pending, timeout]);
-  } finally {
-    signal.removeEventListener("abort", abort);
-  }
+function configuredConcurrency(): 1 | 2 {
+  const value = process.env.ACP_OLLAMA_MAX_CONCURRENCY?.trim() || "1";
+  if (value !== "1" && value !== "2") throw new LlmError("invalid_config", undefined, "ACP_OLLAMA_MAX_CONCURRENCY must be 1 or 2");
+  return value === "2" ? 2 : 1;
+}
+
+export function getOllamaInferenceState() {
+  const configuredLimit = configuredConcurrency();
+  return { configuredLimit, effectiveLimit: ollamaState.serialFallbackReason ? 1 : configuredLimit,
+    serialFallbackReason: ollamaState.serialFallbackReason ?? null, ...ollamaState.queue.snapshot() };
+}
+
+function fallBackToSerial(error: unknown) {
+  let capacity: number;
+  try { capacity = configuredConcurrency(); } catch { return; }
+  if (capacity !== 2 || ollamaState.serialFallbackReason || !isLlmError(error)) return;
+  const overloaded = error.code === "http_error" && [500, 503, 507].includes(error.status ?? 0);
+  const concurrentTimeout = error.code === "timeout" && ollamaState.queue.snapshot().active > 1;
+  if (!overloaded && !concurrentTimeout) return;
+  ollamaState.serialFallbackReason = overloaded ? "daemon_server_error" : "concurrent_timeout";
+  logLlmEvent("inference", { operation: "scheduling", outcome: "serial_fallback", reason: ollamaState.serialFallbackReason }, true);
 }
 
 async function ensureLocalModel(model: string, signal: AbortSignal) {
@@ -294,63 +313,79 @@ function isCompleteJsonObject(content: string) {
 async function generateOllama(input: Generation, purpose: Purpose, model: string, enforceLocal: boolean) {
   const reference = (name: string) => enforceLocal ? `${name}:local` : name;
   const settings = ollamaOptions(purpose);
+  configuredConcurrency();
   const signal = AbortSignal.timeout(settings.timeoutMs);
   const queuedAt = performance.now();
-  return runQueued(signal, async () => {
-    const queueMs = Math.round(performance.now() - queuedAt);
+  const expectedDigest = process.env[`ACP_OLLAMA_${purpose.toUpperCase()}_DIGEST`];
+  let queueMs: number | undefined;
+  let checked = false;
+  const check = async () => {
     await ensureLocalModel(reference(model), signal);
-    const expectedDigest = process.env[`ACP_OLLAMA_${purpose.toUpperCase()}_DIGEST`];
     if (expectedDigest) {
       const { models } = await ollamaRequest("/api/tags", undefined, signal);
       if (modelDigest(models, model) !== expectedDigest) throw new LlmError("model_revision_changed");
     }
-    const previous = ollamaState.model;
-    if (previous && previous !== model) {
-      // Omit prompt and send keep_alive:0 to release the old model before loading the new one.
-      try {
-        await ensureLocalModel(reference(previous), signal);
-        const unloaded = await ollamaRequest("/api/generate", { model: reference(previous), stream: false, keep_alive: 0 }, signal);
-        if (!unloaded.done || unloaded.done_reason !== "unload") throw new LlmError("unload_failed");
-      } catch (error) {
-        if (!(error instanceof LlmError && error.status === 404)) throw error;
+  };
+  return ollamaState.queue.enqueue({
+    resource: `${reference(model)}|${settings.numCtx}|${expectedDigest ?? ""}`,
+    priority: input.operation === "question" || input.operation === "moderator" ? "question" : "background",
+    exclusive: settings.keepAlive === 0 || /^0+(?:\.0+)?(?:ns|us|ms|s|m|h)$/.test(String(settings.keepAlive)),
+    signal,
+    prepare: async () => {
+      queueMs = Math.round(performance.now() - queuedAt);
+      await check(); checked = true;
+      const previous = ollamaState.model;
+      if (previous && previous !== model) {
+        try {
+          await ensureLocalModel(reference(previous), signal);
+          const unloaded = await ollamaRequest("/api/generate", { model: reference(previous), stream: false, keep_alive: 0 }, signal);
+          if (!unloaded.done || unloaded.done_reason !== "unload") throw new LlmError("unload_failed");
+        } catch (error) {
+          if (!(isLlmError(error) && error.status === 404)) throw error;
+        }
       }
-    }
-    // Track attempted loads as well, since a timeout may occur after the daemon starts loading.
-    ollamaState.model = model;
-    const { format } = input;
-    input.onCall?.();
-    const data = await ollamaRequest("/api/chat", {
-      model: reference(model),
-      messages: input.messages,
-      stream: false,
-      ...(format.type === "text" ? {} : { format: format.type === "json_object" ? input.ollamaSchema ?? "json" : format.json_schema.schema }),
-      options: {
-        temperature: settings.temperature,
-        num_ctx: settings.numCtx,
-        num_predict: input.maxOutputTokens ?? (input.operation === "question"
-          ? settings.questionMaxOutputTokens ?? settings.maxOutputTokens : settings.maxOutputTokens),
-      },
-      think: settings.think,
-      keep_alive: settings.keepAlive,
-    }, signal);
-    if (data.remote_model || data.remote_host) throw new LlmError("nonlocal_model");
-    const metrics: Metrics = {
-      inputTokens: numeric(data.prompt_eval_count),
-      outputTokens: numeric(data.eval_count),
-      modelLoadMs: ms(data.load_duration),
-      inputProcessingMs: ms(data.prompt_eval_duration),
-      outputGenerationMs: ms(data.eval_duration),
-      ollamaTotalMs: ms(data.total_duration),
-      stopReason: data.done_reason === "stop" || data.done_reason === "length" ? data.done_reason : undefined,
-    };
-    const content = data.message?.content;
-    if (!data.done) throw new LlmError("incomplete_response", undefined, undefined, metrics);
-    if (typeof content !== "string") throw new LlmError("invalid_response", undefined, undefined, metrics);
-    // Some local runtimes continue emitting whitespace after closing the JSON object.
-    if (data.done_reason === "length" && (format.type === "text" || !isCompleteJsonObject(content))) {
-      throw new LlmError("incomplete_response", undefined, undefined, metrics);
-    }
-    return { content, metrics, queueMs };
+      ollamaState.model = model;
+    },
+    run: async () => {
+      queueMs ??= Math.round(performance.now() - queuedAt);
+      try {
+        if (!checked) await check();
+        const { format } = input;
+        input.onCall?.();
+        const data = await ollamaRequest("/api/chat", {
+          model: reference(model),
+          messages: input.messages,
+          stream: false,
+          ...(format.type === "text" ? {} : { format: format.type === "json_object" ? input.ollamaSchema ?? "json" : format.json_schema.schema }),
+          options: {
+            temperature: settings.temperature,
+            num_ctx: settings.numCtx,
+            num_predict: input.maxOutputTokens ?? (input.operation === "question"
+              ? settings.questionMaxOutputTokens ?? settings.maxOutputTokens : settings.maxOutputTokens),
+          },
+          think: settings.think,
+          keep_alive: settings.keepAlive,
+        }, signal);
+        if (data.remote_model || data.remote_host) throw new LlmError("nonlocal_model");
+        const metrics: Metrics = {
+          inputTokens: numeric(data.prompt_eval_count),
+          outputTokens: numeric(data.eval_count),
+          modelLoadMs: ms(data.load_duration),
+          inputProcessingMs: ms(data.prompt_eval_duration),
+          outputGenerationMs: ms(data.eval_duration),
+          ollamaTotalMs: ms(data.total_duration),
+          stopReason: data.done_reason === "stop" || data.done_reason === "length" ? data.done_reason : undefined,
+        };
+        const content = data.message?.content;
+        if (!data.done) throw new LlmError("incomplete_response", undefined, undefined, metrics);
+        if (typeof content !== "string") throw new LlmError("invalid_response", undefined, undefined, metrics);
+        // Some local runtimes continue emitting whitespace after closing the JSON object.
+        if (data.done_reason === "length" && (format.type === "text" || !isCompleteJsonObject(content))) {
+          throw new LlmError("incomplete_response", undefined, undefined, metrics);
+        }
+        return { content, metrics, queueMs };
+      } catch (error) { fallBackToSerial(error); throw error; }
+    },
   });
 }
 
@@ -381,7 +416,7 @@ async function generateOpenAI(input: Generation, purpose: Purpose, model: string
 }
 
 function safeError(error: unknown) {
-  if (error instanceof LlmError) return error;
+  if (isLlmError(error)) return error;
   const name = error instanceof Error ? error.name : undefined;
   const status = (error as { status?: unknown } | null)?.status;
   if (typeof status === "number") return new LlmError("http_error", status);
@@ -398,6 +433,10 @@ function logMetrics(metrics?: Metrics) {
 }
 
 export async function generateLlm(input: Generation) {
+  input = { ...input, messages: input.messages.map(message => ({ ...message })),
+    format: structuredClone(input.format),
+    ...(input.ollamaSchema ? { ollamaSchema: structuredClone(input.ollamaSchema) } : {}),
+  };
   const startedAt = performance.now();
   const callId = randomUUID();
   const purpose = input.operation === "minutes" ? "minutes" : "dialogue";

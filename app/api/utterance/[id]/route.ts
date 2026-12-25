@@ -3,6 +3,7 @@ import { normalizeConversationSpeaker } from "../../../../lib/acp-mvp";
 import { resetSlotProcessingAfterUtteranceChange } from "../../../../lib/acp-store";
 import { prisma } from "../../../../lib/prisma";
 import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../../lib/server/conversation-write";
+import { markSharedAnalysisPending, scheduleSharedAnalysis } from "../../../../lib/server/shared-dialogue-background";
 
 export const runtime = "nodejs";
 
@@ -31,15 +32,18 @@ export async function PATCH(request: Request, context: RouteContext) {
     if (!target) return NextResponse.json({ error: "Utterance not found" }, { status: 404 });
     const utterance = await withConversationLock(target.sessionId, async tx => {
       await assertConversationOpen(tx, target.sessionId);
-      return tx.sessionUtterance.update({
+      const saved = await tx.sessionUtterance.update({
         where: { id },
         data: {
           speaker,
           text,
         },
       });
+      await markSharedAnalysisPending(target.sessionId, tx);
+      return saved;
     });
     await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id]);
+    await scheduleSharedAnalysis(utterance.sessionId);
 
     return NextResponse.json({
       utterance: {
@@ -81,9 +85,12 @@ export async function DELETE(_request: Request, context: RouteContext) {
 
     await withConversationLock(utterance.sessionId, async tx => {
       await assertConversationOpen(tx, utterance.sessionId);
-      return tx.sessionUtterance.delete({ where: { id } });
+      const deleted = await tx.sessionUtterance.delete({ where: { id } });
+      await markSharedAnalysisPending(utterance.sessionId, tx);
+      return deleted;
     });
     await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id]);
+    await scheduleSharedAnalysis(utterance.sessionId);
 
     return NextResponse.json({ ok: true });
   } catch (error) {

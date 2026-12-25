@@ -1,4 +1,5 @@
 import { anonymizeACPText } from "./anonymize-acp-text";
+import type { SharedDialogueMemory } from "./ai/shared-dialogue-view";
 
 export const ACP_SLOT_NAMES = [
   "今の生活で大切にしていること",
@@ -617,6 +618,9 @@ export type QuestionDecisionReason =
   | "no_useful_question" | "no_topic_utterances" | "technical_error";
 export type QuestionSlotReference = { topic_id: string; slot_id: string };
 export type QuestionPolicyMetadata = {
+  shared_context_revision?: number | null;
+  shared_context_id?: string | null;
+  shared_pending_utterance_ids?: string[];
   question_type: QuestionType | null;
   decision: "next_question" | "advance_topic" | "opening_question" | "error";
   decision_reason: QuestionDecisionReason;
@@ -672,6 +676,14 @@ export type FinalMinutesResult = {
     slots: AcpSlotState[];
     acp_minutes?: ACPMinutes;
     acp_minutes_llm_input?: ACPMinutesLLMInput;
+    shared_dialogue?: SharedDialogueMemory;
+    acp_minutes_generation?: {
+      mode: "theme";
+      inputVersion: string;
+      promptVersion: string;
+      partIds: string[];
+      configuration: unknown;
+    };
     acp_minutes_llm_meta?: {
       source: "openai" | "ollama" | "fallback" | "error";
       llmSucceeded: boolean;
@@ -739,6 +751,8 @@ export type ACPAspectCertainty = "明確" | "条件付き" | "迷いあり" | "�
 export type ACPAspectSpeaker = "本人" | "家族" | "その他";
 
 export type ACPAspectEvidence = {
+  isHistorical?: boolean;
+  informationRevisionId?: string;
   value: string;
   evidence?: string;
   speaker?: ACPAspectSpeaker;
@@ -2044,7 +2058,19 @@ export function validateACPMinutes(
   };
 }
 
-export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: string) {
+export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: string, options?: { includeNarratives?: boolean }) {
+  const narrativeLines = (themeId: keyof ACPMinutes["themes"]) => {
+    if (!options?.includeNarratives) return [];
+    const narrative = minutes.narratives?.[themeId];
+    if (!narrative) return [];
+    const sections = [
+      ["現在の考え", narrative.currentThought ? [narrative.currentThought] : []],
+      ["背景", narrative.background ? [narrative.background] : []],
+      ["条件", narrative.conditions ?? []], ["迷い・未決定", narrative.uncertainties ?? []],
+      ["併存する希望・懸念", narrative.tensions ?? []], ["確認が必要なこと", narrative.confirmationNeeded ?? []],
+    ] as const;
+    return sections.flatMap(([label, items]) => items.map(item => `${label}：${item.text}`));
+  };
   const lines = [
     "# これからの暮らしと大切にしたいこと",
     "",
@@ -2063,6 +2089,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...minutes.overall_summary.undecided_things.map((item) => item.text),
   ]);
   appendMinutesSection(lines, minutes.themes.current_life_values.title, [
+    ...narrativeLines("current_life_values"),
     ...prefixValues("今、暮らしを支えているもの", minutes.themes.current_life_values.life_supports),
     ...prefixValues("それが大切な理由", nullableToArray(minutes.themes.current_life_values.reason)),
     ...prefixValues("大切な人とのつながり", minutes.themes.current_life_values.background.relationships),
@@ -2070,6 +2097,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...prefixValues("自宅や地域への思い", minutes.themes.current_life_values.background.attachment),
   ]);
   appendMinutesSection(lines, minutes.themes.future_life_continuity.title, [
+    ...narrativeLines("future_life_continuity"),
     ...prefixValues("これからも続けたいこと", minutes.themes.future_life_continuity.continued_activity),
     ...prefixValues("できる限り自分で続けたいこと", minutes.themes.future_life_continuity.self_continuation),
     ...prefixValues("失いたくないもの", minutes.themes.future_life_continuity.not_want_to_lose),
@@ -2078,6 +2106,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...prefixValues("続けるために大切になりそうなこと", minutes.themes.future_life_continuity.important_for_continuation),
   ]);
   appendMinutesSection(lines, minutes.themes.selfhood.title, [
+    ...narrativeLines("selfhood"),
     ...prefixValues("自分で決めていたいこと", minutes.themes.selfhood.self_determination),
     ...prefixValues("周囲に大切にしてほしいこと", minutes.themes.selfhood.respect),
     ...prefixValues("生きがいや、自分の役割", minutes.themes.selfhood.purpose_or_role),
@@ -2087,6 +2116,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...prefixValues("心身の快適さ", minutes.themes.selfhood.other_important_things.comfort),
   ]);
   appendMinutesSection(lines, minutes.themes.care_support.title, [
+    ...narrativeLines("care_support"),
     ...prefixValues("こんな手助けなら受け入れやすい", minutes.themes.care_support.acceptable_support),
     ...prefixValues("こういう手助けは避けたい", minutes.themes.care_support.unacceptable_support),
     ...prefixValues("手助けを受けても、自分で続けたいこと", minutes.themes.care_support.self_scope),
@@ -2096,6 +2126,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...prefixValues("支援を受けたい条件", minutes.themes.care_support.support_condition),
   ]);
   appendMinutesSection(lines, minutes.themes.family_communication.title, [
+    ...narrativeLines("family_communication"),
     ...prefixValues("家族にお願いしたいこと", minutes.themes.family_communication.request),
     ...prefixValues("家族に負担をかけることについて", minutes.themes.family_communication.burden_concern),
     ...prefixValues("家族への気持ち", minutes.themes.family_communication.feelings),
@@ -2105,6 +2136,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...prefixValues("まだ言葉にできていないこと", minutes.themes.family_communication.unspoken),
   ]);
   appendMinutesSection(lines, minutes.themes.proxy_decision_support.title, [
+    ...narrativeLines("proxy_decision_support"),
     ...prefixValues("相談してほしい人", minutes.themes.proxy_decision_support.trusted_person),
     ...prefixValues("その人を信頼している理由", minutes.themes.proxy_decision_support.trust_reason),
     ...prefixValues("その人に知っておいてほしい自分の考え", minutes.themes.proxy_decision_support.values_to_share),
@@ -2146,7 +2178,7 @@ function getAspectValues(
   return uniqueStrings(
     theme.aspects
       .filter((aspect) => idSet.has(aspect.aspect_id))
-      .flatMap((aspect) => aspect.evidence.map(formatACPAspectForMinutes)),
+      .flatMap((aspect) => aspect.evidence.filter(evidence => !evidence.isHistorical).map(formatACPAspectForMinutes)),
   );
 }
 
@@ -2392,7 +2424,7 @@ function groundedTextDebugRows(
 function normalizeGroundedTextArray(
   value: unknown,
   themeId: keyof ACPMinutes["themes"],
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null,
   fallback: GroundedMinutesText[] = [],
   options: { rejectRawCopy?: boolean; section?: "uncertainties" | "tensions" } = {},
 ) {
@@ -2408,7 +2440,7 @@ function normalizeGroundedTextArray(
 function normalizeGroundedText(
   value: unknown,
   themeId: keyof ACPMinutes["themes"],
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null,
   options: { rejectRawCopy?: boolean } = {},
 ): GroundedMinutesText | null {
   if (!value || typeof value !== "object") return null;
@@ -2420,7 +2452,7 @@ function normalizeGroundedText(
   if (evidenceIndex) {
     const validSourceUtteranceIds = sourceUtteranceIds.filter((id) => {
       const evidence = evidenceIndex.get(id);
-      if (!evidence || evidence.themeId !== themeId) return false;
+      if (!evidence || (evidence.themeId !== themeId && !evidence.themeIds?.includes(themeId))) return false;
       return evidence.speaker === "本人" || evidence.speaker === "家族";
     });
     if (validSourceUtteranceIds.length === 0) return null;
@@ -2475,13 +2507,14 @@ function hasExplicitTensionForMinutes(text: string) {
 }
 
 function buildMinutesEvidenceIndex(input: ACPMinutesLLMInput) {
-  const index = new Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }>();
+  const index = new Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }>();
   input.themes.forEach((theme) => {
     theme.aspects.forEach((aspect) => {
       aspect.evidence.forEach((evidence) => {
         if (!evidence.sourceUtteranceId) return;
         index.set(evidence.sourceUtteranceId, {
           themeId: theme.theme_id,
+          themeIds: [...new Set([...(index.get(evidence.sourceUtteranceId)?.themeIds ?? []), theme.theme_id])],
           speaker: evidence.speaker,
           text: evidence.evidence ?? evidence.value,
         });
@@ -2657,7 +2690,7 @@ function normalizeStringArray(value: unknown) {
 
 function normalizeGeneratedSummaries(
   value: unknown,
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
 ): ACPGeneratedSummary[] {
   if (!Array.isArray(value)) return [];
   return value
@@ -2681,7 +2714,7 @@ function normalizeGeneratedSummaries(
 
 function normalizeGeneratedConnections(
   value: unknown,
-  evidenceIndex: Map<string, { themeId: string; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
+  evidenceIndex: Map<string, { themeId: string; themeIds?: string[]; speaker?: ACPAspectSpeaker; text?: string }> | null = null,
 ): ACPGeneratedConnection[] {
   if (!Array.isArray(value)) return [];
   return value

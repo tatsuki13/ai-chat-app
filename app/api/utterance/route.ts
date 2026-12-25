@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { prisma } from "../../../lib/prisma";
 import { normalizeConversationSpeaker } from "../../../lib/acp-mvp";
 import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../lib/server/conversation-write";
+import { markSharedAnalysisPending, scheduleSharedAnalysis } from "../../../lib/server/shared-dialogue-background";
 import {
   createUtteranceTiming,
   pickUtteranceTimingBase,
@@ -77,7 +78,7 @@ export async function POST(request: Request) {
         }
       }
       await assertConversationOpen(tx, sessionId);
-      return tx.sessionUtterance.create({
+      const saved = await tx.sessionUtterance.create({
         data: {
           ...(clientUtteranceId ? { id: clientUtteranceId } : {}),
           sessionId,
@@ -92,7 +93,10 @@ export async function POST(request: Request) {
           analysisVersion: UTTERANCE_ANALYSIS_VERSION,
         },
       });
+      await markSharedAnalysisPending(sessionId, tx);
+      return saved;
     });
+    await scheduleSharedAnalysis(sessionId);
     return NextResponse.json({
       utterance: {
         id: utterance.id,

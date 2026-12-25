@@ -22,6 +22,7 @@ const schema = { type: "object", additionalProperties: false, required: ["value"
 const structured = { type: "json_schema", json_schema: { name: "sample", strict: true, schema } };
 const complete = (content = '{"value":"ok"}') => ({ done: true, message: { content }, prompt_eval_count: 2,
   eval_count: 3, load_duration: 4e6, prompt_eval_duration: 5e6, eval_duration: 6e6, total_duration: 15e6 });
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 function fixture(t, env = {}, respond = () => complete()) {
   for (const key of Object.keys(process.env)) {
@@ -135,7 +136,7 @@ test("Ollama maps all formats and settings and logs metrics without private cont
   assert.doesNotMatch(JSON.stringify(f.logs), /private-participant-marker|local plain|secret-key/);
 });
 
-test("classification completes before unload; another dialogue generation waits through minutes", async t => {
+test("queued questions precede background minutes without unloading an active model", async t => {
   let release;
   let started;
   const running = new Promise(resolve => { started = resolve; });
@@ -157,10 +158,142 @@ test("classification completes before unload; another dialogue generation waits 
   release();
   await Promise.all([classification, minute, question]);
   assert.deepEqual(chatOrder, [
-    ["/api/chat", "qwen3.5:4b"], ["/api/generate", "qwen3.5:4b"], ["/api/chat", "qwen3.5:9b"],
-    ["/api/generate", "qwen3.5:9b"], ["/api/chat", "qwen3.5:4b"],
+    ["/api/chat", "qwen3.5:4b"], ["/api/chat", "qwen3.5:4b"],
+    ["/api/generate", "qwen3.5:4b"], ["/api/chat", "qwen3.5:9b"],
   ]);
   assert.ok(f.local.filter(call => call.path === "/api/generate").every(call => call.payload.keep_alive === 0));
+});
+
+test("two-slot Gemma requests overlap but never mix input messages or responses", { timeout: 3000 }, async t => {
+  const started = deferred(), release = deferred(); let active = 0, peak = 0;
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2" }, async (path, payload) => {
+    if (path !== "/api/chat") return;
+    active++; peak = Math.max(peak, active);
+    try {
+      const id = payload.messages[0].content;
+      if (id === "background") { started.resolve(); await release.promise; }
+      return complete(JSON.stringify({ value: id }));
+    } finally { active--; }
+  });
+  const background = f.generate("slot_classification", json, { messages: [{ role: "user", content: "background" }] });
+  await started.promise;
+  const question = await f.generate("question", json, { messages: [{ role: "user", content: "question" }] });
+  assert.equal(JSON.parse(question.content).value, "question"); assert.equal(peak, 2);
+  assert.equal(f.llm.getOllamaInferenceState().active, 1);
+  release.resolve(); assert.equal(JSON.parse((await background).content).value, "background");
+  assert.equal(f.local.filter(call => call.path === "/api/generate").length, 0);
+  assert.deepEqual(f.openai, []);
+});
+
+test("model unloading waits until both active requests have settled", { timeout: 3000 }, async t => {
+  const a = deferred(), b = deferred(), startedA = deferred(), startedB = deferred(); let active = 0;
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2",
+    OLLAMA_DIALOGUE_MODEL: "gemma4:26b", OLLAMA_MINUTES_MODEL: "different:26b" }, async (path, payload) => {
+    if (path === "/api/generate") assert.equal(active, 0);
+    if (path !== "/api/chat") return;
+    active++;
+    try {
+      if (payload.messages[0].content === "a") { startedA.resolve(); await a.promise; }
+      if (payload.messages[0].content === "b") { startedB.resolve(); await b.promise; }
+    } finally { active--; }
+  });
+  const first = f.generate("slot_classification", json, { messages: [{ role: "user", content: "a" }] }); await startedA.promise;
+  const second = f.generate("question", json, { messages: [{ role: "user", content: "b" }] }); await startedB.promise;
+  const minute = f.generate("minutes", structured);
+  a.resolve(); await first; await delay(0);
+  assert.equal(f.local.filter(call => call.path === "/api/generate").length, 0);
+  b.resolve(); await Promise.all([second, minute]);
+  assert.equal(f.local.filter(call => call.path === "/api/generate").length, 1);
+});
+
+test("daemon capacity errors latch serial mode without retrying the failed request", { timeout: 3000 }, async t => {
+  const started = deferred(), release = deferred(); let chats = 0;
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2" }, async path => {
+    if (path !== "/api/chat") return;
+    const index = ++chats;
+    if (index === 1) { started.resolve(); await release.promise; }
+    if (index === 2) return { status: 503, raw: "private daemon response" };
+  });
+  const background = f.generate("slot_classification", json); await started.promise;
+  await assert.rejects(f.generate("question", json), { code: "http_error", status: 503 });
+  const state = f.llm.getOllamaInferenceState();
+  assert.equal(state.configuredLimit, 2); assert.equal(state.effectiveLimit, 1);
+  assert.equal(state.serialFallbackReason, "daemon_server_error");
+  const next = f.generate("question", json); await delay(0); assert.equal(chats, 2);
+  release.resolve(); await Promise.all([background, next]); assert.equal(chats, 3);
+  assert.doesNotMatch(JSON.stringify(f.logs), /private daemon response/);
+});
+
+test("a timeout while two requests are active switches later work to serial", { timeout: 3000 }, async t => {
+  const started = [deferred(), deferred()], release = deferred(), controller = new AbortController(); let chats = 0;
+  t.mock.method(AbortSignal, "timeout", () => controller.signal);
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2" }, async path => {
+    if (path !== "/api/chat") return;
+    started[chats++]?.resolve(); await release.promise;
+  });
+  const background = assert.rejects(f.generate("slot_classification", json), { code: "timeout" });
+  await started[0].promise;
+  const question = assert.rejects(f.generate("question", json), { code: "timeout" });
+  await started[1].promise;
+  controller.abort(); await Promise.all([background, question]); release.resolve();
+  assert.equal(chats, 2);
+  assert.equal(f.llm.getOllamaInferenceState().serialFallbackReason, "concurrent_timeout");
+  assert.equal(f.llm.getOllamaInferenceState().effectiveLimit, 1);
+});
+
+test("invalid generated content does not masquerade as a capacity problem", async t => {
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2" }, path => path === "/api/chat" ? { done: false } : undefined);
+  await assert.rejects(f.generate("question", json), { code: "incomplete_response" });
+  assert.equal(f.llm.getOllamaInferenceState().effectiveLimit, 2);
+  assert.equal(f.llm.getOllamaInferenceState().serialFallbackReason, null);
+});
+
+test("unload-on-completion requests are exclusive even when the model and context size match", { timeout: 3000 }, async t => {
+  const started = deferred(), release = deferred(); let chats = 0;
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "2", OLLAMA_DIALOGUE_NUM_CTX: "8192" }, async path => {
+    if (path !== "/api/chat") return;
+    chats++; if (chats === 1) { started.resolve(); await release.promise; }
+  });
+  const minute = f.generate("minutes", structured); await started.promise;
+  const question = f.generate("question", json); await delay(0); assert.equal(chats, 1);
+  release.resolve(); await Promise.all([minute, question]); assert.equal(chats, 2);
+});
+
+test("queued input messages and schemas are snapshotted before the caller can mutate them", { timeout: 3000 }, async t => {
+  const started = deferred(), release = deferred(); let chats = 0;
+  const f = fixture(t, { LLM_PROVIDER: "ollama" }, async path => {
+    if (path !== "/api/chat") return;
+    chats++; if (chats === 1) { started.resolve(); await release.promise; }
+  });
+  const active = f.generate("slot_classification", json); await started.promise;
+  const requestMessages = [{ role: "user", content: "original-context" }];
+  const format = structuredClone(structured);
+  const next = f.generate("question", format, { messages: requestMessages });
+  requestMessages[0].content = "mutated-context"; format.json_schema.schema.properties.value.type = "number";
+  release.resolve(); await Promise.all([active, next]);
+  const second = f.local.filter(call => call.path === "/api/chat")[1].payload;
+  assert.equal(second.messages[0].content, "original-context"); assert.equal(second.format.properties.value.type, "string");
+});
+
+test("concurrency values outside one or two fail before contacting the daemon", async t => {
+  const f = fixture(t, { LLM_PROVIDER: "ollama", ACP_OLLAMA_MAX_CONCURRENCY: "3" });
+  for (const value of ["0", "3", "2.0", "invalid"]) {
+    process.env.ACP_OLLAMA_MAX_CONCURRENCY = value;
+    await assert.rejects(f.generate("question", json), { code: "invalid_config" });
+  }
+  assert.deepEqual(f.local, []);
+});
+
+test("separate route module instances share capacity and preserve timeout error identities", { timeout: 3000 }, async t => {
+  const started = deferred(), release = deferred();
+  const first = fixture(t, { LLM_PROVIDER: "ollama" }, async path => {
+    if (path === "/api/chat") { started.resolve(); await release.promise; }
+  });
+  const running = first.generate("slot_classification", json); await started.promise;
+  const second = fixture(t, { LLM_PROVIDER: "ollama", OLLAMA_DIALOGUE_TIMEOUT_MS: "10" });
+  await assert.rejects(second.generate("question", json), { code: "timeout" });
+  assert.deepEqual(second.local, []);
+  release.resolve(); await running;
 });
 
 test("local-only rejects an OpenAI override and leaves room for an Ollama minutes override", async t => {

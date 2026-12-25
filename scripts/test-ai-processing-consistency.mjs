@@ -20,8 +20,8 @@ function matches(row, where) {
   });
 }
 
-function finalMinutesFixture(failure, { pause = false } = {}) {
-  let failAt = failure, calls = 0, inTransaction = false;
+function finalMinutesFixture(failure, { pause = false, shared = false } = {}) {
+  let failAt = failure, calls = 0, inTransaction = false, sharedCalls = 0, slotCalls = 0;
   let release;
   const generation = new Promise(resolve => { release = resolve; });
   let state = { session: { id: "s", participantCode: "test", startedAt: new Date(0), dialogueStartedAt: new Date(0), endedAt: null }, minutes: [], logs: [], events: [] };
@@ -62,13 +62,44 @@ function finalMinutesFixture(failure, { pause = false } = {}) {
       getSessionContext: async () => ({ session: { ...state.session, utterances: [] }, utterances: [], slotStates: [], subSlotStates: [] }),
       saveFinalMinutes: async (sessionId, minutes, tx) => { assert.equal(tx, db); return tx.finalMinute.create({ data: { sessionId, ...minutes } }); },
     },
-    "lib/ai/index.ts": { generateFinalMinutes: async () => { calls++; if (pause) await generation; return { markdown: "完成した議事録", json: {} }; } },
-    "lib/server/slot-processing.ts": { updateSlotsForAllTopics: async () => ({ updated: [], results: [] }) },
+    "lib/ai/index.ts": { generateFinalMinutes: async () => {
+      calls++; if (pause) await generation;
+      if (failAt === "partial") throw Object.assign(new Error("一部のテーマを再試行してください"), { name: "MinutesIncompleteError" });
+      return { markdown: "完成した議事録", json: {} };
+    } },
+    "lib/server/slot-processing.ts": { updateSlotsForAllTopics: async () => { slotCalls++; return { updated: [], results: [] }; } },
+    "lib/ai/shared-context-config.ts": { sharedContextEnabled: () => shared },
+    "lib/server/shared-dialogue-background.ts": { ensureSharedDialogueCurrent: async () => {
+      sharedCalls++;
+      if (failAt === "shared-pending") throw Object.assign(new Error("shared_analysis_incomplete"), { name: "SharedDialogueError" });
+    } },
   });
   const { POST } = load("app/api/ai/final-minutes/route.ts");
-  return { state: () => state, calls: () => calls, release, allowSuccess() { failAt = null; },
+  return { state: () => state, calls: () => calls, slotCalls: () => slotCalls, sharedCalls: () => sharedCalls, release, allowSuccess() { failAt = null; },
     run: (id = "r") => POST(new Request("http://localhost/api/ai/final-minutes", { method: "POST", body: JSON.stringify({ session_id: "s", request_id: id, finalize: true }) })) };
 }
+
+test("partial theme generation is retryable and cannot finalize or publish an incomplete record", async () => {
+  const f = finalMinutesFixture("partial");
+  const result = await f.run();
+  assert.equal(result.status, 503);
+  const body = await result.json();
+  assert.equal(body.retryable, true); assert.equal(body.error_code, "minutes_incomplete");
+  assert.equal(f.state().minutes.length, 0); assert.equal(f.state().session.endedAt, null);
+  f.allowSuccess(); assert.equal((await f.run("retry")).status, 200);
+  assert.equal(f.state().minutes.length, 1);
+});
+
+test("shared finalization waits for analysis and never writes incomplete minutes or updates question slots", async () => {
+  const f = finalMinutesFixture("shared-pending", { shared: true });
+  const response = await f.run();
+  assert.equal(response.status, 503); assert.equal((await response.json()).error_code, "shared_analysis_incomplete");
+  assert.equal(f.calls(), 0); assert.equal(f.slotCalls(), 0); assert.equal(f.sharedCalls(), 1);
+  assert.equal(f.state().minutes.length, 0); assert.equal(f.state().session.endedAt, null);
+  f.allowSuccess(); assert.equal((await f.run("retry")).status, 200);
+  assert.equal(f.calls(), 1); assert.equal(f.slotCalls(), 0); assert.equal(f.sharedCalls(), 2);
+  assert.equal(f.state().minutes.length, 1);
+});
 
 for (const stage of ["minutes", "log", "completion"]) {
   test(`finalization rolls back entirely when ${stage} fails, then retries without duplicate minutes`, async () => {

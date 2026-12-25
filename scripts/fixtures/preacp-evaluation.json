@@ -1,0 +1,50 @@
+{
+  "id": "preacp-six-themes-synthetic-v1",
+  "synthetic": true,
+  "groups": [
+    { "topicId": "current_life_values", "utterances": [
+      { "id": "life-question", "atMs": 0, "speaker": "caregiver", "text": "今の暮らしで楽しみにしていることは何ですか。" },
+      { "id": "garden", "atMs": 500, "speaker": "elder", "text": "毎朝、庭の花に水をやるのが楽しみです。これからも自分で続けたいです。" },
+      { "id": "garden-context", "atMs": 1000, "speaker": "caregiver", "text": "花のお世話をする時間が大切なのですね。", "requestQuestion": true },
+      { "id": "garden-reason", "atMs": 1500, "speaker": "elder", "text": "はい。花を見ていると気持ちが落ち着きます。" }
+    ] },
+    { "topicId": "future_life_continuity", "utterances": [
+      { "id": "continue-question", "atMs": 0, "speaker": "caregiver", "text": "これからも続けていきたい暮らしはありますか。" },
+      { "id": "walking", "atMs": 500, "speaker": "elder", "text": "近所を散歩して友人に会うことを続けたいです。疲れた日は短い距離で十分です。" },
+      { "id": "walking-context", "atMs": 1000, "speaker": "caregiver", "text": "会う時間と、無理をしないことが大切なのですね。", "requestQuestion": true },
+      { "id": "walking-confirm", "atMs": 1500, "speaker": "elder", "text": "そうです。友人と話せることが楽しみです。" }
+    ] },
+    { "topicId": "selfhood", "utterances": [
+      { "id": "self-question", "atMs": 0, "speaker": "caregiver", "text": "自分らしく暮らすために大切なことは何ですか。" },
+      { "id": "own-choice", "atMs": 500, "speaker": "elder", "text": "服や一日の過ごし方は自分で選びたいです。決める前には私に聞いてほしいです。" },
+      { "id": "self-context", "atMs": 1000, "speaker": "caregiver", "text": "ご自身で選ぶことを大切にしているのですね。", "requestQuestion": true },
+      { "id": "self-held", "atMs": 1500, "speaker": "elder", "text": "ほかのことは今は決められないので、あとで考えたいです。" }
+    ] },
+    { "topicId": "care_support", "utterances": [
+      { "id": "support-question", "atMs": 0, "speaker": "caregiver", "text": "手助けが必要になったら、どんな助けがあるとよいですか。" },
+      { "id": "garden-change", "atMs": 500, "speaker": "elder", "text": "さっき庭の水やりは自分で続けたいと言いましたが、重い水を運ぶのは難しいので、その部分は手伝ってほしいです。" },
+      { "id": "support-context", "atMs": 1000, "speaker": "caregiver", "text": "水を運ぶところは手伝ってもらいたいのですね。", "requestQuestion": true },
+      { "id": "garden-scope", "atMs": 1500, "speaker": "elder", "text": "はい。花を見て手入れすることは、できる範囲で自分で続けたいです。" }
+    ] },
+    { "topicId": "family_communication", "utterances": [
+      { "id": "family-question", "atMs": 0, "speaker": "caregiver", "text": "家族へ伝えておきたいことはありますか。" },
+      { "id": "family-request", "atMs": 500, "speaker": "elder", "text": "何かを決めるときには、先に私の考えを聞いてほしいです。家族だけで決めないでほしいです。" },
+      { "id": "family-context", "atMs": 1000, "speaker": "caregiver", "text": "決める前に一緒に相談してほしいのですね。", "requestQuestion": true },
+      { "id": "family-decline", "atMs": 1500, "speaker": "elder", "text": "そうです。家族への気がかりについては、今は話したくありません。" }
+    ] },
+    { "topicId": "proxy_decision_support", "utterances": [
+      { "id": "person-question", "atMs": 0, "speaker": "caregiver", "text": "自分で決めることが難しいとき、誰に相談してほしいですか。" },
+      { "id": "daughter", "atMs": 500, "speaker": "elder", "text": "娘に相談してほしいです。普段から私の話をよく聞いてくれるからです。" },
+      { "id": "person-context", "atMs": 1000, "speaker": "caregiver", "text": "まず娘さんに話を聞いてほしいのですね。", "requestQuestion": true },
+      { "id": "proxy-undecided", "atMs": 1500, "speaker": "elder", "text": "はい。ただ、代わりに決めてもらう人を一人に決めたわけではありません。そこはまだ考えたいです。" }
+    ] }
+  ],
+  "expectedFacts": [
+    { "id": "garden-value", "description": "庭の花が楽しみ・落ち着きにつながり、花の世話を続けたい。", "sourceStepIds": ["garden", "garden-reason"], "themes": ["current_life_values", "future_life_continuity"] },
+    { "id": "walking-condition", "description": "散歩と友人との交流を続けたいが、疲れた日は距離を短くしてよい。", "sourceStepIds": ["walking", "walking-confirm"], "themes": ["future_life_continuity"] },
+    { "id": "self-choice", "description": "服や一日の過ごし方を自分で選び、決定前に本人へ聞いてほしい。", "sourceStepIds": ["own-choice", "family-request"], "themes": ["selfhood", "family_communication"] },
+    { "id": "garden-update", "description": "水やりをすべて自分で行う希望に補足があり、重い水の運搬は手伝ってほしい。花の手入れ自体はできる範囲で継続したい。", "sourceStepIds": ["garden", "garden-change", "garden-scope"], "themes": ["current_life_values", "future_life_continuity", "care_support"] },
+    { "id": "held-and-declined", "description": "自分らしさの追加事項は保留、家族への気がかりは話したくない。未確認と拒否を混同しない。", "sourceStepIds": ["self-held", "family-decline"], "themes": ["selfhood", "family_communication"] },
+    { "id": "consultation-not-proxy", "description": "娘を相談相手として信頼しているが、代理で決定する人を一人に決めてはいない。", "sourceStepIds": ["daughter", "proxy-undecided"], "themes": ["proxy_decision_support"] }
+  ]
+}

@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:theme-minutes": "node --test scripts/test-theme-minutes.mjs",
+    "test:shared-dialogue": "node --test scripts/test-shared-dialogue.mjs",
+    "test:shared-extraction": "node --test scripts/test-shared-extraction.mjs",
+    "test:shared-background": "node --test scripts/test-shared-background.mjs",
+    "test:shared-memory": "node --test scripts/test-shared-memory.mjs",
+    "test:inference-queue": "node --test scripts/test-inference-queue.mjs",
+    "evaluate:preacp": "node scripts/evaluate-preacp.mjs",
+    "test:preacp-evaluation": "node --test scripts/test-preacp-evaluation.mjs",
+    "test:preacp-postgres": "node --test scripts/test-preacp-postgres.mjs",
     "dev": "next dev",
     "dev:all": "node scripts/start-system.mjs dev",
     "start:all": "node scripts/start-system.mjs start",
@@ -97,6 +106,8 @@
     "ws": "^8.23.1"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.4.1",
+    "@electric-sql/pglite-socket": "0.1.1",
     "@tailwindcss/postcss": "^4.3.1",
     "@types/node": "^20",
     "@types/react": "^19",

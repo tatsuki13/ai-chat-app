@@ -12,6 +12,8 @@ import { prisma } from "../../../../lib/prisma";
 import { updateSlotsForAllTopics } from "../../../../lib/server/slot-processing";
 import { ConversationWriteError, conversationFingerprint, conversationSnapshotSelect, withConversationLock } from "../../../../lib/server/conversation-write";
 import { keepAiRequestLeaseAlive } from "../../../../lib/server/processing-lease";
+import { sharedContextEnabled } from "../../../../lib/ai/shared-context-config";
+import { ensureSharedDialogueCurrent } from "../../../../lib/server/shared-dialogue-background";
 
 export const runtime = "nodejs";
 
@@ -87,7 +89,13 @@ export async function POST(request: Request) {
     const initialFingerprint = conversationFingerprint(await prisma.sessionUtterance.findMany({
       where: { sessionId }, select: conversationSnapshotSelect,
     }));
-    const slotUpdate = await withLlmTrace({ requestId, sessionId }, () => updateSlotsForAllTopics({ sessionId }));
+    const slotUpdate = await withLlmTrace({ requestId, sessionId }, async () => {
+      if (sharedContextEnabled()) {
+        await ensureSharedDialogueCurrent(sessionId);
+        return { results: [], updated: [] };
+      }
+      return updateSlotsForAllTopics({ sessionId });
+    });
 
     const context = await getSessionContext(sessionId);
     const fingerprint = conversationFingerprint(context.session.utterances);
@@ -149,7 +157,7 @@ export async function POST(request: Request) {
         slot_states: context.slotStates,
         sub_slot_states: context.subSlotStates,
         slot_update_outcome:
-          slotUpdate.updated.length > 0 ? "updated" : "already_current",
+          sharedContextEnabled() ? "not_updated_shared_context" : slotUpdate.updated.length > 0 ? "updated" : "already_current",
         slot_update_results: slotUpdate.results,
         final_minutes: {
           id: savedMinutes.id,
@@ -184,9 +192,13 @@ export async function POST(request: Request) {
       error: error instanceof Error ? error.message : String(error),
     });
 
+    const incomplete = error instanceof Error && error.name === "MinutesIncompleteError";
+    const sharedIncomplete = error instanceof Error && error.name === "SharedDialogueError";
     return NextResponse.json(
-      { error: error instanceof ConversationWriteError ? error.message : "Failed to generate final minutes" },
-      { status: error instanceof ConversationWriteError ? error.status : 500 },
+      { error: sharedIncomplete ? "対話情報の分析が完了していません。保存済みの内容から再試行できます。"
+          : error instanceof ConversationWriteError || incomplete ? error.message : "Failed to generate final minutes",
+        ...(incomplete || sharedIncomplete ? { retryable: true, error_code: sharedIncomplete ? "shared_analysis_incomplete" : "minutes_incomplete" } : {}) },
+      { status: error instanceof ConversationWriteError ? error.status : incomplete || sharedIncomplete ? 503 : 500 },
     );
   } finally {
     stopRequestLease?.();

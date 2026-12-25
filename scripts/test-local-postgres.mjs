@@ -40,6 +40,7 @@ test("real PostgreSQL persists Japanese speech, questions, slot progress and min
     OPENAI_API_KEY: "fixture-no-network", LLM_PROVIDER: usesOllama ? "ollama" : "openai",
     LLM_DIALOGUE_PROVIDER: usesOllama ? "ollama" : "openai", LLM_MINUTES_PROVIDER: usesOllama ? "ollama" : "openai",
     LLM_LOCAL_ONLY: usesOllama ? "1" : "0", OLLAMA_DIALOGUE_MODEL: "qwen3.5:4b", OLLAMA_MINUTES_MODEL: "qwen3.5:9b",
+    ACP_MINUTES_MODE: "single", ACP_SHARED_CONTEXT: "0",
   });
   const operations = [];
   const deferred = [];
@@ -47,7 +48,7 @@ test("real PostgreSQL persists Japanese speech, questions, slot progress and min
   let topicId;
   let evidenceText;
 
-  function inference({ messages, schema }) {
+  function inference({ messages, schema, format }) {
     const payload = JSON.parse(messages[1].content);
     if (schema) {
       operations.push("minutes");
@@ -59,15 +60,18 @@ test("real PostgreSQL persists Japanese speech, questions, slot progress and min
     }
     if (Array.isArray(payload.conversation_log)) {
       operations.push("slots");
-      const firstUtterance = payload.conversation_log.find(item => item.id === utteranceId);
+      // Ollama classification uses request-local aliases rather than stored IDs.
+      const firstUtterance = payload.conversation_log.find(item => item.text === evidenceText);
       return {
         classifications: firstUtterance ? [{
           mainSlotId: topicId, subSlotId: "hobby_or_joy", relevantMentionPresent: true, responsePresent: true,
           specificContentPresent: true, reasonPresent: false, conditionPresent: false, examplePresent: false,
           ambiguityPresent: false, conflictPresent: false, responseMeaning: "preference_expressed",
-          evidenceType: "direct_elder_statement", evidenceUtteranceIds: [utteranceId],
+          evidenceType: "direct_elder_statement", evidenceUtteranceIds: [firstUtterance.id],
         }] : [],
-        unmatchedUtteranceIds: payload.conversation_log.filter(item => item.id !== utteranceId).map(item => item.id),
+        ...(format?.properties?.unmatchedByUtteranceId
+          ? { unmatchedByUtteranceId: Object.fromEntries(payload.conversation_log.map(item => [item.id, item.id !== firstUtterance?.id])) }
+          : { unmatchedUtteranceIds: payload.conversation_log.filter(item => item.id !== firstUtterance?.id).map(item => item.id) }),
       };
     }
     operations.push("question");
@@ -111,7 +115,7 @@ test("real PostgreSQL persists Japanese speech, questions, slot progress and min
           } else {
             assert.equal(url.pathname, "/api/chat");
             const result = inference({
-              messages: data.messages, schema: data.format?.properties?.narratives ? data.format : undefined,
+              messages: data.messages, schema: data.format?.properties?.narratives ? data.format : undefined, format: data.format,
             });
             response = { done: true, message: { content: JSON.stringify(
               data.format?.properties?.next_action && !data.format.properties.slot_updates

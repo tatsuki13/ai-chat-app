@@ -14,11 +14,11 @@ export async function launchLocalLlm(profile = "gemma26", args = [], {
   loadEnvironment();
   configureLocalLlm(profile);
   const { resolveDatabaseConfig } = load("lib/db-config.ts");
-  const { describeLlmConfiguration, inspectLocalLlmModels } = load("lib/ai/provider.ts");
+  const { describeLlmConfiguration, inspectLocalLlmModels, getOllamaInferenceState } = load("lib/ai/provider.ts");
   const database = resolveDatabaseConfig("app").target;
   // Verify installed local weights before starting any application or audio service.
   await pinLocalModels(inspectLocalLlmModels);
-  log("[Gemma26 startup]", { profile, database, llm: describeLlmConfiguration() });
+  log("[Gemma26 startup]", { profile, database, llm: describeLlmConfiguration(), inference: getOllamaInferenceState?.() });
 
   const hasPort = args.some(arg => arg === "--port" || arg.startsWith("--port=") || arg === "-p");
   const child = spawnChild(process.execPath, [fileURLToPath(new URL("./start-system.mjs", import.meta.url)), "dev", "--webpack",
