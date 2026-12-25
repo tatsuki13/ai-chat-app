@@ -122,4 +122,3 @@ ALTER TABLE "shared_evidence_pairs"
   ADD CONSTRAINT "shared_pair_range_check" CHECK (length("start_utterance_id") > 0 AND length("end_utterance_id") > 0);
 ALTER TABLE "shared_slot_assignments"
   ADD CONSTRAINT "shared_assignment_ids_check" CHECK (length("main_slot_id") > 0 AND length("sub_slot_id") > 0);
-

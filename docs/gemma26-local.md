@@ -32,9 +32,9 @@ DB・音声エンジンの配置と `.env.local` はREADMEの既存設定を使�
 | コンテキスト長 | 8192 | 8192 |
 | 出力上限 | 質問512、分類1536 | 3072 |
 | タイムアウト | 150000ms | 300000ms |
-| 常駐時間 | 5m | 0（生成後解放） |
+| 常駐時間 | 5m | 5m |
 
-値は移植元を維持。`OLLAMA_DIALOGUE_MAX_OUTPUT_TOKENS`、`OLLAMA_DIALOGUE_QUESTION_MAX_OUTPUT_TOKENS`、`OLLAMA_MINUTES_MAX_OUTPUT_TOKENS` などの用途別変数で調整できる。NVIDIA GPUの選択は既存Ollamaデーモンが担う。この環境ではRTX 5090 Laptop GPUを実測確認した。
+統合版では議事録のコンテキスト長と保持時間を対話用の既定値に合わせた。`OLLAMA_DIALOGUE_MAX_OUTPUT_TOKENS`、`OLLAMA_DIALOGUE_QUESTION_MAX_OUTPUT_TOKENS`、`OLLAMA_MINUTES_MAX_OUTPUT_TOKENS` などの用途別変数で調整できる。NVIDIA GPUの選択は既存Ollamaデーモンが担う。以下の2026-12-17の検証実機ではRTX 5090 Laptop GPUを確認したが、今回のCloud環境にはGPUがなく、統合版のGPU性能は未測定である。
 
 ## 取り込み範囲
 
