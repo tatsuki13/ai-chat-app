@@ -30,13 +30,18 @@ test('real PG17 stores null missing samples, synchronizes speech, deduplicates c
  try{
   const base=new Date(Date.now()-100000);await db.session.create({data:{id:sessionId,participantCode:`SYNTH-NV-${randomUUID()}`,startedAt:base,dialogueStartedAt:base}});
   await db.session.create({data:{id:otherId,startedAt:base}});
-  const t0=Math.round(Date.now()-base.getTime()-4000),payload={id:runId,sessionId,elderOnLeft:true,tStartMs:t0,clockSync:{monotonicMs:100,serverEpochMs:Date.now(),uncertaintyMs:2,timeOrigin:Date.now()-100},detectorParameters:{...DEFAULT_NOD_PARAMETERS,smoothingMs:0},actualCamera:actual};
+  let t0=Math.round(Date.now()-base.getTime()-1000);const payload={id:runId,sessionId,elderOnLeft:true,tStartMs:t0,clockSync:{monotonicMs:100,serverEpochMs:Date.now(),uncertaintyMs:2,timeOrigin:Date.now()-100},detectorParameters:{...DEFAULT_NOD_PARAMETERS,smoothingMs:0},actualCamera:actual};
   assert.equal((await call('sessions', 'GET',undefined,false)).status,401);
   process.env.NONVERBAL_ENABLED='0';assert.equal((await call('sessions')).status,404);process.env.NONVERBAL_ENABLED='1';
   assert.equal((await call('runs','POST',payload,true,'https://other.invalid')).status,403);
+  // Refresh after cold module loading and authentication checks. Keep the
+  // synthetic 2.8s sample range within the API's 3s future-time tolerance.
+  payload.tStartMs=t0=Date.now()-base.getTime()-1000;
   assert.equal((await call('runs','POST',payload)).status,200);
   assert.equal((await (await call('runs','POST',payload)).json()).duplicate,true);
-  assert.equal((await call('runs','POST',{...payload,id:randomUUID()})).status,409);
+  // A new request needs a fresh start time: otherwise slow CI can exercise the
+  // stale-clock 400 guard instead of the active-run 409 conflict under test.
+  assert.equal((await call('runs','POST',{...payload,id:randomUUID(),tStartMs:Date.now()-base.getTime()})).status,409);
   const values=fixture.map(s=>({t_ms:t0+s.tMs,pitch:s.pitch,yaw:s.yaw,roll:s.roll,valid:true,reason:null}));
   const caregiver=values.map(s=>s.t_ms===t0+1300?{...s,pitch:null,yaw:null,roll:null,valid:false,reason:'face_missing'}:s);
   const chunks={chunks:[{role:'elder',chunkSeq:0,samples:values},{role:'caregiver',chunkSeq:0,samples:caregiver}]};

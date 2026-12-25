@@ -76,11 +76,16 @@ export LOCAL_DATABASE_URL='postgresql://acp_test_app:<URLエンコード済み�
 npm run db:test:migrate
 npm run test:db-config
 npm run test:local-postgres
+npm run test:preacp-postgres
 ```
 
 `db:test:migrate` は、アプリとCLIの接続先の一致、ホストとポート、DB名、PG17、UTF-8、接続ロールが非管理者のDB所有者であることを実際に確認してから、`migrate deploy` と `migrate status` を実行します。既存の `acp_test` に繰り返し実行できます。通常のローカル運用DBに既存マイグレーションを適用するときも、表示された接続先を確認してください。
 
 `test:local-postgres` は実DBとACPのAPIハンドラーを使います。合成データで、日本語発話の往復、ビューとトリガー、行ロックとアドバイザリロック、ロールバック、質問リクエストの再実行、スロット処理、議事録保存を確認します。推論は模擬応答を使い、LLM対応を統合した構成ではOllamaを模擬します。
+
+`test:preacp-postgres` は同じ専用PG17で、共有情報の対応組・横断分類・変更履歴・同時保存、背景ジョブ失敗後の再開、成功済み議事録の保護、最終議事録APIの部分復旧・未確定維持・再送の冪等性を確認します。推論だけを模擬し、Prisma・DB・APIの確定処理は実際に動かします。自分が作成した `SYNTH-PREACP-PG17-...` セッションだけを後処理で削除します。全マイグレーション適用済みのDBが必要です。
+
+Linux x64でシステムにPG17を追加できない場合は、作業用ディレクトリへ `@embedded-postgres/linux-x64@17.7.0-beta.16` のバイナリを取得する方法もあります。この配布パッケージはPostgreSQL 17.7を含み、アプリの依存関係には追加しません。`npm pack` で展開した場合は、そのパッケージディレクトリを作業ディレクトリとして `node scripts/hydrate-symlinks.js` を実行してから、`native/bin` を上記の `ACP_PG_BIN` として使います。クラスタ初期化・SCRAM認証・専用ロールの作成は上記と同じです。
 
 Next.jsを実際に起動したHTTP経由の確認は、同じDB設定を引き継いだターミナルと別ターミナルで実施します。日本語APIテストは合成セッションを `acp_test` に作成します。
 
