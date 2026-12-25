@@ -48,7 +48,7 @@ let { session } = await request('/api/session/start', { method: 'POST', headers:
 ({ session } = await request(`/api/session/${session.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ start_dialogue: true }) }));
 let input, displayed = [], total = 0;
 const errors = [], saved = [];
-const g = { sessionRef: { current: session }, microphoneModeRef: { current: 'stereo' },
+const g = { ...tsLoader()("lib/client/nonverbal/display-timing.ts"), sessionRef: { current: session }, microphoneModeRef: { current: 'stereo' },
   postJson: (path, body) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   setUtterances(update) { displayed = update(displayed); }, syncUtterancesRef: value => value, limitUtteranceState: value => value,
   compareUtterancesByTime: (a, b) => a.start_ms - b.start_ms, markSessionUsed() {},

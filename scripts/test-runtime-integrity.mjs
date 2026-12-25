@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
+const nonverbalSignals = tsLoader()("lib/client/nonverbal/session-signals.ts");
 
 const page = "app/session/page.tsx", practice = "app/session/practice/page.tsx";
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 
 test("manual additions, edits and deletions are blocked during final minutes generation", async () => {
-  const g = { session: { id: "s" }, sessionRef: { current: { id: "s" } }, completionState: "generating_minutes", draft: "追記",
+  const g = { ...nonverbalSignals, performance: globalThis.performance, session: { id: "s" }, sessionRef: { current: { id: "s" } }, completionState: "generating_minutes", draft: "追記",
     addUtterance: () => assert.fail("must not save"), updateUtterance: () => assert.fail("must not edit"), deleteUtterance: () => assert.fail("must not delete") };
   componentFunctions(page, ["handleSubmit", "handleUpdateUtterance", "handleDeleteUtterance"], g);
   await g.handleSubmit({ preventDefault() {} });
@@ -18,7 +19,7 @@ test("manual additions, edits and deletions are blocked during final minutes gen
 
 test("completed minutes navigate immediately without optional developer information", async () => {
   const navigations = [];
-  const g = { crypto: globalThis.crypto, session: { id: "s" }, completionState: "active", currentTopic: { id: "t", slot_name: "t", title: "t" },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, crypto: globalThis.crypto, session: { id: "s" }, completionState: "active", currentTopic: { id: "t", slot_name: "t", title: "t" },
     stopVoiceAudioInput() {}, setCompletionState() {}, setBusyAction() {}, setCompletionError() {}, setStatusText() {},
     withPersistedConversation: async (id, run) => run(), postJson: async () => ({ session: { id: "s" }, final_minutes: { id: "m" } }),
     stereoInputRef: { current: null }, setStereoInfo() {}, setStereoListening() {}, setSession() {}, setFinalMinutes() {}, dialogueTimerRef: { current: { setRunning() {} } }, publishTimerSnapshot() {},
@@ -31,7 +32,7 @@ test("completed minutes navigate immediately without optional developer informat
 for (const stage of ["release", "resume", "log"]) {
   test(`old playback cannot clear new playback while awaiting ${stage}`, async () => {
     const gate = deferred(); let waiting = false;
-    const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
+    const g = { ...nonverbalSignals, performance: globalThis.performance, crypto: globalThis.crypto, Date, console: { warn() {} },
       sessionRef: { current: { id: "old" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
       setRetryableSpokenContent() {}, setPlaybackControlValue(v) { g.activePlaybackControlRef.current = v; }, setPlaybackPhase() {},
       microphoneModeRef: { current: "smartphone" }, endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
@@ -54,7 +55,7 @@ for (const change of ["session", "stop", "newer-playback", "none"]) {
   test(`microphone suppression verifies its owner after resuming audio: ${change}`, async () => {
     const gate = deferred(), gains = [], notifications = [];
     const context = { state: "suspended", currentTime: 0, async resume() { await gate.promise; this.state = "running"; } };
-    const g = { console: { warn() {} }, connectionGenerationRef: { current: 1 }, latestAiSpeechRevisionRef: { current: 1 },
+    const g = { ...nonverbalSignals, performance: globalThis.performance, console: { warn() {} }, connectionGenerationRef: { current: 1 }, latestAiSpeechRevisionRef: { current: 1 },
       manuallyStoppedRef: { current: false }, fullyStoppedRef: { current: false }, sessionEndedRef: { current: false },
       activeAiSpeechPlaybackIdRef: { current: null }, captureBlockedRef: { current: false },
       remoteMicRef: { current: { sessionId: "old", role: "elder" } }, micPhaseRef: { current: "listening" }, micStateRef: { current: "streaming" },
@@ -82,7 +83,7 @@ for (const stage of ["headers", "body"]) {
     const previousFetch = globalThis.fetch;
     globalThis.fetch = async () => stage === "headers" ? new Promise(() => {}) : { json: () => new Promise(() => {}) };
     try {
-      const g = { Date, fetchJsonResponse, REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS: 10, REMOTE_MIC_CONTROL_STATE_POLL_MS: 1,
+      const g = { ...nonverbalSignals, performance: globalThis.performance, Date, fetchJsonResponse, REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS: 10, REMOTE_MIC_CONTROL_STATE_POLL_MS: 1,
         emptyRemoteMicStatuses: disconnected, sleep: async () => {} };
       componentFunctions(practice, ["fetchFixedRemoteMicStatus", "waitForRemoteMicCaptureState"], g);
       const result = await g.waitForRemoteMicCaptureState({ sessionId: "s", targetRoles: ["elder"], captureState: "suppressed" });
@@ -94,7 +95,7 @@ for (const stage of ["headers", "body"]) {
 for (const sessionId of ["other-session", "practice-session"]) {
   test(`practice status verifies the requested session: ${sessionId}`, async () => {
     const roles = { elder: { status: "connected", ready: true }, caregiver: { status: "connected", ready: true } };
-    const g = { fetchJsonResponse: async () => ({ response: { ok: true }, data: { active: { sessionId, endedAt: null, roles } } }),
+    const g = { ...nonverbalSignals, performance: globalThis.performance, fetchJsonResponse: async () => ({ response: { ok: true }, data: { active: { sessionId, endedAt: null, roles } } }),
       normalizeRemoteMicStatuses: r => r, emptyRemoteMicStatuses: disconnected };
     componentFunctions(practice, ["fetchFixedRemoteMicStatus"], g);
     const status = await g.fetchFixedRemoteMicStatus("practice-session");
@@ -113,7 +114,7 @@ function minutesFixture({ classificationError } = {}) {
   };
   const helper = tsLoader({ "lib/prisma.ts": { prisma: db } })("lib/server/conversation-write.ts");
   let generating = false;
-  const g = { ...helper, prisma: db, Date, console: { error() {} },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, ...helper, prisma: db, Date, console: { error() {} },
     FINAL_MINUTES_ACTION_TYPE: "FINAL_MINUTES_REQUEST", FINAL_MINUTES_PROCESSING_TIMEOUT_MS: 180000,
     keepAiRequestLeaseAlive: () => () => {},
     sharedContextEnabled: () => false,

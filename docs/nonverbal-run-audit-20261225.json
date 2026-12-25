@@ -1,0 +1,81 @@
+{
+  "version": "nonverbal-run-audit-0.1.0",
+  "generatedAt": "2026-12-25T02:30:14.917Z",
+  "sessionId": "bb39ef6d-cf76-4cd4-90f8-9eb86232ce27",
+  "runId": "2707080b-1acb-49c8-9cc0-dd122247a7fd",
+  "status": "completed",
+  "stopReason": "user_stop",
+  "durationMs": 58601,
+  "modelSha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
+  "recordedMetrics": {
+    "width": 1280,
+    "height": 720,
+    "dropped": 1,
+    "elapsedMs": 101054.1000000001,
+    "processed": 1010,
+    "analysisHz": 9.994646431960692,
+    "captureFps": 30,
+    "inferenceP50": 23.600000000093132,
+    "inferenceP95": 34.39999999990687,
+    "observedCaptureHz": 29.974043606345486
+  },
+  "roles": [
+    {
+      "role": "elder",
+      "sampleCount": 586,
+      "chunkCount": 12,
+      "firstMs": 1299868,
+      "lastMs": 1358381,
+      "observedSampleHz": 9.997778271495223,
+      "missingSampleCount": 126,
+      "missingSamplePercent": 21.501706484641637,
+      "missingReasons": {
+        "face_missing": 121,
+        "frame_edge": 4,
+        "large_rotation": 1
+      },
+      "cameraObservedMs": 44535,
+      "detectorUsableMs": 31525,
+      "cameraCoveragePercent": 75.99699663828262,
+      "detectorCoveragePercent": 53.79601030699135,
+      "unrecordedBoundaryMs": 88,
+      "longFrameGapCount": 0,
+      "storedNodBouts": 0,
+      "replayedNodBouts": 0,
+      "replayedCycles": 0,
+      "replayMatchesStored": true
+    },
+    {
+      "role": "caregiver",
+      "sampleCount": 586,
+      "chunkCount": 12,
+      "firstMs": 1299868,
+      "lastMs": 1358381,
+      "observedSampleHz": 9.997778271495223,
+      "missingSampleCount": 13,
+      "missingSamplePercent": 2.218430034129693,
+      "missingReasons": {
+        "frame_edge": 11,
+        "face_missing": 2
+      },
+      "cameraObservedMs": 56910,
+      "detectorUsableMs": 42512,
+      "cameraCoveragePercent": 97.11438371358851,
+      "detectorCoveragePercent": 72.5448371188205,
+      "unrecordedBoundaryMs": 88,
+      "longFrameGapCount": 0,
+      "storedNodBouts": 3,
+      "replayedNodBouts": 3,
+      "replayedCycles": 3,
+      "replayMatchesStored": true
+    }
+  ],
+  "integrityProblems": [],
+  "limitations": [
+    "Coverage here uses the full camera run as denominator; it is not listener-time coverage.",
+    "Sample validity and replay consistency do not prove nod accuracy or correct role assignment.",
+    "Stored inference metrics describe the capture controller measurement window, which may start before DB recording.",
+    "No camera images, angles, transcript text, credentials or prompts are included.",
+    "Thirty minutes and accuracy/ASR/LLM/network criteria require separate measured evidence."
+  ]
+}

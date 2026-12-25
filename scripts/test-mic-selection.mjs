@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
+// Optional nonverbal hooks use the real in-memory bus; these tests attach no recorder.
+const nonverbalSignals = tsLoader()("lib/client/nonverbal/session-signals.ts");
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 const page = "app/session/page.tsx";
@@ -16,7 +18,7 @@ function pushToTalkFixture() {
   let live = {};
   const service = { isRunning: () => running, isCapturing: () => capturing,
     startCapture(role) { captures.push(role); capturing = true; }, stopCapture() { capturing = false; return Promise.resolve(); } };
-  const g = {
+  const g = { ...nonverbalSignals, performance: globalThis.performance,
     crypto: globalThis.crypto, pcRecordingRef: { current: null },
     setLiveTranscripts(update) { live = update(live); },
     normalizeSpeaker: role => role === "B" ? "caregiver" : "elder",
@@ -64,7 +66,7 @@ for (const change of ["release", "mode", "session", "speech"]) {
 }
 
 test("PC speech playback does not wait for smartphone acknowledgement", async () => {
-  const g = { microphoneModeRef: { current: "pc" }, remoteMicStatusesRef: { current: { elder: { status: "connected" }, caregiver: { status: "connected" } } } };
+  const g = { ...nonverbalSignals, performance: globalThis.performance, microphoneModeRef: { current: "pc" }, remoteMicStatusesRef: { current: { elder: { status: "connected" }, caregiver: { status: "connected" } } } };
   componentFunctions(page, ["getConnectedRemoteMicRoles", "waitForRemoteMicCaptureState"], g);
   const roles = g.getConnectedRemoteMicRoles(); assert.equal(roles.length, 0);
   assert.equal((await g.waitForRemoteMicCaptureState({ sessionId: "s", captureState: "suppressed", targetRoles: roles })).ok, true);
@@ -73,7 +75,7 @@ test("PC speech playback does not wait for smartphone acknowledgement", async ()
 test("questions wait for the final PC audio chunk to be transcribed and saved", async () => {
   const events = [], pending = new Set(); let finishCapture, finishTranscription;
   const transcription = new Promise(resolve => { finishTranscription = () => { events.push("saved"); resolve(); }; });
-  const g = {
+  const g = { ...nonverbalSignals, performance: globalThis.performance,
     voiceInputServiceRef: { current: { stopCapture: () => new Promise(resolve => { finishCapture = () => { pending.add(transcription); resolve(); }; }) } },
     stereoInputRef: { current: null }, pendingVoiceChunksRef: { current: pending }, sessionRef: { current: { id: "s" } },
     async commitLocalPendingUtterances() { events.push("committed"); },
@@ -90,7 +92,7 @@ test("questions wait for the final PC audio chunk to be transcribed and saved", 
 
 test("speaker-button focus allows Space while text inputs and action buttons retain normal behavior", () => {
   class Element { constructor(tagName, pushToTalk) { this.tagName = tagName; this.dataset = { pushToTalk }; } }
-  const g = { HTMLElement: Element };
+  const g = { ...nonverbalSignals, performance: globalThis.performance, HTMLElement: Element };
   componentFunctions(page, ["shouldIgnorePushToTalkShortcut"], g);
   assert.equal(g.shouldIgnorePushToTalkShortcut(new Element("BUTTON", "true")), false);
   for (const tag of ["INPUT", "TEXTAREA", "SELECT", "BUTTON"]) assert.equal(g.shouldIgnorePushToTalkShortcut(new Element(tag)), true);
@@ -120,7 +122,7 @@ test("PC audio tracks are enabled only while Space capture is active, and stop w
       });
     }
   }
-  const g = { console: { log() {}, warn() {} }, navigator: { mediaDevices: { getUserMedia() {} } },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, console: { log() {}, warn() {} }, navigator: { mediaDevices: { getUserMedia() {} } },
     window: { AudioContext: Context }, MediaRecorder: Recorder, Blob,
     async startSingleMicStream() { return stream; }, getSupportedAudioMimeType: () => "audio/webm",
     startSingleMicLevelMeter: () => () => {}, stopMediaStream: s => s.getAudioTracks().forEach(t => t.stop()),
@@ -138,7 +140,7 @@ test("PC audio tracks are enabled only while Space capture is active, and stop w
 });
 
 test("PC mode never automatically activates smartphone microphones", async () => {
-  const g = { microphoneModeRef: { current: "pc" }, sessionRef: { current: { id: "s" } }, activateFixedRemoteMics() { assert.fail("must not activate smartphones"); } };
+  const g = { ...nonverbalSignals, performance: globalThis.performance, microphoneModeRef: { current: "pc" }, sessionRef: { current: { id: "s" } }, activateFixedRemoteMics() { assert.fail("must not activate smartphones"); } };
   componentFunctions(page, ["handleConnectRemoteMics"], g);
   assert.equal(await g.handleConnectRemoteMics(), true);
 });
@@ -146,7 +148,7 @@ test("PC mode never automatically activates smartphone microphones", async () =>
 for (const fails of [false, true]) {
   test(`switching to PC mode ${fails ? "keeps smartphone mode on disconnect failure" : "disconnects smartphones before committing the mode"}`, async () => {
     const events = [];
-    const g = {
+    const g = { ...nonverbalSignals, performance: globalThis.performance,
       busyAction: null, dialogueStarted: false, microphoneModeRef: { current: "smartphone" }, MICROPHONE_MODE_STORAGE_KEY: "mode",
       setBusyAction() {}, stopVoiceAudioInput() { events.push("stop-pc"); },
       async deactivateFixedRemoteMics() { events.push("disconnect-phones"); if (fails) throw new Error("offline"); },
@@ -165,7 +167,7 @@ function voiceSaveFixture({ speaker = "elder", transcript = "録音した発話"
   const switched = [], saved = [];
   let finishSave;
   let live = {}, displayed = [];
-  const g = {
+  const g = { ...nonverbalSignals, performance: globalThis.performance,
     pcRecordingRef: { current: null },
     console: { info() {}, warn() {} }, sessionRef: { current: { id: "s" } }, sttEnabledRef: { current: true },
     getSessionTopicIndex, DISCUSSION_TOPICS,

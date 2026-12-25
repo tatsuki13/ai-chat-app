@@ -37,6 +37,9 @@ model Session {
   subSlotStates           SlotSubState[]
   slotStates              SlotState[]
   utterances              SessionUtterance[]
+  nonverbalRuns           NonverbalRun[]
+  nonverbalAnalyses       NonverbalAnalysis[]
+  nonverbalAnnotations    NonverbalAnnotation[]
 
   @@index([startedAt])
   @@index([dialogueStartedAt])
@@ -45,6 +48,7 @@ model Session {
 }
 
 model SessionUtterance {
+  nonverbalEvents         NonverbalEvent[]
   id                     String    @id @default(cuid())
   participantCode        String?   @map("participant_code")
   sessionId              String    @map("session_id")
@@ -412,4 +416,137 @@ model RemoteMicRoleState {
   @@index([captureState])
   @@index([updatedAt])
   @@map("remote_mic_role_states")
+}
+
+model NonverbalRun {
+  id                 String             @id
+  sessionId          String             @map("session_id")
+  status             String             @default("running")
+  modelName          String             @map("model_name")
+  modelVersion       String             @map("model_version")
+  modelSha256        String             @map("model_sha256")
+  sdkVersion         String             @map("sdk_version")
+  roleAssignment     Json               @map("role_assignment") @db.JsonB
+  requestedCamera    Json               @map("requested_camera") @db.JsonB
+  actualCamera       Json               @map("actual_camera") @db.JsonB
+  clockSync          Json               @map("clock_sync") @db.JsonB
+  detectorParameters Json               @map("detector_parameters") @db.JsonB
+  payloadHash        String             @map("payload_hash")
+  startedAt          DateTime           @default(now()) @map("started_at")
+  endedAt            DateTime?          @map("ended_at")
+  tStartMs           Int                @map("t_start_ms")
+  tEndMs             Int?               @map("t_end_ms")
+  lastHeartbeatAt    DateTime           @default(now()) @map("last_heartbeat_at")
+  stopReason         String?            @map("stop_reason")
+  metrics            Json?              @db.JsonB
+  session            Session            @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  chunks             NonverbalChunk[]
+  events             NonverbalEvent[]
+  summaries          NonverbalSummary[]
+
+  @@index([sessionId, startedAt])
+  @@index([status, lastHeartbeatAt])
+  @@map("nonverbal_runs")
+}
+
+model NonverbalChunk {
+  id            String       @id @default(cuid())
+  runId         String       @map("run_id")
+  role          String
+  chunkSeq      Int          @map("chunk_seq")
+  tStartMs      Int          @map("t_start_ms")
+  tEndMs        Int          @map("t_end_ms")
+  schemaVersion Int          @default(1) @map("schema_version")
+  payloadHash   String       @map("payload_hash")
+  samples       Json         @db.JsonB
+  createdAt     DateTime     @default(now()) @map("created_at")
+  run           NonverbalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, role, chunkSeq])
+  @@index([runId, tStartMs])
+  @@map("nonverbal_chunks")
+}
+
+model NonverbalEvent {
+  id                  String       @id
+  runId               String       @map("run_id")
+  eventType           String       @map("event_type")
+  role                String?
+  tStartMs            Int          @map("t_start_ms")
+  tEndMs              Int?         @map("t_end_ms")
+  utteranceId         String?      @map("utterance_id")
+  promptEventId       String?      @map("prompt_event_id")
+  topicId             String?      @map("topic_id")
+  topicIndex          Int?         @map("topic_index")
+  playbackId          String?      @map("playback_id")
+  timeMethod          String       @map("time_method")
+  timingUncertaintyMs Float?       @map("timing_uncertainty_ms")
+  status              String
+  algorithmVersion    String?      @map("algorithm_version")
+  parameters          Json?        @db.JsonB
+  quality             Json?        @db.JsonB
+  metadata            Json?        @db.JsonB
+  payloadHash         String       @map("payload_hash")
+  createdAt           DateTime     @default(now()) @map("created_at")
+  run                 NonverbalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  utterance SessionUtterance? @relation(fields: [utteranceId], references: [id], onDelete: SetNull)
+
+  @@index([runId, eventType, tStartMs])
+  @@index([utteranceId])
+  @@map("nonverbal_events")
+}
+
+model NonverbalSummary {
+  id                  String       @id @default(cuid())
+  runId               String       @map("run_id")
+  role                String
+  scopeKey            String       @map("scope_key")
+  tStartMs            Int          @map("t_start_ms")
+  tEndMs              Int          @map("t_end_ms")
+  nodCount            Int?         @map("nod_count")
+  candidateListenerMs Float        @map("candidate_listener_ms")
+  validListenerMs     Float        @map("valid_listener_ms")
+  nodsPerMinute       Float?       @map("nods_per_minute")
+  coveragePercent     Float?       @map("coverage_percent")
+  aggregationVersion  String       @map("aggregation_version")
+  analysisRevision    String       @map("analysis_revision")
+  parameters          Json         @db.JsonB
+  qualityStatus       String       @map("quality_status")
+  run                 NonverbalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, role, scopeKey, analysisRevision])
+  @@map("nonverbal_summaries")
+}
+
+model NonverbalAnnotation {
+  id           String @id
+  sessionId    String @map("session_id")
+  targetType   String @map("target_type")
+  targetId     String @map("target_id")
+  revision     Int
+  payload      Json @db.JsonB
+  researcherId String @map("researcher_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+  session      Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@unique([sessionId, targetType, targetId, revision])
+  @@index([sessionId, createdAt])
+  @@map("nonverbal_annotations")
+}
+
+model NonverbalAnalysis {
+  sequence           Int
+  id                 String @id
+  sessionId          String @map("session_id")
+  sourceHash         String @map("source_hash")
+  algorithmVersion   String @map("algorithm_version")
+  aggregationVersion String @map("aggregation_version")
+  settings           Json @db.JsonB
+  result             Json @db.JsonB
+  createdAt          DateTime @default(now()) @map("created_at")
+  session            Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  @@unique([sessionId, sourceHash])
+  @@unique([sessionId, sequence])
+  @@index([sessionId, createdAt])
+  @@map("nonverbal_analyses")
 }

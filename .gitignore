@@ -20,3 +20,6 @@ logs/preacp-evaluation/
 
 # Generated, pinned local RNNoise browser assets
 public/vendor/rnnoise/
+
+# Generated local MediaPipe model and WASM assets
+public/nonverbal/

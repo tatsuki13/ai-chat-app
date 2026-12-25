@@ -4,6 +4,7 @@ import {
   FormEvent,
   KeyboardEvent,
   Suspense,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -24,6 +25,12 @@ import { speakerMeterLevels } from "../../lib/client/stereo-mic/diagnostics";
 import type { CaptureInfo } from "../../lib/client/stereo-mic/capture";
 import { StereoMicrophonePanel } from "./stereo-microphone-panel";
 import { ParticipantIdInput } from "./participant-id-input";
+import { ResearcherWindow } from "./researcher-window";
+import { cameraStatusLabel, type NonverbalOperationalState } from "../../lib/client/nonverbal/session-status";
+import { NonverbalSessionPanel } from "./nonverbal-session-panel";
+import { publishNonverbalSignal, stopSessionNonverbal } from "../../lib/client/nonverbal/session-signals";
+import { ScreenPresentationRecorder } from "../../lib/client/nonverbal/screen-presentations";
+import { displayTiming, registerStereoDisplayTiming, recordDisplayedUtterance } from "../../lib/client/nonverbal/display-timing";
 import {
   buildSlotControlDebugState,
   DISCUSSION_TOPIC,
@@ -516,6 +523,11 @@ function SessionPageClient() {
   const [completionError, setCompletionError] = useState("");
   const [sttEnabled] = useState(AUDIO_TRANSCRIPTION_ENABLED);
   const [audioInputRunning, setAudioInputRunning] = useState(false);
+  const [cameraState, setCameraState] = useState<NonverbalOperationalState | null>(null);
+  const onCameraState = useCallback((next: NonverbalOperationalState) => {
+    if (next.sessionId !== sessionRef.current?.id) return;
+    setCameraState(current => ({ ...(current?.sessionId === next.sessionId ? current : {}), ...next }));
+  }, []);
   const [audioInputError, setAudioInputError] = useState("");
   const [audioInputLevels, setAudioInputLevels] = useState({ A: 0, B: 0 });
   const [audioInputDevices, setAudioInputDevices] = useState<MediaDeviceInfo[]>([]);
@@ -567,7 +579,7 @@ function SessionPageClient() {
   const pushToTalkPressedRef = useRef(false);
   const pushToTalkStartingRef = useRef(false);
   const pushToTalkActiveRef = useRef(false);
-  const pcRecordingRef = useRef<{ key: string; sessionId: string } | null>(null);
+  const pcRecordingRef = useRef<{ key: string; sessionId: string; role: SpeakerRole } | null>(null);
   const sttEnabledRef = useRef(AUDIO_TRANSCRIPTION_ENABLED);
   const voiceInputServiceRef = useRef<SingleMicInputService | null>(null);
   const latestProcessingSlotRevisionRef = useRef<number | null>(null);
@@ -609,6 +621,17 @@ function SessionPageClient() {
   const speechPhase = activePlaybackControl?.phase ?? "idle";
   const aiSpeechActive = speechPhase !== "idle";
   const blocksConversationTimer = isConversationBlockingBusyAction(busyAction) || (microphoneMode === "stereo" && (stereoPaused || stereoBusy || Boolean(stereoError) || !stereoInfo));
+  const screenPresentations = useRef<ScreenPresentationRecorder | null>(null);
+  if (!screenPresentations.current) screenPresentations.current = new ScreenPresentationRecorder(publishNonverbalSignal, callback => { const request = requestAnimationFrame(callback); return () => cancelAnimationFrame(request); }, () => performance.now());
+  useEffect(() => screenPresentations.current!.update({ sessionId: session?.id ?? null, active: dialogueStarted && !session?.ended_at, topicId: currentTopic.id, topicIndex: currentTopicIndex, openingQuestion: currentTopic.openingQuestion, prompt: promptPanel }), [session?.id, dialogueStarted, session?.ended_at, currentTopic.id, currentTopicIndex, currentTopic.openingQuestion, promptPanel?.tone, promptPanel?.body]);
+  useEffect(() => {
+    if (!session?.id || !dialogueStarted || session.ended_at) return;
+    // PC push-to-talk and phone capture cannot be inferred from UI connection
+    // state; keep them unknown. Stereo acquisition has an explicit state here.
+    const observed = microphoneMode === "stereo" && stereoListening && !stereoPaused && !stereoBusy && !stereoError && !aiSpeechActive && !busyAction && completionState === "active";
+    for (const role of ["elder", "caregiver"] as const) publishNonverbalSignal({ sessionId: session.id, capturedAt: performance.now(), event: { eventType: observed ? "mic_unavailable_end" : "mic_unavailable_start", role, tEndMs: null, timeMethod: "capture_state", status: microphoneMode === "stereo" ? "observed" : "unknown", topicId: currentTopic.id, topicIndex: currentTopicIndex, playbackId: null, promptEventId: null, utteranceId: null } });
+  }, [session?.id, dialogueStarted, session?.ended_at, microphoneMode, stereoListening, stereoPaused, stereoBusy, stereoError, aiSpeechActive, busyAction, completionState]);
+
   const totalElapsedWithCurrentMs = Math.min(
     TOTAL_DIALOGUE_DURATION_MS,
     timerState.completedElapsedMs + topicElapsedMs,
@@ -1321,6 +1344,7 @@ function SessionPageClient() {
       topicId: item.context.topicId, topicIndex: item.context.topicIndex, clientUtteranceId: item.segment.id,
     });
     if (sessionRef.current?.id !== item.context.sessionId) return;
+    registerStereoDisplayTiming(item, utterance.id);
     setUtterances(current => syncUtterancesRef(limitUtteranceState([...current.filter(row => row.id !== utterance.id), { ...utterance, persisted: true }].sort(compareUtterancesByTime))));
     markSessionUsed(item.context.sessionId);
     // Refresh the authoritative count too: a lost save response may be retried with the same ID.
@@ -1458,7 +1482,8 @@ function SessionPageClient() {
       voiceInputServiceRef.current.startCapture(activeSpeaker);
       if (!voiceInputServiceRef.current.isCapturing()) return;
       const key = `pc:${currentSession.id}:${crypto.randomUUID()}`;
-      pcRecordingRef.current = { key, sessionId: currentSession.id };
+      pcRecordingRef.current = { key, sessionId: currentSession.id, role: normalizeSpeaker(activeSpeaker) };
+      publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "mic_unavailable_end", role: normalizeSpeaker(activeSpeaker), tEndMs: null, timeMethod: "capture_state", status: "observed", topicId: null, topicIndex: null, playbackId: null, promptEventId: null, utteranceId: null } });
       setLiveTranscripts((current) => ({
         ...current,
         [key]: {
@@ -1480,6 +1505,7 @@ function SessionPageClient() {
   function endPushToTalk() {
     pushToTalkPressedRef.current = false;
     const recording = pcRecordingRef.current;
+    if (recording && pushToTalkActiveRef.current) publishNonverbalSignal({ sessionId: recording.sessionId, capturedAt: performance.now(), event: { eventType: "mic_unavailable_start", role: recording.role, tEndMs: null, timeMethod: "capture_state", status: "observed", topicId: null, topicIndex: null, playbackId: null, promptEventId: null, utteranceId: null } });
     const stopped = voiceInputServiceRef.current?.stopCapture();
     void Promise.resolve(stopped).then(() => {
       // A valid audio chunk takes ownership of the bubble during recognition.
@@ -2177,9 +2203,12 @@ function SessionPageClient() {
       }
       const speechResult = await getSpeechPlayer().play({
         sessionId: currentSession.id, playbackId, text,
-        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision); },
+        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision);
+          publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_start", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_start_proxy", status: "observed", topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, utteranceId: null } });
+        },
       });
       if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_end", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_ended_proxy", status: speechResult.status, topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, utteranceId: null } });
       playbackStartedAt = speechResult.startedAt;
       playbackEndedAt = speechResult.endedAt;
       playbackStatus = speechResult.status;
@@ -3316,6 +3345,7 @@ async function completeSession() {
     if (!session || completionState === "generating_minutes") return;
 
     const requestId = crypto.randomUUID();
+    stopSessionNonverbal(session.id);
     stopVoiceAudioInput();
     setCompletionState("generating_minutes");
     setBusyAction("update_slots");
@@ -3436,9 +3466,45 @@ async function completeSession() {
     setProposalCooldownUntil(0);
   }
 
+  const researcherWindow = <ResearcherWindow participantCode={session?.participant_code || idDraft} onClose={() => { const id = sessionRef.current?.id; if (id) onCameraState({sessionId:id,capture:"stopped"}); }}>
+    <section className="rounded border bg-white p-4"><h2 className="font-bold">マイクの確認と調整</h2>
+      <p className="mt-2 text-sm text-stone-600">マイクの種類はユーザー画面で選択します。接続確認と調整はここで行います。</p>
+    </section>
+            {microphoneMode === "smartphone" ? <RemoteMicStartPanel
+              sessionMatches={remoteMicSessionMatches}
+              participantCode={participantCode}
+              connectDisabled={!session || Boolean(busyAction) || remoteMicConnecting || Boolean(session.ended_at)}
+              onConnect={() => void handleConnectRemoteMics()}
+              dialogueStarted={dialogueStarted}
+              starting={busyAction === "dialogue_start" || remoteMicConnecting}
+              reading={aiSpeechActive}
+              notice={remoteMicControlNotice}
+              statuses={remoteMicStatuses}
+              retryDisabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
+              onRetry={() => void handleConnectRemoteMics()}
+            /> : microphoneMode === "stereo" ? <StereoMicrophonePanel
+              settings={stereoSettings} onSettings={setStereoSettings} deviceId={stereoDeviceId}
+              onDevice={id => { setStereoDeviceId(id); stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; setStereoInfo(null); setStereoError(""); }}
+              info={stereoInfo} listening={stereoListening} paused={dialogueStarted && !session?.ended_at && completionState === "active"}
+              busy={Boolean(busyAction) || stereoBusy || aiSpeechActive} pending={stereoPending} error={stereoError} connecting={stereoConnecting} meter={stereoMeter}
+              onConnect={() => void prepareSessionStereoInput()} onPause={() => void pauseStereoInput()}
+              onResume={() => setStereoPaused(false)}
+              onRetry={() => void retryStereoInput()}
+            /> : <aside className="space-y-3 rounded border bg-white p-4 text-sm" aria-label="PCマイクの確認と調整">
+              <h2 className="font-bold">PCマイク</h2>
+              <label className="block">入力デバイス<select aria-label="PCマイクの入力デバイス" value={selectedAudioDeviceId} disabled={dialogueStarted || pushToTalkActive || audioInputLoading} onChange={e => { stopVoiceAudioInput(); setSelectedAudioDeviceId(e.target.value); }} className="ml-2 rounded border p-2"><option value="">OSの既定の入力</option>{audioInputDevices.map((device,index) => <option key={device.deviceId || index} value={device.deviceId}>{device.label || `入力 ${index+1}`}</option>)}</select></label>
+              <div className="flex gap-3"><button type="button" disabled={audioInputLoading} onClick={() => void refreshAudioInputDevices()}>マイク一覧を更新</button><button type="button" disabled={Boolean(busyAction) || pushToTalkActive || Boolean(session?.ended_at)} onClick={() => void startVoiceAudioInput()}>入力を確認・再接続</button></div>
+              <p role="status">{audioInputError || (audioInputRunning ? "PCマイク接続済み" : "PCマイク待機中")}</p>
+              {([['本人',audioInputLevels.A],['介護者',audioInputLevels.B]] as const).map(([label,level])=><label key={label} className="block">{label}の音量 <meter min={0} max={1} value={level} aria-label={`${label}のPCマイク音量`} /></label>)}
+              <p>ユーザー画面で話者を選び、Spaceを押している間だけ録音します。</p>
+            </aside>}
+    {session && <NonverbalSessionPanel sessionId={session.id} dialogueStarted={dialogueStarted} ended={!!session.ended_at || completionState !== "active"} showCamera={completionState === "active" && !session.ended_at} onOperationalState={onCameraState} />}
+  </ResearcherWindow>;
+
   if (completionState === "completed" || completionState === "failed") {
     return (
       <main className="min-h-dvh bg-[#f7f8f4] px-4 py-6 text-stone-950">
+        {researcherWindow}
         <section className="mx-auto w-full max-w-3xl">
           <SessionCompletionPanel
             state={completionState}
@@ -3455,6 +3521,7 @@ async function completeSession() {
 
   return (
     <main className="min-h-dvh bg-[#f7f8f4] text-stone-950">
+      {researcherWindow}
       <section className="mx-auto w-full max-w-[1120px] px-4 py-4">
         <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
           <div className="min-w-0 space-y-3">
@@ -3502,7 +3569,7 @@ async function completeSession() {
                           handleParticipantIdDraftChange(participantCode);
                         } else {
                           setBusyAction("start");
-                          window.location.assign(`/session?sessionId=${encodeURIComponent(id)}`);
+                          router.replace(`/session?sessionId=${encodeURIComponent(id)}`);
                         }
                       }}
                       disabled={Boolean(busyAction) || dialogueStarted}
@@ -3542,8 +3609,9 @@ async function completeSession() {
                 <p className="mt-1 text-[11px] font-bold text-stone-500">
                   {dialogueStarted ? "対話開始時に選んだマイクを使用しています。" : microphoneMode === "smartphone"
                     ? "本人用・介護者用の両方のマイク接続を確認してから開始します。"
-                    : microphoneMode === "stereo" ? "受信機をステレオモードにし、右側の設定で左右の入力と話者を確認してください。" : "スマホの接続は不要です。開始後、本人・介護者を選び、Spaceを押しながら話してください。"}
+                    : microphoneMode === "stereo" ? "受信機をステレオモードにし、研究者ウィンドウで左右の入力と話者を確認してください。" : "スマホの接続は不要です。開始後、本人・介護者を選び、Spaceを押しながら話してください。"}
                 </p>
+                <p className="mt-2 text-xs text-stone-600" role="status">{microphoneMode === "stereo" ? "外部ステレオマイク" : microphoneMode === "pc" ? "PCマイク" : "スマホマイク"}：{microphoneMode === "stereo" ? stereoError ? "要確認" : stereoListening ? "入力中" : stereoInfo ? "接続済み" : "未接続" : microphoneMode === "pc" ? audioInputError ? "要確認" : pushToTalkActive ? "録音中" : audioInputRunning ? "接続済み" : "待機中" : remoteMicrophonesReady ? "接続済み" : "接続待ち"} ／ {cameraStatusLabel(cameraState, session?.id)}</p>
                 {idDraft.trim() && idDraft.trim() !== session?.participant_code ? (
                   <p className="mt-1 text-[12px] font-bold text-amber-900">
                     入力中の参加者IDは未確定です。「対話を開始」で保存先が切り替わります。
@@ -3672,6 +3740,7 @@ async function completeSession() {
                       <SharedRemoteMicConversationBubble
                         key={entry.key}
                         entry={entry}
+                        onPresented={displayTiming.isActive(session?.id ?? "") ? recordDisplayedUtterance : undefined}
                         onUpdate={handleUpdateUtterance}
                         onDelete={handleDeleteUtterance}
                       />
@@ -3728,31 +3797,6 @@ async function completeSession() {
           </div>
 
           <div className="space-y-3">
-            {microphoneMode === "smartphone" ? <RemoteMicStartPanel
-              sessionMatches={remoteMicSessionMatches}
-              participantCode={participantCode}
-              connectDisabled={!session || Boolean(busyAction) || remoteMicConnecting || Boolean(session.ended_at)}
-              onConnect={() => void handleConnectRemoteMics()}
-              dialogueStarted={dialogueStarted}
-              starting={busyAction === "dialogue_start" || remoteMicConnecting}
-              reading={aiSpeechActive}
-              notice={remoteMicControlNotice}
-              statuses={remoteMicStatuses}
-              retryDisabled={Boolean(busyAction) || dialogueStarted || !idDraft.trim()}
-              onRetry={() => void handleStartDialogue()}
-            /> : microphoneMode === "stereo" ? <StereoMicrophonePanel
-              settings={stereoSettings} onSettings={setStereoSettings} deviceId={stereoDeviceId}
-              onDevice={id => { setStereoDeviceId(id); stereoInputRef.current?.service.dispose(); stereoInputRef.current = null; setStereoInfo(null); setStereoError(""); }}
-              info={stereoInfo} listening={stereoListening} paused={dialogueStarted && !session?.ended_at && completionState === "active"}
-              busy={Boolean(busyAction) || stereoBusy || aiSpeechActive} pending={stereoPending} error={stereoError} connecting={stereoConnecting} meter={stereoMeter}
-              onConnect={() => void prepareSessionStereoInput()} onPause={() => void pauseStereoInput()}
-              onResume={() => setStereoPaused(false)}
-              onRetry={() => void retryStereoInput()}
-            /> : <aside className="rounded-md border border-emerald-200 bg-white p-3 text-[12px] font-bold text-stone-700">
-              <p className="font-black text-emerald-800">PCマイク</p>
-              <p className="mt-2">{dialogueStarted ? "本人・介護者を選び、Spaceを押している間だけ録音します。離すと文字起こしして保存します。" : "参加者IDを入力して「対話を開始」を押してください。スマホの接続確認は行いません。"}</p>
-              <p className="mt-2">話者ボタンを選んだ後、そのままSpaceで録音できます。文字入力中や読み上げ中は録音できません。</p>
-            </aside>}
 
             <DeveloperDialogueTopics
               slotStates={developerSlotStates}
@@ -4908,7 +4952,6 @@ function SpeakerButton(props: {
   level: number;
   onClick: () => void;
 }) {
-  const levelPercent = Math.round(Math.min(1, props.level) * 100);
 
   return (
     <button
@@ -4923,19 +4966,7 @@ function SpeakerButton(props: {
       }`}
     >
       <span>{props.label}</span>
-      <span
-        role="meter" aria-label={`${props.label}のマイク音量`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={levelPercent}
-        className={`mt-1 block h-1.5 overflow-hidden rounded-full ${
-          props.active ? "bg-white/25" : "bg-stone-200"
-        }`}
-      >
-        <span
-          className={`block h-full rounded-full transition-[width] ${
-            props.active ? "bg-white" : "bg-emerald-600"
-          }`}
-          style={{ width: `${levelPercent}%` }}
-        />
-      </span>
+
     </button>
   );
 }

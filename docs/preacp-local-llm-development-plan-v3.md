@@ -175,6 +175,7 @@ A対Bで議事録分割、B対Cで文脈管理・共有、C対Dで並列推論�
 
 - 対象リポジトリ：`tatsuki13/ai-chat-app`。ユーザー指定を受けて開発ゴールを再開。
 - 確認した `origin/local`：`dc875ef35dea19891df9eab397786a5be1d84750`。取得時のHEADとリモートのSHAが一致し、作業差分なし。
+- 再開時に最新の `origin/local`（`448cdc763475096b981f10877278ec46bf980158`）を取得して開発ブランチへ統合。非言語分析・研究者ウィンドウと、対象テーマ・サブスロット・根拠IDを制限する分類処理を保持した。追加のAGENTS.mdはなかった。統合後の検証記録は `docs/preacp-phase6-evaluation.md` を参照。
 - 作業ブランチ：`codex/preacp-development`（上記 `local` から作成）。対象チェックアウトと親ディレクトリに適用されるAGENTS.mdは見つからなかった。
 - 構成：Next.js 16.2.4、TypeScript、Prisma 7.8.0、PostgreSQL、ローカル推論はOllama。
 - 設定上のモデル：`gemma4:26b-a4b-it-q4_K_M`。現在のCloud環境にOllamaとGPU検証ツールはなく、モデル実行・負荷測定は未実施。

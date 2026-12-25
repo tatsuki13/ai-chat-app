@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tsLoader } from './test-helpers/load-ts.mjs';
+// Optional nonverbal hooks use the real in-memory bus; these tests attach no recorder.
+const nonverbalSignals = tsLoader()("lib/client/nonverbal/session-signals.ts");
 import { componentFunctions } from './test-helpers/component-functions.mjs';
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -131,7 +133,7 @@ test('local stereo saves are idempotent; mismatched text/session and invalid IDs
 
 test('question drain waits for stereo persistence and aborts actions on stereo failure', async () => {
   const gate = deferred(), calls = [];
-  const g = { stereoInputRef: { current: { service: { pause: () => gate.promise } } }, voiceInputServiceRef: { current: null }, pendingVoiceChunksRef: { current: new Set() },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, stereoInputRef: { current: { service: { pause: () => gate.promise } } }, voiceInputServiceRef: { current: null }, pendingVoiceChunksRef: { current: new Set() },
     commitLocalPendingUtterances: async () => {}, withTranscriptDrain: async ({ run }) => run(), refreshPersistedConversation: async () => calls.push('refresh'), sessionRef: { current: { id: 's' } }, setStatusText() {}, TranscriptDrainError: class extends Error {} };
   componentFunctions('app/session/page.tsx', ['withPersistedConversation'], g);
   const run = g.withPersistedConversation('s', async () => calls.push('question')); await tick(); assert.deepEqual(calls, []);
@@ -142,7 +144,7 @@ test('question drain waits for stereo persistence and aborts actions on stereo f
 
 test('stereo preview selection needs no DB operation and never activates smartphones', async () => {
   const calls = [];
-  const g = { sessionRef: { current: { id: 's' } }, busyAction: null, dialogueStarted: false, microphoneModeRef: { current: 'smartphone' }, setBusyAction() {}, stopVoiceAudioInput() {}, deactivateFixedRemoteMics: async () => calls.push('deactivate'), setMicrophoneMode: value => calls.push(value), window: { localStorage: { setItem() {} } }, MICROPHONE_MODE_STORAGE_KEY: 'mode', setAudioInputError() {}, setRemoteMicControlNotice() {}, setRemoteMicStatuses() {}, setRemoteMicSessionMatches() {}, setStatusText() {}, emptyFixedRemoteMicStatus: () => ({ roles: {} }), showTemporaryErrorPrompt: assert.fail };
+  const g = { ...nonverbalSignals, performance: globalThis.performance, sessionRef: { current: { id: 's' } }, busyAction: null, dialogueStarted: false, microphoneModeRef: { current: 'smartphone' }, setBusyAction() {}, stopVoiceAudioInput() {}, deactivateFixedRemoteMics: async () => calls.push('deactivate'), setMicrophoneMode: value => calls.push(value), window: { localStorage: { setItem() {} } }, MICROPHONE_MODE_STORAGE_KEY: 'mode', setAudioInputError() {}, setRemoteMicControlNotice() {}, setRemoteMicStatuses() {}, setRemoteMicSessionMatches() {}, setStatusText() {}, emptyFixedRemoteMicStatus: () => ({ roles: {} }), showTemporaryErrorPrompt: assert.fail };
   componentFunctions('app/session/page.tsx', ['handleMicrophoneModeChange', 'handleConnectRemoteMics'], g);
   await g.handleMicrophoneModeChange('stereo'); assert.deepEqual(calls, ['stereo']);
   assert.equal(await g.handleConnectRemoteMics(), true);
@@ -150,7 +152,7 @@ test('stereo preview selection needs no DB operation and never activates smartph
 
 test('AI playback drains stereo before playing and keeps its gate through the 800ms echo guard', async () => {
   const gate = deferred(), echo = deferred(), calls = [];
-  const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, crypto: globalThis.crypto, Date, console: { warn() {} },
     sessionRef: { current: { id: 's' } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
     microphoneModeRef: { current: 'stereo' }, endPushToTalk() {}, setRetryableSpokenContent() {},
     setPlaybackControlValue(value) { g.activePlaybackControlRef.current = value; }, setPlaybackPhase() {}, setRemoteMicControlNotice() {},
@@ -169,7 +171,7 @@ test('AI playback drains stereo before playing and keeps its gate through the 80
 });
 
 test('late stereo save cannot write into a newly selected dialogue', async () => {
-  const g = { sessionRef: { current: { id: 'new' } }, microphoneModeRef: { current: 'stereo' }, addUtterance: assert.fail };
+  const g = { ...nonverbalSignals, performance: globalThis.performance, sessionRef: { current: { id: 'new' } }, microphoneModeRef: { current: 'stereo' }, addUtterance: assert.fail };
   componentFunctions('app/session/page.tsx', ['saveStereoUtterance'], g);
   await assert.rejects(g.saveStereoUtterance({ context: { sessionId: 'old' } }), /切り替わりました/);
 });
@@ -214,7 +216,7 @@ test('shared participant meters follow both physical channels and swapped speake
 test('page preflight needs no session or DB; dialogue preparation still validates recognition and phone deactivation', async () => {
   const calls = [], services = [];
   const info = { label: '2ch', trackChannels: 2, sampleRate: 48000 };
-  const g = { sessionRef: { current: null }, stereoConnectingRef: { current: false }, stereoMountedRef: { current: true },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, sessionRef: { current: null }, stereoConnectingRef: { current: false }, stereoMountedRef: { current: true },
     stereoInputRef: { current: null }, stereoContextRef: { current: null }, microphoneModeRef: { current: 'stereo' }, stereoDeviceId: 'usb', saveStereoUtterance() {},
     async deactivateFixedRemoteMics() { calls.push('deactivate'); },
     SessionStereoInput: class {
@@ -256,7 +258,7 @@ test('stopping during preview model preparation cannot leave monitoring active',
 
 test('stereo recognition uses the shared waiting bubbles for each speaker and clears only its own ID', () => {
   let live = {};
-  const g = { sessionRef: { current: { id: 's' } }, setLiveTranscripts(update) { live = update(live); } };
+  const g = { ...nonverbalSignals, performance: globalThis.performance, sessionRef: { current: { id: 's' } }, setLiveTranscripts(update) { live = update(live); } };
   componentFunctions('app/session/page.tsx', ['updateStereoPendingTranscript', 'removeVoicePendingTranscript'], g);
   for (const [id, speaker] of [['left', 'elder'], ['right', 'caregiver']]) g.updateStereoPendingTranscript(id, { context: { sessionId: 's' }, segment: { speaker }, startedAt: new Date(0).toISOString() });
   assert.equal(Object.keys(live).length, 2); assert.equal(live['stereo:left'].text, '…'); assert.equal(live['stereo:right'].role, 'caregiver');

@@ -1,0 +1,84 @@
+{
+  "datasetKind": "synthetic",
+  "purpose": "Reproducible CLI smoke example only; not empirical detection accuracy",
+  "detectedSource": {
+    "fixture": "tests/fixtures/nonverbal/nod-v1.json",
+    "case": "single-down-return",
+    "algorithmVersion": "pitch-cycle-0.1.0-provisional",
+    "parameters": {
+      "smoothingMs": 0,
+      "minAmplitudeDeg": 6,
+      "minDurationMs": 160,
+      "maxDurationMs": 1500,
+      "onsetDeg": 1.5,
+      "returnToleranceDeg": 2,
+      "mergeWindowMs": 300,
+      "refractoryMs": 200,
+      "maxSampleGapMs": 250,
+      "baselineWindowMs": 600,
+      "baselineStableDeg": 1.5,
+      "baselineAdaptMs": 3000,
+      "maxYawDeg": 45,
+      "maxRollDeg": 30,
+      "pitchDownSign": 1
+    }
+  },
+  "referenceSource": "tests/fixtures/nonverbal/reference-single-bout.json",
+  "evaluation": {
+    "evaluationVersion": "nod-start-match-0.1.0",
+    "countUnit": "bout",
+    "toleranceMs": 300,
+    "matchingPolicy": "maximum-cardinality-then-minimum-absolute-start-error",
+    "metrics": {
+      "truePositives": 1,
+      "falsePositives": 0,
+      "falseNegatives": 0,
+      "precision": 1,
+      "recall": 1,
+      "f1": 1,
+      "meanStartErrorMs": 0,
+      "meanAbsoluteStartErrorMs": 0,
+      "p50AbsoluteStartErrorMs": 0,
+      "p95AbsoluteStartErrorMs": 0
+    },
+    "byRunRole": [
+      {
+        "runId": "synthetic-demo",
+        "role": "elder",
+        "metrics": {
+          "truePositives": 1,
+          "falsePositives": 0,
+          "falseNegatives": 0,
+          "precision": 1,
+          "recall": 1,
+          "f1": 1,
+          "meanStartErrorMs": 0,
+          "meanAbsoluteStartErrorMs": 0,
+          "p50AbsoluteStartErrorMs": 0,
+          "p95AbsoluteStartErrorMs": 0
+        },
+        "matches": [
+          {
+            "runId": "synthetic-demo",
+            "role": "elder",
+            "detectedId": "synthetic-demo:elder:1100:1600:pitch-cycle-0.1.0-provisional",
+            "referenceId": "reference-single",
+            "detectedStartMs": 1100,
+            "referenceStartMs": 1100,
+            "startErrorMs": 0,
+            "absoluteErrorMs": 0
+          }
+        ],
+        "unmatchedDetectedIds": [],
+        "unmatchedReferenceIds": []
+      }
+    ],
+    "observationCoverage": null,
+    "roleSwapCount": null,
+    "limitations": [
+      "Observation coverage requires observation intervals and is not inferred from event matches.",
+      "Role swaps require separate human role annotations.",
+      "Pair-level tuning/evaluation separation must be verified from the dataset manifest."
+    ]
+  }
+}

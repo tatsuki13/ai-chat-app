@@ -2,6 +2,8 @@
 
 Gemma26専用のローカル構成は [localブランチの起動・検証手順](docs/gemma26-local.md) を参照してください。起動は `npm run dev:gemma26` です。
 
+対話の操作はユーザー画面で行い、マイク・カメラの確認や調整は「研究者ウィンドウを開く」から別ウィンドウで行います。[画面の使い分け](docs/researcher-window.md)を参照してください。
+
 本人と介護者の発話を保存し、質問生成・議事録作成を支援するアプリです。現在の `main` は次の構成です。
 
 | 機能 | 使用するもの |
@@ -342,3 +344,13 @@ Gitで共有されるのはコード・DBマイグレーション・手順です
 - [PostgreSQL・Neonの設定、バックアップ・復元](docs/local-postgres.md)
 
 起動管理は `npm run test:system-start` で確認できます。コードの基本確認は `npm run lint`、PCのローカル認識は `npm run test:pc-mic-local`、マイク操作は `npm run test:mic-selection`、スマホ側のローカル認識は `npm run test:mic-local` で実行できます。
+
+## 非言語カメラ確認プロトタイプ（既定無効）
+
+今回の開発の到達点、実装・動作確認済みの範囲、今後の実測評価は [現行状態一覧](docs/nonverbal-status.md) にまとめています。正解注釈と精度評価は2027年の課題としています。
+
+研究者向けの独立ページ `/nonverbal-test` を追加しています。セットアップ・起動・二人の役割確認は [Phase 2操作手順](docs/nonverbal-prototype.md)、未実施の評価項目は [評価記録](docs/nonverbal-analysis-evaluation.md) を参照してください。カメラ上でのうなずき検出と閾値変更は [Phase 3操作手順](docs/nonverbal-nod-prototype.md) を参照してください。通常セッションへの統合・DB保存は [Phase 4手順](docs/nonverbal-storage.md)、共通タイムライン・注釈・集計・CSVは [Phase 5手順](docs/nonverbal-timeline.md) を参照してください。保存JSONを処理する独立した [うなずき検出コア](docs/nonverbal-nod-detector.md) と [人手注釈との評価処理](docs/nonverbal-nod-evaluation.md) は準備済みです。聞き手時間・カバレッジ・提示後の反応時間を再計算する [集計コア](docs/nonverbal-analysis-metrics.md) は実画面に接続済みで、合成データと隔離したローカルDBで検証しています。
+
+欠測を含むローカルDB保存と発話同期は [Phase 4操作・SQL確認](docs/nonverbal-storage.md) を参照してください。専用PG17で合成データの保存・再送・再計算・SQL結合を検証しています。分析画面は実保存データで確認済みです。30分の実機同時動作・定量的な精度と負荷評価は未完了です。
+
+非言語分析の30分・A/B/C負荷・保存整合・精度評価は [Phase 6手順](docs/nonverbal-phase6.md) を参照してください。

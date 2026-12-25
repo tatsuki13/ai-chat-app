@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 export type SessionSpeaker = "elder" | "caregiver";
 export type SessionSpeakerWithUnknown = SessionSpeaker | "unknown";
@@ -252,6 +252,7 @@ export function ConversationLog(props: {
 export function RemoteMicConversationBubble(props: {
   entry: RemoteMicConversationEntryLike;
   editable?: boolean;
+  onPresented?: (utteranceId: string, element: HTMLElement) => void;
   onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
   onDelete?: (utteranceId: string) => Promise<void>;
 }) {
@@ -262,6 +263,7 @@ export function RemoteMicConversationBubble(props: {
   return (
     <SpeechBubble
       utterance={props.entry.utterance}
+      onPresented={props.onPresented}
       editable={props.editable}
       onUpdate={props.onUpdate}
       onDelete={props.onDelete}
@@ -323,6 +325,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
 export function SpeechBubble(props: {
   utterance: UtteranceLike;
   editable?: boolean;
+  onPresented?: (utteranceId: string, element: HTMLElement) => void;
   onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
   onDelete?: (utteranceId: string) => Promise<void>;
 }) {
@@ -346,6 +349,14 @@ export function SpeechBubble(props: {
     props.utterance.speaker,
     props.utterance.text,
   ]);
+
+  const displayedText = useRef<HTMLParagraphElement | null>(null);
+  useEffect(() => {
+    if (!props.onPresented || isEditing) return;
+    let second: number | null = null;
+    const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => { if (displayedText.current) { try { props.onPresented?.(props.utterance.id, displayedText.current); } catch { /* Optional measurement must not interrupt dialogue. */ } } }); });
+    return () => { cancelAnimationFrame(first); if (second !== null) cancelAnimationFrame(second); };
+  }, [props.utterance.id, props.onPresented, isEditing]);
 
   async function saveEdit() {
     if (!props.onUpdate) return;
@@ -478,7 +489,7 @@ export function SpeechBubble(props: {
             </button>
           ) : null}
         </div>
-        <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">
+        <p ref={displayedText} className="whitespace-pre-wrap break-words text-[14px] leading-snug">
           {props.utterance.text}
         </p>
         <time
