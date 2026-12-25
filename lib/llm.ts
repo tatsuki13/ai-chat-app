@@ -1,4 +1,4 @@
-import { ollamaQuestionOutputSchema, ollamaSlotClassificationSchema } from "./ai/acp-output-formats";
+import { ollamaQuestionOutputSchema, ollamaSlotClassificationOutputSchema } from "./ai/acp-output-formats";
 import { containsEndOfLifeContent, hasGeneratedTreatmentAdvice, isSafeGeneratedAcpQuestion } from "./ai/acp-output-safety";
 import {
   QUESTION_POLICY_VERSION, buildDialogueGuards, currentParticipantUtterances,
@@ -8,6 +8,7 @@ import {
 import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
 import {
   generateLlm,
+  getDialogueLlmTarget,
   LlmError,
   logLlmValidation,
   matchesLlmSchema,
@@ -142,11 +143,13 @@ const SYSTEM_CLASSIFY_SLOT_UTTERANCES = [
   "conversation_logから観察できるevidence事実だけを抽出してください。",
   "slot completion、responseState、reasonCode、保存可否、状態遷移、再質問可否はコード側で決定するため、出力しないでください。",
   "発話を要約・正規化し、正式なslot内容として返してはいけません。",
-  "evidence抽出ではcurrentSubSlotStatesを無視し、conversation_logだけを根拠にしてください。",
+  "evidence抽出ではconversation_logだけを根拠にしてください。",
   "【分類】",
   "提供されたmainSlotIdとsubSlotIdだけを使用し、新しいID、スロット名、類似名、別名を作らないでください。",
   "1発話当たりの分類は最大maxClassificationsPerUtterance件です。複数のaspectやthemeを支える場合は、この上限内ですべて返してください。",
   "分類できない発話はunmatchedUtteranceIdsに入れてください。",
+  "conversation_logの全発話IDを、classificationsのevidenceUtteranceIdsまたはunmatchedUtteranceIdsへ必ず含めてください。先頭・短い発話・介護者発話・進行発話も省略せず、分類に該当しない場合はunmatchedUtteranceIdsへ入れてください。",
+  "出力前に全発話IDを確認し、どちらにも含まれないIDが1件もないことを確認してください。分類されていない発話を黙って省略してはいけません。",
   "根拠にはconversation_logに存在するutterance.idだけを使用し、evidenceUtteranceIdsに含めてください。",
   "【内容の判定】",
   "対象sub-slotの内容が明示されていれば、理由や条件がなくてもspecificContentPresentをtrueにしてください。",
@@ -599,19 +602,42 @@ export async function updateSlotStateBundleFromConversation(
     };
   }
 
-  const result = await requestJson<SlotClassificationResult>(
-    SYSTEM_CLASSIFY_SLOT_UTTERANCES,
+  const explicitDecisions = getDialogueLlmTarget().provider === "ollama";
+  // Local references reduce token use; resolve only through this request's exact map.
+  const aliasToId = new Map(utterancesToClassify.map((utterance, index) => [`u${index + 1}`, utterance.id!]));
+  const requestUtterances = explicitDecisions
+    ? utterancesToClassify.map((utterance, index) => ({ ...utterance, id: `u${index + 1}` }))
+    : utterancesToClassify;
+  const systemPrompt = explicitDecisions
+    ? SYSTEM_CLASSIFY_SLOT_UTTERANCES.replaceAll("unmatchedUtteranceIds", "unmatchedByUtteranceId")
+      .replace('"unmatchedByUtteranceId":["..."]', '"unmatchedByUtteranceId":{"発話ID":true}')
+      + "\n今回はunmatchedByUtteranceIdをオブジェクトとして返してください。conversation_logの全発話IDをキーとして必ず出力し、分類に該当しない発話はtrue、classificationsの根拠として使用した発話はfalseにしてください。どのキーも省略しないでください。"
+    : SYSTEM_CLASSIFY_SLOT_UTTERANCES;
+  const rawResult = await requestJson<SlotClassificationResult & { unmatchedByUtteranceId?: Record<string, boolean> }>(
+    systemPrompt,
     buildSlotClassificationPayload(
       {
         ...context,
-        utterances: utterancesToClassify,
+        utterances: requestUtterances,
       },
-      fallbackSubSlotStates,
     ),
     { classifications: [], unmatchedUtteranceIds: [] },
     { type: "json_object" },
-    { operation: "slot_classification", ollamaSchema: ollamaSlotClassificationSchema },
+    { operation: "slot_classification", ollamaSchema: ollamaSlotClassificationOutputSchema({
+      topicId: resolveDiscussionTopic(context.currentTopic).id,
+      subSlotIds: getSubSlotDefinitions().filter(definition => definition.mainSlotId === resolveDiscussionTopic(context.currentTopic).id).map(definition => definition.id),
+      evidenceIds: requestUtterances.map(utterance => utterance.id!),
+      explicitDecisions,
+    }) },
   );
+  const result: SlotClassificationResult = explicitDecisions
+    ? { ...rawResult,
+        classifications: (rawResult.classifications ?? []).map(candidate => ({ ...candidate,
+          evidenceUtteranceIds: normalizeEvidenceIds(candidate.evidenceUtteranceIds).map(id => aliasToId.get(id) ?? id),
+        })),
+        unmatchedUtteranceIds: Object.entries(rawResult.unmatchedByUtteranceId ?? {}).filter(([, unmatched]) => unmatched === true).map(([id]) => aliasToId.get(id) ?? id),
+      }
+    : rawResult;
   const applied = applySlotClassifications({
     result,
     utterances: utterancesToClassify,
@@ -753,28 +779,12 @@ function selectQuestionCandidates(context: ConversationContext, guards: ReturnTy
 
 function buildSlotClassificationPayload(
   context: ConversationContext,
-  subSlotStates: StoredSubSlotState[],
 ) {
   const currentTopic = resolveDiscussionTopic(context.currentTopic);
   const topicsForClassification = [currentTopic];
-  const topicSubSlotStates = subSlotStates.filter(
-    (state) => state.mainSlotId === currentTopic.id,
-  );
 
   return {
-    session: getSessionMetadata(context),
-    currentTopic,
-    currentSubSlotStates: topicSubSlotStates.map((state) => ({
-      mainSlotId: state.mainSlotId,
-      subSlotId: state.subSlotId,
-      completion: state.completion,
-      responseState: state.responseState,
-      reasonCode: state.reasonCode,
-      evidenceUtteranceIds: state.evidenceUtteranceIds,
-      depth: state.depth,
-      canAskAgain: state.canAskAgain,
-      isDeferred: state.isDeferred,
-    })),
+    currentTopic: { id: currentTopic.id, title: currentTopic.title },
     slotDefinitions: topicsForClassification.map((topic) => ({
       mainSlotId: topic.id,
       mainSlotLabel: topic.title,
@@ -796,9 +806,6 @@ function buildSlotClassificationPayload(
         id: utterance.id,
         speaker: isCaregiverSpeaker(utterance.speaker) ? "caregiver" : "elder",
         text: utterance.text,
-        start_ms: utterance.start_ms ?? null,
-        end_ms: utterance.end_ms ?? null,
-        created_at: utterance.created_at ?? utterance.createdAt ?? null,
       })),
     maxClassificationsPerUtterance: 8,
   };
@@ -2182,7 +2189,7 @@ async function requestJson<T>(
       ...options,
       messages: [
         { role: "system", content: `${COMMON_AI_POLICY}\n\n${systemPrompt}` },
-        { role: "user", content: buildAnonymizedAIUserContent(payload) },
+        { role: "user", content: buildAnonymizedAIUserContent(payload, options.operation === "slot_classification") },
       ],
       format,
     });
@@ -2196,7 +2203,8 @@ async function requestJson<T>(
       logLlmValidation(callId, "schema", validSchema ? "valid" : "invalid");
     }
     const validSlots = options.operation !== "slot_classification"
-      || (Array.isArray(parsed?.classifications) && Array.isArray(parsed?.unmatchedUtteranceIds));
+      || (Array.isArray(parsed?.classifications) && (Array.isArray(parsed?.unmatchedUtteranceIds)
+        || provider === "ollama" && options.ollamaSchema?.properties?.unmatchedByUtteranceId !== undefined && validSchema));
     if (options.operation === "slot_classification" && validObject) {
       logLlmValidation(callId, "slots", validSlots ? "valid" : "invalid");
     }

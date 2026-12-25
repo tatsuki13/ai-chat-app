@@ -1,0 +1,13 @@
+{
+  "countUnit": "bout",
+  "events": [
+    {
+      "id": "reference-single",
+      "runId": "synthetic-demo",
+      "role": "elder",
+      "tStartMs": 1100,
+      "tEndMs": 1600,
+      "countUnit": "bout"
+    }
+  ]
+}

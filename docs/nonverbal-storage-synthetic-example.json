@@ -1,0 +1,40 @@
+{
+  "datasetKind": "synthetic",
+  "postgresMajor": 17,
+  "sessionId": "bb39ef6d-cf76-4cd4-90f8-9eb86232ce27",
+  "runId": "9900344a-5588-4623-98bb-e3a5de4dae62",
+  "notes": "Constructed angles and speech timing only. Not participant data or empirical accuracy.",
+  "missingSample": {
+    "yaw": null,
+    "roll": null,
+    "t_ms": 97353,
+    "pitch": null,
+    "valid": false,
+    "reason": "face_missing"
+  },
+  "speechNodRelation": [
+    {
+      "role": "elder",
+      "nod_start_ms": 97153,
+      "utterance_start_ms": 97053,
+      "utterance_end_ms": 97853
+    }
+  ],
+  "chunks": [
+    {
+      "role": "caregiver",
+      "chunkSeq": 0,
+      "tStartMs": 96053,
+      "tEndMs": 98853,
+      "sampleCount": 29
+    },
+    {
+      "role": "elder",
+      "chunkSeq": 0,
+      "tStartMs": 96053,
+      "tEndMs": 98853,
+      "sampleCount": 29
+    }
+  ],
+  "viewerPath": "/nonverbal-data/bb39ef6d-cf76-4cd4-90f8-9eb86232ce27"
+}

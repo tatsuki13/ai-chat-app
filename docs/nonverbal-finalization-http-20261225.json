@@ -1,0 +1,132 @@
+{
+  "kind": "synthetic HTTP local-LLM and PG17 finalization integration check",
+  "generatedAt": "2026-12-25T12:00:18.268Z",
+  "serverConfiguration": {
+    "verified": true,
+    "provider": "ollama",
+    "dialogueModel": "gemma4:26b-a4b-it-q4_K_M",
+    "minutesModel": "gemma4:26b-a4b-it-q4_K_M",
+    "dialogueNumCtx": 8192,
+    "dialogueMaxOutputTokens": 3072,
+    "minutesNumCtx": 8192,
+    "minutesMaxOutputTokens": 3072
+  },
+  "fixture": "constructed angles and manual dialogue; no participants, camera, microphone or ASR",
+  "checks": {
+    "runClosedAndReplayIdempotent": true,
+    "minutesAndEndedAtCommitted": true,
+    "finalizationReplayIdempotent": true,
+    "closedSessionAnalysisReadable": true,
+    "closedConversationRejectsNewUtterances": true,
+    "protectedSourceUnchanged": true,
+    "localLlmNarrativeSucceeded": true
+  },
+  "limitations": [
+    "This is a short constructed software integration scenario, not two-person detection or a 30-minute endurance/accuracy result.",
+    "Camera stop and microphone release are not exercised by this HTTP-only scenario.",
+    "No real participant source is modified, and no generated minutes body or raw conversation is included in this report.",
+    "HTTP success and language-model narrative success are checked separately; safe structured fallback is not reported as successful LLM prose."
+  ],
+  "narrative": {
+    "source": "ollama",
+    "llmSucceeded": true,
+    "narrativeGenerationStatus": "success",
+    "fallbackUsed": false
+  },
+  "slotOutcomes": [
+    {
+      "topicId": "current_life_values",
+      "outcome": "updated",
+      "processedCount": 2
+    },
+    {
+      "topicId": "future_life_continuity",
+      "outcome": "no_utterances",
+      "processedCount": 0
+    },
+    {
+      "topicId": "selfhood",
+      "outcome": "no_utterances",
+      "processedCount": 0
+    },
+    {
+      "topicId": "care_support",
+      "outcome": "no_utterances",
+      "processedCount": 0
+    },
+    {
+      "topicId": "family_communication",
+      "outcome": "no_utterances",
+      "processedCount": 0
+    },
+    {
+      "topicId": "proxy_decision_support",
+      "outcome": "no_utterances",
+      "processedCount": 0
+    }
+  ],
+  "cleanup": "synthetic fixture deleted",
+  "http": [
+    {
+      "path": "/api/researcher/session",
+      "status": 200
+    },
+    {
+      "path": "/api/session/start",
+      "status": 200
+    },
+    {
+      "path": "/api/session/cmy2xv28p00247fju2s0a1lx0",
+      "status": 200
+    },
+    {
+      "path": "/api/utterance",
+      "status": 200
+    },
+    {
+      "path": "/api/utterance",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/runs",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/runs/89076efa-8a31-4600-a6e9-da619cf12170/chunks",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/runs/89076efa-8a31-4600-a6e9-da619cf12170/events",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/runs/89076efa-8a31-4600-a6e9-da619cf12170/finish",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/runs/89076efa-8a31-4600-a6e9-da619cf12170/finish",
+      "status": 200
+    },
+    {
+      "path": "/api/ai/final-minutes",
+      "status": 200
+    },
+    {
+      "path": "/api/ai/final-minutes",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/sessions/cmy2xv28p00247fju2s0a1lx0/recompute",
+      "status": 200
+    },
+    {
+      "path": "/api/nonverbal/sessions/cmy2xv28p00247fju2s0a1lx0/analysis",
+      "status": 200
+    },
+    {
+      "path": "/api/utterance",
+      "status": 409
+    }
+  ],
+  "passed": true
+}

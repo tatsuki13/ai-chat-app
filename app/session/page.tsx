@@ -24,6 +24,10 @@ import { speakerMeterLevels } from "../../lib/client/stereo-mic/diagnostics";
 import type { CaptureInfo } from "../../lib/client/stereo-mic/capture";
 import { StereoMicrophonePanel } from "./stereo-microphone-panel";
 import { ParticipantIdInput } from "./participant-id-input";
+import { NonverbalSessionPanel } from "./nonverbal-session-panel";
+import { publishNonverbalSignal, stopSessionNonverbal } from "../../lib/client/nonverbal/session-signals";
+import { ScreenPresentationRecorder } from "../../lib/client/nonverbal/screen-presentations";
+import { displayTiming, registerStereoDisplayTiming, recordDisplayedUtterance } from "../../lib/client/nonverbal/display-timing";
 import {
   buildSlotControlDebugState,
   DISCUSSION_TOPIC,
@@ -567,7 +571,7 @@ function SessionPageClient() {
   const pushToTalkPressedRef = useRef(false);
   const pushToTalkStartingRef = useRef(false);
   const pushToTalkActiveRef = useRef(false);
-  const pcRecordingRef = useRef<{ key: string; sessionId: string } | null>(null);
+  const pcRecordingRef = useRef<{ key: string; sessionId: string; role: SpeakerRole } | null>(null);
   const sttEnabledRef = useRef(AUDIO_TRANSCRIPTION_ENABLED);
   const voiceInputServiceRef = useRef<SingleMicInputService | null>(null);
   const latestProcessingSlotRevisionRef = useRef<number | null>(null);
@@ -609,6 +613,17 @@ function SessionPageClient() {
   const speechPhase = activePlaybackControl?.phase ?? "idle";
   const aiSpeechActive = speechPhase !== "idle";
   const blocksConversationTimer = isConversationBlockingBusyAction(busyAction) || (microphoneMode === "stereo" && (stereoPaused || stereoBusy || Boolean(stereoError) || !stereoInfo));
+  const screenPresentations = useRef<ScreenPresentationRecorder | null>(null);
+  if (!screenPresentations.current) screenPresentations.current = new ScreenPresentationRecorder(publishNonverbalSignal, callback => { const request = requestAnimationFrame(callback); return () => cancelAnimationFrame(request); }, () => performance.now());
+  useEffect(() => screenPresentations.current!.update({ sessionId: session?.id ?? null, active: dialogueStarted && !session?.ended_at, topicId: currentTopic.id, topicIndex: currentTopicIndex, openingQuestion: currentTopic.openingQuestion, prompt: promptPanel }), [session?.id, dialogueStarted, session?.ended_at, currentTopic.id, currentTopicIndex, currentTopic.openingQuestion, promptPanel?.tone, promptPanel?.body]);
+  useEffect(() => {
+    if (!session?.id || !dialogueStarted || session.ended_at) return;
+    // PC push-to-talk and phone capture cannot be inferred from UI connection
+    // state; keep them unknown. Stereo acquisition has an explicit state here.
+    const observed = microphoneMode === "stereo" && stereoListening && !stereoPaused && !stereoBusy && !stereoError && !aiSpeechActive && !busyAction && completionState === "active";
+    for (const role of ["elder", "caregiver"] as const) publishNonverbalSignal({ sessionId: session.id, capturedAt: performance.now(), event: { eventType: observed ? "mic_unavailable_end" : "mic_unavailable_start", role, tEndMs: null, timeMethod: "capture_state", status: microphoneMode === "stereo" ? "observed" : "unknown", topicId: currentTopic.id, topicIndex: currentTopicIndex, playbackId: null, promptEventId: null, utteranceId: null } });
+  }, [session?.id, dialogueStarted, session?.ended_at, microphoneMode, stereoListening, stereoPaused, stereoBusy, stereoError, aiSpeechActive, busyAction, completionState]);
+
   const totalElapsedWithCurrentMs = Math.min(
     TOTAL_DIALOGUE_DURATION_MS,
     timerState.completedElapsedMs + topicElapsedMs,
@@ -1321,6 +1336,7 @@ function SessionPageClient() {
       topicId: item.context.topicId, topicIndex: item.context.topicIndex, clientUtteranceId: item.segment.id,
     });
     if (sessionRef.current?.id !== item.context.sessionId) return;
+    registerStereoDisplayTiming(item, utterance.id);
     setUtterances(current => syncUtterancesRef(limitUtteranceState([...current.filter(row => row.id !== utterance.id), { ...utterance, persisted: true }].sort(compareUtterancesByTime))));
     markSessionUsed(item.context.sessionId);
     // Refresh the authoritative count too: a lost save response may be retried with the same ID.
@@ -1458,7 +1474,8 @@ function SessionPageClient() {
       voiceInputServiceRef.current.startCapture(activeSpeaker);
       if (!voiceInputServiceRef.current.isCapturing()) return;
       const key = `pc:${currentSession.id}:${crypto.randomUUID()}`;
-      pcRecordingRef.current = { key, sessionId: currentSession.id };
+      pcRecordingRef.current = { key, sessionId: currentSession.id, role: normalizeSpeaker(activeSpeaker) };
+      publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "mic_unavailable_end", role: normalizeSpeaker(activeSpeaker), tEndMs: null, timeMethod: "capture_state", status: "observed", topicId: null, topicIndex: null, playbackId: null, promptEventId: null, utteranceId: null } });
       setLiveTranscripts((current) => ({
         ...current,
         [key]: {
@@ -1480,6 +1497,7 @@ function SessionPageClient() {
   function endPushToTalk() {
     pushToTalkPressedRef.current = false;
     const recording = pcRecordingRef.current;
+    if (recording && pushToTalkActiveRef.current) publishNonverbalSignal({ sessionId: recording.sessionId, capturedAt: performance.now(), event: { eventType: "mic_unavailable_start", role: recording.role, tEndMs: null, timeMethod: "capture_state", status: "observed", topicId: null, topicIndex: null, playbackId: null, promptEventId: null, utteranceId: null } });
     const stopped = voiceInputServiceRef.current?.stopCapture();
     void Promise.resolve(stopped).then(() => {
       // A valid audio chunk takes ownership of the bubble during recognition.
@@ -2177,9 +2195,12 @@ function SessionPageClient() {
       }
       const speechResult = await getSpeechPlayer().play({
         sessionId: currentSession.id, playbackId, text,
-        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision); },
+        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision);
+          publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_start", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_start_proxy", status: "observed", topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, utteranceId: null } });
+        },
       });
       if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+      publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_end", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_ended_proxy", status: speechResult.status, topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, utteranceId: null } });
       playbackStartedAt = speechResult.startedAt;
       playbackEndedAt = speechResult.endedAt;
       playbackStatus = speechResult.status;
@@ -3316,6 +3337,7 @@ async function completeSession() {
     if (!session || completionState === "generating_minutes") return;
 
     const requestId = crypto.randomUUID();
+    stopSessionNonverbal(session.id);
     stopVoiceAudioInput();
     setCompletionState("generating_minutes");
     setBusyAction("update_slots");
@@ -3439,6 +3461,7 @@ async function completeSession() {
   if (completionState === "completed" || completionState === "failed") {
     return (
       <main className="min-h-dvh bg-[#f7f8f4] px-4 py-6 text-stone-950">
+        {session && <NonverbalSessionPanel sessionId={session.id} dialogueStarted={dialogueStarted} ended showCamera={false} />}
         <section className="mx-auto w-full max-w-3xl">
           <SessionCompletionPanel
             state={completionState}
@@ -3455,6 +3478,7 @@ async function completeSession() {
 
   return (
     <main className="min-h-dvh bg-[#f7f8f4] text-stone-950">
+      {session && <NonverbalSessionPanel sessionId={session.id} dialogueStarted={dialogueStarted} ended={!!session.ended_at} />}
       <section className="mx-auto w-full max-w-[1120px] px-4 py-4">
         <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
           <div className="min-w-0 space-y-3">
@@ -3672,6 +3696,7 @@ async function completeSession() {
                       <SharedRemoteMicConversationBubble
                         key={entry.key}
                         entry={entry}
+                        onPresented={displayTiming.isActive(session?.id ?? "") ? recordDisplayedUtterance : undefined}
                         onUpdate={handleUpdateUtterance}
                         onDelete={handleDeleteUtterance}
                       />

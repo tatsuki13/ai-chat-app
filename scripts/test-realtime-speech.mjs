@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
+// Optional nonverbal hooks use the real in-memory bus; these tests attach no recorder.
+const nonverbalSignals = tsLoader()("lib/client/nonverbal/session-signals.ts");
 import { componentFunctions } from "./test-helpers/component-functions.mjs";
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -184,7 +186,7 @@ test("cancel during playback stops and disconnects the source", async () => {
 for (const fail of [false, true]) {
   test(`main playback ${fail ? "failure" : "success"} releases the smartphone gate`, async () => {
     const actions = [], phases = [], readTexts = [];
-    const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
+    const g = { ...nonverbalSignals, performance: globalThis.performance, crypto: globalThis.crypto, Date, console: { warn() {} },
       sessionRef: { current: { id: "s" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
       setRetryableSpokenContent() {}, setPlaybackControlValue(value) { g.activePlaybackControlRef.current = value; }, setPlaybackPhase() {},
       microphoneModeRef: { current: "smartphone" }, endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
@@ -203,7 +205,7 @@ for (const fail of [false, true]) {
 
 test("cancellation while the start request is pending also releases its late microphone pause", async () => {
   const actions = [];
-  const g = { crypto: globalThis.crypto, Date, console: { warn() {} },
+  const g = { ...nonverbalSignals, performance: globalThis.performance, crypto: globalThis.crypto, Date, console: { warn() {} },
     sessionRef: { current: { id: "s" } }, aiSpeechPlaybackRef: { current: null }, activePlaybackControlRef: { current: null }, pendingSpokenContentRef: { current: null },
     setRetryableSpokenContent() {}, setPlaybackControlValue() {}, setPlaybackPhase() {},
     microphoneModeRef: { current: "smartphone" }, endPushToTalk() {}, withPersistedConversation: async (id, run) => run(), setRemoteMicControlNotice() {},
@@ -224,7 +226,7 @@ test("cancellation while the start request is pending also releases its late mic
 });
 
 test("practice accepts suppressed microphones even though their listening-ready flag is false", async () => {
-  const g = { Date, REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS: 100, REMOTE_MIC_CONTROL_STATE_POLL_MS: 1,
+  const g = { ...nonverbalSignals, performance: globalThis.performance, Date, REMOTE_MIC_CONTROL_STATE_TIMEOUT_MS: 100, REMOTE_MIC_CONTROL_STATE_POLL_MS: 1,
     fetchFixedRemoteMicStatus: async () => ({ roles: { elder: { status: "connected", realtimeConnected: true, captureState: "suppressed", muted: true, ready: false } } }),
     emptyRemoteMicStatuses: () => ({}), sleep: async () => {} };
   componentFunctions("app/session/practice/page.tsx", ["waitForRemoteMicCaptureState"], g);

@@ -53,7 +53,7 @@ let { session } = await post('/api/session/start', { participant_code: participa
 ({ session } = await post(`/api/session/${session.id}`, { start_dialogue: true }, 'PATCH'));
 let input, displayed = [], total = 0, pending = 0, maximumPending = 0, benchStart = 0;
 const errors = [], saved = [], recognition = [], itemById = new Map(), memory = [];
-const g = { sessionRef: { current: session }, microphoneModeRef: { current: 'stereo' }, postJson: post,
+const g = { ...tsLoader()("lib/client/nonverbal/display-timing.ts"), sessionRef: { current: session }, microphoneModeRef: { current: 'stereo' }, postJson: post,
   setUtterances(update) { displayed = update(displayed); }, syncUtterancesRef: value => value, limitUtteranceState: value => value.slice(-30), compareUtterancesByTime: (a, b) => a.start_ms - b.start_ms,
   markSessionUsed() {}, fetchSessionDetail: id => request(`/api/session/${id}`), setUtteranceTotal: n => { total = n; },
 };
