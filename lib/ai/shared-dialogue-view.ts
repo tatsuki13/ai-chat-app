@@ -2,7 +2,7 @@ import {
   buildACPMinutesFromStructuredInput, DISCUSSION_TOPICS, normalizeConversationSpeaker,
   type ACPAspectEvidence, type ACPMinutesLLMInput, type ConversationUtterance, type ThemeMinutesItem,
 } from "../acp-mvp";
-import { sharedInputFingerprint, type DialogueSource, type expandEvidencePair } from "./shared-dialogue";
+import { sharedRebuild, sharedInputFingerprint, type DialogueSource, type expandEvidencePair } from "./shared-dialogue";
 import type { readSharedDialogueSnapshot } from "../server/shared-dialogue-store";
 
 type StoredSnapshot = NonNullable<Awaited<ReturnType<typeof readSharedDialogueSnapshot>>>;
@@ -31,7 +31,7 @@ export function dialogueSourcesFromRows(rows: Array<{
 }
 
 export function sharedMemoryFromSnapshot(snapshot: StoredSnapshot | null, sources: DialogueSource[]): SharedDialogueMemory {
-  const sourceChanged = Boolean(snapshot && (snapshot.version.sourceCount > sources.length
+  const sourceChanged = Boolean(snapshot && (sharedRebuild(snapshot.version.analysisConfig)?.complete === false || snapshot.version.sourceCount > sources.length
     || sharedInputFingerprint(sources.slice(0, snapshot.version.sourceCount)) !== snapshot.version.sourceFingerprint));
   const information = (item: StoredSnapshot["history"][number]): SharedMemoryInformation => ({
     id: item.id, informationId: item.informationId, revision: item.revision,
@@ -120,4 +120,26 @@ export function sharedDisplayThemes(memory: SharedDialogueMemory, input: ACPMinu
       summary: [...new Set(current.map(item => item.content))].join("\n"),
       evidence_utterance: [...new Set(aspects.flatMap(aspect => aspect.evidence.map(item => item.evidenceText)))].join("\n"), aspects };
   });
+}
+
+// Repeated raw utterances become ID references; all original fields other than text remain at their original paths.
+export function deduplicateDialoguePayload(value: unknown): unknown {
+  const sources = new Map<string, { id: string; text: string }>();
+  function visit(item: unknown): unknown {
+    if (Array.isArray(item)) return item.map(visit);
+    if (!item || typeof item !== "object") return item;
+    const row = item as Record<string, unknown>;
+    const next = Object.fromEntries(Object.entries(row).map(([key, child]) => [key, visit(child)]));
+    if (typeof row.id === "string" && typeof row.text === "string") {
+      const previous = sources.get(row.id);
+      if (previous && previous.text !== row.text) throw new Error("conflicting_prompt_source");
+      sources.set(row.id, { id: row.id, text: row.text });
+      delete next.text;
+      next.sourceRef = row.id;
+    }
+    return next;
+  }
+  const payload = visit(value);
+  return { ...(payload as Record<string, unknown>), sourceUtterances: [...sources.values()],
+    sourceReferenceRule: "sourceRefはsourceUtterancesのidを参照する。原文・話者・文脈と根拠の組を対応させて読む。" };
 }

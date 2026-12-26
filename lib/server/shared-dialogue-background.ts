@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { describeLlmConfiguration, withLlmTrace } from "../ai/provider";
-import { buildSharedSlotCatalog, sharedInputFingerprint, SharedDialogueError } from "../ai/shared-dialogue";
+import { buildSharedSlotCatalog, sharedInputFingerprint, sharedRebuild, sharedBaseConfig, SharedDialogueError } from "../ai/shared-dialogue";
 import { sharedAnalysisSettings, sharedContextEnabled } from "../ai/shared-context-config";
 import { extractSharedDialogueInformation, SHARED_EXTRACTION_PROMPT_VERSION } from "../ai/shared-dialogue-extraction";
 import { captureSharedDialogueInput, readSharedDialogueSnapshot, saveSharedDialogueAnalysis } from "./shared-dialogue-store";
@@ -56,13 +56,18 @@ async function runOwnedSharedAnalysis(sessionId: string) {
   try {
     const analysisConfig = { promptVersion: SHARED_EXTRACTION_PROMPT_VERSION,
       model: describeLlmConfiguration().dialogue, catalog: sharedInputFingerprint(buildSharedSlotCatalog()),
-      batchSize: settings.batchSize, contextCount: settings.contextCount };
+      batchSize: settings.batchSize, contextCount: settings.contextCount, maxOutputTokens: settings.maxOutputTokens };
     for (let batch = 0; batch <= settings.maxBatches; batch += 1) {
       const generation = await prisma.sharedAnalysisJob.findUniqueOrThrow({ where: { sessionId }, select: { requestedGeneration: true } });
       const captured = await captureSharedDialogueInput(sessionId);
       const previous = captured.basedOnRevision ? await readSharedDialogueSnapshot(sessionId, captured.basedOnRevision) : null;
-      const configChanged = previous && sharedInputFingerprint(previous.version.analysisConfig) !== sharedInputFingerprint(analysisConfig);
-      const reanalyse = captured.sourceChanged || Boolean(configChanged);
+      const configChanged = previous && sharedInputFingerprint(sharedBaseConfig(previous.version.analysisConfig)) !== sharedInputFingerprint(analysisConfig);
+      const priorRebuild = sharedRebuild(previous?.version.analysisConfig);
+      const continuing = priorRebuild && !priorRebuild.complete && !configChanged
+        && sharedInputFingerprint(captured.sources.slice(0, priorRebuild.targetSourceCount)) === priorRebuild.sourceFingerprint;
+      const reanalyse = captured.sourceChanged || Boolean(configChanged) || Boolean(priorRebuild && !priorRebuild.complete && !continuing);
+      const rebuild = reanalyse ? { rootRevision: captured.basedOnRevision + 1,
+        targetSourceCount: captured.sources.length, sourceFingerprint: captured.sourceFingerprint, complete: false } : priorRebuild;
       const offset = reanalyse ? 0 : previous?.version.sourceCount ?? 0;
       if (offset === captured.sources.length && previous && !reanalyse) {
         // Only mark ready if no write requested more work after this snapshot was read.
@@ -74,20 +79,36 @@ async function runOwnedSharedAnalysis(sessionId: string) {
         continue;
       }
       if (batch === settings.maxBatches) break;
-      const end = reanalyse ? captured.sources.length : Math.min(captured.sources.length, offset + settings.batchSize);
-      const sources = captured.sources.slice(0, end);
+      let end = Math.min(captured.sources.length, offset + settings.batchSize);
+      let sources = captured.sources.slice(0, end);
       if (sources.length) {
         const windowStart = Math.max(0, offset - settings.contextCount);
-        const extraction = await extractSharedDialogueInformation({
-          sources: sources.slice(windowStart).map((source, ordinal) => ({ ...source, ordinal })),
-          targetUtteranceIds: sources.slice(offset).map(source => source.id),
-          existingInformation: (previous?.current ?? []).map(item => ({ ...item, sourceStale: captured.sourceChanged || item.sourceStale })),
-          maxInputChars: settings.maxInputChars,
-        });
-        await saveSharedDialogueAnalysis({ ...captured, sources, analysisConfig,
+        // Budget/output failures reduce the work unit here, never in the provider/queue.
+        // Keep all required preceding context and prior facts; if one target still cannot fit, fail explicitly.
+        let extraction;
+        while (true) {
+          try {
+            extraction = await extractSharedDialogueInformation({
+              sources: sources.slice(windowStart).map((source, ordinal) => ({ ...source, ordinal })),
+              targetUtteranceIds: sources.slice(offset).map(source => source.id),
+              existingInformation: (reanalyse ? [] : previous?.current ?? []).map(item => ({ ...item, sourceStale: item.sourceStale })),
+              maxInputChars: settings.maxInputChars,
+            });
+            break;
+          } catch (error) {
+            if (!(error instanceof SharedDialogueError) || !["shared_input_budget_exceeded", "shared_output_limit",
+              "shared_incomplete_response", "shared_analysis_input_budget_exceeded", "shared_extraction_incomplete_coverage",
+              "shared_extraction_invalid_schema", "shared_invalid_information", "shared_invalid_slot_assignment", "shared_invalid_evidence_pair",
+              "shared_duplicate_revision_update", "shared_extraction_unknown_revision", "shared_extraction_old_information_only"].includes(error.code) || end - offset <= 1) throw error;
+            end = offset + Math.max(1, Math.floor((end - offset) / 2));
+            sources = captured.sources.slice(0, end);
+          }
+        }
+        const savedConfig = rebuild ? { ...analysisConfig, rebuild: { ...rebuild, complete: end >= rebuild.targetSourceCount } } : analysisConfig;
+        await saveSharedDialogueAnalysis({ ...captured, sources, analysisConfig: savedConfig,
           information: extraction.information, leaseOwner });
       } else {
-        await saveSharedDialogueAnalysis({ ...captured, sources: [], analysisConfig, information: [], leaseOwner });
+        await saveSharedDialogueAnalysis({ ...captured, sources: [], analysisConfig: rebuild ? { ...analysisConfig, rebuild: { ...rebuild, complete: true } } : analysisConfig, information: [], leaseOwner });
       }
     }
     return { outcome };

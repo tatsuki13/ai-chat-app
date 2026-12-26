@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { toJsonValue } from "../acp-mvp";
 import {
-  expandEvidencePair, sharedInputFingerprint, SharedDialogueError, validateSharedInformation, validateSourceSnapshot,
+  expandEvidencePair, sharedInputFingerprint, sharedRebuild, SharedDialogueError, validateSharedInformation, validateSourceSnapshot,
   type DialogueSource, type EvidencePairInput, type SharedInformationInput,
 } from "../ai/shared-dialogue";
 import { withConversationLock } from "./conversation-write";
@@ -97,7 +97,14 @@ export function saveSharedDialogueAnalysis(input: SharedAnalysisInput) {
     const previousSources = latest ? archivedSources(latest.sourceSnapshot) : [];
     const previousUnchanged = previousSources.length <= live.length
       && sharedInputFingerprint(previousSources) === sharedInputFingerprint(live.slice(0, previousSources.length));
-    if (latest && (previousUnchanged ? snapshot.sources.length < previousSources.length : snapshot.sources.length !== live.length)) {
+    const rebuild = sharedRebuild(snapshot.analysisConfig);
+    const priorRebuild = sharedRebuild(latest?.analysisConfig);
+    if (rebuild && (sharedInputFingerprint(live.slice(0, rebuild.targetSourceCount)) !== rebuild.sourceFingerprint
+      || rebuild.complete !== (snapshot.sources.length >= rebuild.targetSourceCount)
+      || !(rebuild.rootRevision === snapshot.basedOnRevision + 1 || priorRebuild?.rootRevision === rebuild.rootRevision))) {
+      throw new SharedDialogueError("shared_sources_changed");
+    }
+    if (latest && !rebuild && (previousUnchanged ? snapshot.sources.length < previousSources.length : snapshot.sources.length !== live.length)) {
       throw new SharedDialogueError("shared_incomplete_reanalysis");
     }
 
@@ -164,13 +171,14 @@ export function readSharedDialogueSnapshot(sessionId: string, revision?: number)
         slotAssignments: { orderBy: [{ mainSlotId: "asc" }, { subSlotId: "asc" }] },
       },
     });
+    const rebuild = sharedRebuild(version.analysisConfig);
     const history = rows.map(row => {
       const sources = archivedSources(row.version.sourceSnapshot);
       const evidencePairs = row.evidencePairs.map(pair => expandEvidencePair({
         contextUtteranceIds: pair.contextUtteranceIds as string[], evidenceUtteranceIds: pair.evidenceUtteranceIds as string[],
         startUtteranceId: pair.startUtteranceId, endUtteranceId: pair.endUtteranceId,
       } satisfies EvidencePairInput, sources));
-      const sourceStale = evidencePairs.some(pair => {
+      const sourceStale = Boolean(rebuild && row.version.revision < rebuild.rootRevision) || evidencePairs.some(pair => {
         const start = selectedSources.findIndex(source => source.id === pair.startUtteranceId);
         const end = selectedSources.findIndex(source => source.id === pair.endUtteranceId);
         return start < 0 || end < start
@@ -181,9 +189,9 @@ export function readSharedDialogueSnapshot(sessionId: string, revision?: number)
         sourceRevision: sourceVersion.revision, sourceFingerprint: sourceVersion.sourceFingerprint };
     });
     const byInformationId = new Map<string, typeof history[number]>();
-    history.forEach(item => byInformationId.set(item.informationId, item));
+    history.filter(item => !rebuild || item.sourceRevision >= rebuild.rootRevision).forEach(item => byInformationId.set(item.informationId, item));
     const current = [...byInformationId.values()];
     return { version, sources: selectedSources, history, current,
-      usableInformation: current.filter(item => !item.sourceStale) };
+      usableInformation: rebuild && !rebuild.complete ? [] : current.filter(item => !item.sourceStale) };
   });
 }

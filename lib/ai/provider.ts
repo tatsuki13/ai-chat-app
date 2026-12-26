@@ -8,6 +8,7 @@ import {
   getMinutesOpenAIModel,
 } from "./client";
 import { isLocalLlmOnly } from "./local-only";
+import { countTokenBudget, TokenBudgetError, type TokenBudget } from "./token-budget";
 import { InferenceQueue } from "./inference-queue";
 
 type Purpose = "dialogue" | "minutes";
@@ -23,6 +24,7 @@ export type JsonSchema = {
   minLength?: number;
   maxLength?: number;
   minItems?: number;
+  uniqueItems?: boolean;
 };
 type Message = { role: "system" | "user"; content: string };
 export type LlmFormat =
@@ -38,6 +40,7 @@ type Generation = {
   maxOutputTokens?: number;
   disableRetries?: boolean;
   regenerationCount?: number;
+  deadlineAt?: number;
   onCall?: () => void;
 };
 
@@ -49,11 +52,12 @@ type Metrics = {
   outputGenerationMs?: number;
   ollamaTotalMs?: number;
   stopReason?: "stop" | "length";
+  tokenBudget?: TokenBudget;
 };
 
 type ErrorCode = "invalid_config" | "cloud_disabled" | "missing_api_key" | "timeout"
   | "connection_failed" | "http_error" | "invalid_response" | "incomplete_response"
-  | "nonlocal_model" | "model_revision_changed" | "unload_failed" | "queue_full";
+  | "input_budget_exceeded" | "output_limit" | "tokenizer_unavailable" | "nonlocal_model" | "model_revision_changed" | "unload_failed" | "queue_full";
 
 const llmErrorBrand = Symbol.for("acp.llm.error");
 export class LlmError extends Error {
@@ -124,12 +128,15 @@ function ollamaOptions(purpose: Purpose) {
   }
   const keepAlive = process.env[prefix + "KEEP_ALIVE"]?.trim() || (purpose === "minutes" ? "0" : "5m");
   const seconds = Number(keepAlive);
+  const maxOutputTokens = numberSetting("MAX_OUTPUT_TOKENS", purpose === "minutes" ? 3072 : 1536, value => Number.isSafeInteger(value) && value > 0);
   return {
     think: think === "true" ? true : think === "false" ? false : think,
     keepAlive: Number.isFinite(seconds) ? seconds : keepAlive,
     temperature: numberSetting("TEMPERATURE", 0.2, value => value >= 0),
-    maxOutputTokens: numberSetting("MAX_OUTPUT_TOKENS", purpose === "minutes" ? 3072 : 1536,
-      value => Number.isSafeInteger(value) && value > 0),
+    maxOutputTokens,
+    ...(purpose === "minutes" ? { themeMaxOutputTokens: numberSetting("THEME_MAX_OUTPUT_TOKENS", Math.min(2048, maxOutputTokens),
+      value => Number.isSafeInteger(value) && value > 0 && value <= maxOutputTokens), summaryMaxOutputTokens: numberSetting("SUMMARY_MAX_OUTPUT_TOKENS", Math.min(1536, maxOutputTokens),
+      value => Number.isSafeInteger(value) && value > 0 && value <= maxOutputTokens) } : {}),
     ...(purpose === "dialogue" ? {
       questionMaxOutputTokens: numberSetting("QUESTION_MAX_OUTPUT_TOKENS", 512, value => Number.isSafeInteger(value) && value > 0),
     } : {}),
@@ -314,9 +321,20 @@ async function generateOllama(input: Generation, purpose: Purpose, model: string
   const reference = (name: string) => enforceLocal ? `${name}:local` : name;
   const settings = ollamaOptions(purpose);
   configuredConcurrency();
-  const signal = AbortSignal.timeout(settings.timeoutMs);
+  const remainingMs = input.deadlineAt === undefined ? settings.timeoutMs : Math.min(settings.timeoutMs, Math.floor(input.deadlineAt - Date.now()));
+  if (remainingMs <= 0) throw new LlmError("timeout");
+  const signal = AbortSignal.timeout(remainingMs);
   const queuedAt = performance.now();
   const expectedDigest = process.env[`ACP_OLLAMA_${purpose.toUpperCase()}_DIGEST`];
+  let tokenBudget: TokenBudget | undefined;
+  const outputReservation = input.maxOutputTokens ?? (input.operation === "question"
+    ? settings.questionMaxOutputTokens ?? settings.maxOutputTokens : settings.maxOutputTokens);
+  try { tokenBudget = await countTokenBudget({ messages: input.messages, modelDigest: expectedDigest,
+    contextTokens: settings.numCtx, outputReservation, signal }); }
+  catch (error) {
+    if (error instanceof TokenBudgetError) throw new LlmError("input_budget_exceeded", undefined, undefined, { tokenBudget: error.tokenBudget });
+    throw new LlmError("tokenizer_unavailable");
+  }
   let queueMs: number | undefined;
   let checked = false;
   const check = async () => {
@@ -368,7 +386,7 @@ async function generateOllama(input: Generation, purpose: Purpose, model: string
         }, signal);
         if (data.remote_model || data.remote_host) throw new LlmError("nonlocal_model");
         const metrics: Metrics = {
-          inputTokens: numeric(data.prompt_eval_count),
+          tokenBudget, inputTokens: numeric(data.prompt_eval_count),
           outputTokens: numeric(data.eval_count),
           modelLoadMs: ms(data.load_duration),
           inputProcessingMs: ms(data.prompt_eval_duration),
@@ -381,7 +399,7 @@ async function generateOllama(input: Generation, purpose: Purpose, model: string
         if (typeof content !== "string") throw new LlmError("invalid_response", undefined, undefined, metrics);
         // Some local runtimes continue emitting whitespace after closing the JSON object.
         if (data.done_reason === "length" && (format.type === "text" || !isCompleteJsonObject(content))) {
-          throw new LlmError("incomplete_response", undefined, undefined, metrics);
+          throw new LlmError((metrics.outputTokens ?? 0) >= outputReservation ? "output_limit" : "incomplete_response", undefined, undefined, metrics);
         }
         return { content, metrics, queueMs };
       } catch (error) { fallBackToSerial(error); throw error; }
@@ -428,7 +446,7 @@ function logMetrics(metrics?: Metrics) {
     modelLoadMs: metrics?.modelLoadMs ?? null, inputProcessingMs: metrics?.inputProcessingMs ?? null,
     outputGenerationMs: metrics?.outputGenerationMs ?? null, inputTokens: metrics?.inputTokens ?? null,
     outputTokens: metrics?.outputTokens ?? null, ollamaTotalMs: metrics?.ollamaTotalMs ?? null,
-    stopReason: metrics?.stopReason ?? null,
+    stopReason: metrics?.stopReason ?? null, tokenBudget: metrics?.tokenBudget ?? null,
   };
 }
 
@@ -438,6 +456,9 @@ export async function generateLlm(input: Generation) {
     ...(input.ollamaSchema ? { ollamaSchema: structuredClone(input.ollamaSchema) } : {}),
   };
   const startedAt = performance.now();
+  let modelCallStarted = false;
+  const onCall = input.onCall;
+  input.onCall = () => { onCall?.(); modelCallStarted = true; };
   const callId = randomUUID();
   const purpose = input.operation === "minutes" ? "minutes" : "dialogue";
   const promptVersion = createHash("sha256").update(JSON.stringify(
@@ -448,7 +469,7 @@ export async function generateLlm(input: Generation) {
   const log = () => ({
     callId, provider, model, operation: input.operation,
     format: provider === "ollama" && input.ollamaSchema ? "json_schema" : input.format.type, promptVersion,
-    regenerationCount: input.regenerationCount ?? 0, durationMs: Math.round(performance.now() - startedAt),
+    modelCallStarted, regenerationCount: input.regenerationCount ?? 0, durationMs: Math.round(performance.now() - startedAt),
   });
   try {
     ({ provider, model } = resolveTarget(purpose));
@@ -465,8 +486,16 @@ export async function generateLlm(input: Generation) {
       ...log(), outcome: "error", errorCode: failure.code, status: failure.status, errorMessage: failure.message,
       ...logMetrics(failure.metrics),
     }, true);
+    Object.assign(failure, { callId });
     throw failure;
   }
+}
+
+function canonicalSchemaValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalSchemaValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(([key, item]) => [key, canonicalSchemaValue(item)]));
+  return value;
 }
 
 // Covers the JSON Schema keywords used by the existing minutes specification.
@@ -484,6 +513,7 @@ export function matchesLlmSchema(value: unknown, schema: JsonSchema): boolean {
     case "array": {
       const items = schema.items;
       return Array.isArray(value) && value.length >= (schema.minItems ?? 0)
+        && (!schema.uniqueItems || new Set(value.map(item => JSON.stringify(canonicalSchemaValue(item)))).size === value.length)
         && (!items || value.every(item => matchesLlmSchema(item, items)));
     }
     case "object": {
@@ -499,6 +529,25 @@ export function matchesLlmSchema(value: unknown, schema: JsonSchema): boolean {
 }
 
 export function logLlmValidation(callId: string | undefined, stage: "json" | "question" | "slots" | "schema" | "minutes_content",
-  result: "valid" | "invalid" | "unsupported" | "not_available", reason?: string) {
-  if (callId) logLlmEvent("validation", { callId, stage, result, reason });
+  result: "valid" | "invalid" | "unsupported" | "not_available", reason?: string, details?: { issues: Array<{ path: string; rule: string }> }) {
+  if (callId) logLlmEvent("validation", { callId, stage, result, reason, ...details });
+}
+
+export function llmSchemaIssues(value: unknown, schema: JsonSchema, path = "$"): Array<{ path: string; rule: string }> {
+  if (matchesLlmSchema(value, schema)) return [];
+  if (schema.anyOf) return schema.anyOf.map(option => llmSchemaIssues(value, option, path)).sort((a, b) => a.length - b.length)[0] ?? [{ path, rule: "schema_union" }];
+  if (schema.type === "array" && Array.isArray(value)) {
+    const issues = value.flatMap((item, index) => schema.items ? llmSchemaIssues(item, schema.items, `${path}[${index}]`) : []);
+    if (issues.length) return issues.slice(0, 100);
+    return [{ path, rule: value.length < (schema.minItems ?? 0) ? "schema_array_min_items" : schema.uniqueItems
+      && new Set(value.map(item => JSON.stringify(canonicalSchemaValue(item)))).size !== value.length ? "schema_array_unique_items" : "schema_array_size" }];
+  }
+  if (schema.type === "object" && value && typeof value === "object" && !Array.isArray(value)) {
+    const row = value as Record<string, unknown>;
+    const issues = Object.entries(schema.properties ?? {}).flatMap(([key, child]) => key in row
+      ? llmSchemaIssues(row[key], child, `${path}.${key}`) : schema.required?.includes(key) ? [{ path: `${path}.${key}`, rule: "schema_required" }] : []);
+    if (Object.keys(row).some(key => !Object.hasOwn(schema.properties ?? {}, key))) issues.push({ path, rule: "schema_additional_property" });
+    return issues.slice(0, 100);
+  }
+  return [{ path, rule: schema.enum ? "schema_enum" : "schema_type_or_size" }];
 }

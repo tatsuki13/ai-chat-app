@@ -11,7 +11,7 @@ export async function loadMinutePart(sessionId: string, inputVersion: string, pa
 
 export async function saveMinutePart(input: {
   sessionId: string; inputVersion: string; partId: string;
-  content?: unknown; error?: string;
+  content?: unknown; error?: string; diagnostic?: unknown;
 }) {
   const { sessionId, inputVersion, partId } = input;
   const status = input.error ? "failed" : "succeeded";
@@ -27,8 +27,12 @@ export async function saveMinutePart(input: {
     });
     await prisma.minutePart.updateMany({
       where: { sessionId, inputVersion, partId, status: "failed" },
-      data: { lastError: input.error, attempts: { increment: 1 } },
+      data: { lastError: input.error, attempts: { increment: 1 },
+        ...(input.diagnostic ? { content: toJsonValue({ diagnostic: input.diagnostic }) as Prisma.InputJsonValue } : {}) },
     });
+    const failed = await prisma.minutePart.findUnique({ where: { sessionId_inputVersion_partId: { sessionId, inputVersion, partId } } });
+    console.warn("[minutes checkpoint failure]", { sessionId, inputVersion, partId, attempts: failed?.attempts,
+      ...(input.diagnostic ? { diagnostic: input.diagnostic } : {}) });
     return;
   }
   await prisma.minutePart.createMany({

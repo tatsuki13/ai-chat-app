@@ -14,12 +14,15 @@ const load = tsLoader({ "lib/prisma.ts": { prisma } });
 const store = load("lib/server/shared-dialogue-store.ts");
 const acp = load("lib/acp-mvp.ts");
 const view = load("lib/ai/shared-dialogue-view.ts");
-const oldShared = process.env.ACP_SHARED_CONTEXT, oldMinutes = process.env.ACP_MINUTES_MODE;
+const oldShared = process.env.ACP_SHARED_CONTEXT, oldMinutes = process.env.ACP_MINUTES_MODE, oldBatch = process.env.ACP_SHARED_BATCH_SIZE;
 process.env.ACP_SHARED_CONTEXT = "1"; process.env.ACP_MINUTES_MODE = "theme";
+// Existing finalization fixtures intentionally produce one extraction for all four utterances.
+process.env.ACP_SHARED_BATCH_SIZE = "8";
 after(async () => {
   await prisma.$disconnect();
   if (oldShared === undefined) delete process.env.ACP_SHARED_CONTEXT; else process.env.ACP_SHARED_CONTEXT = oldShared;
   if (oldMinutes === undefined) delete process.env.ACP_MINUTES_MODE; else process.env.ACP_MINUTES_MODE = oldMinutes;
+  if (oldBatch === undefined) delete process.env.ACP_SHARED_BATCH_SIZE; else process.env.ACP_SHARED_BATCH_SIZE = oldBatch;
 });
 const analysisConfig = { promptVersion: "synthetic-pg17-v1" };
 const slot = mainSlotId => ({ mainSlotId, subSlotId: acp.getSubSlotDefinitions().find(d => d.mainSlotId === mainSlotId).id });
@@ -204,4 +207,32 @@ test("PG17 finalization API retries only a failed theme, preserves the open sess
   assert.equal(replay.status, 200); assert.equal((await replay.json()).idempotent_replay, true);
   assert.equal(await prisma.finalMinute.count({ where: { sessionId: f.sessionId } }), 1);
   assert.deepEqual(await prisma.slotSubState.findMany({ where: { sessionId: f.sessionId } }), before);
+}));
+
+test("PG17 small batches resume, rebuild privately after an edit and keep archived evidence immutable",async()=>fixture(async f=>{
+ const batch=process.env.ACP_SHARED_BATCH_SIZE,max=process.env.ACP_SHARED_MAX_BATCHES;
+ process.env.ACP_SHARED_BATCH_SIZE="2";process.env.ACP_SHARED_MAX_BATCHES="1";
+ try{
+  const before=await prisma.slotSubState.findMany({where:{sessionId:f.sessionId}});let calls=0;
+  const mocks={"lib/prisma.ts":{prisma},"lib/ai/provider.ts":{describeLlmConfiguration:()=>({dialogue:{model:"synthetic"}}),withLlmTrace:(_,run)=>run()},
+   "lib/ai/shared-dialogue-extraction.ts":{SHARED_EXTRACTION_PROMPT_VERSION:"pg17-small-batches",extractSharedDialogueInformation:async input=>{
+    calls++;const initial=input.targetUtteranceIds.includes(f.ids[1]);const info=f.information();
+    info.content=input.sources.find(u=>u.id===f.ids[1]).text+(initial?"":input.sources.find(u=>u.id===f.ids[3]).text);
+    if(initial)info.evidencePairs=info.evidencePairs.slice(0,1);else{info.relationType="supplements";info.previousRevisionId=input.existingInformation[0].id;}
+    return{information:[info],unmatchedUtteranceIds:[]};}}};
+  const worker=tsLoader(mocks)("lib/server/shared-dialogue-background.ts");
+  assert.equal((await worker.runSharedAnalysis(f.sessionId)).outcome,"pending");
+  let snapshot=await store.readSharedDialogueSnapshot(f.sessionId);assert.equal(snapshot.version.sourceCount,2);assert.equal(snapshot.current.length,1);
+  assert.equal((await worker.runSharedAnalysis(f.sessionId)).outcome,"ready");snapshot=await store.readSharedDialogueSnapshot(f.sessionId);
+  const oldRevision=snapshot.version.revision;assert.equal(snapshot.version.sourceCount,4);assert.equal(snapshot.current.length,1);assert.equal(snapshot.history.length,2);
+  assert.equal((await worker.runSharedAnalysis(f.sessionId)).outcome,"ready");assert.equal(calls,2);
+  await prisma.sessionUtterance.update({where:{id:f.ids[1]},data:{text:"庭の手入れを無理なく続けたいです。"}});
+  assert.equal((await worker.runSharedAnalysis(f.sessionId)).outcome,"pending");snapshot=await store.readSharedDialogueSnapshot(f.sessionId);
+  assert.equal(snapshot.version.analysisConfig.rebuild.complete,false);assert.equal(snapshot.usableInformation.length,0);
+  const pending=await context(f);assert.equal(pending.sharedDialogue.sourceChanged,true);assert.equal(pending.sharedDialogue.pendingUtterances.length,4);
+  assert.equal((await worker.runSharedAnalysis(f.sessionId)).outcome,"ready");snapshot=await store.readSharedDialogueSnapshot(f.sessionId);
+  assert.equal(snapshot.version.analysisConfig.rebuild.complete,true);assert.equal(snapshot.current.length,1);assert.match(snapshot.current[0].content,/無理なく/);
+  const archived=await store.readSharedDialogueSnapshot(f.sessionId,oldRevision);assert.equal(archived.sources[1].text,"庭の手入れを続けたいです。");
+  assert.deepEqual(await prisma.slotSubState.findMany({where:{sessionId:f.sessionId}}),before);
+ }finally{process.env.ACP_SHARED_BATCH_SIZE=batch;if(max===undefined)delete process.env.ACP_SHARED_MAX_BATCHES;else process.env.ACP_SHARED_MAX_BATCHES=max;}
 }));

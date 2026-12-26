@@ -11,7 +11,8 @@ export function sharedAnalysisSettings() {
     return value;
   }
   return {
-    batchSize: positive("ACP_SHARED_BATCH_SIZE", 8, 64),
+    maxOutputTokens: positive("ACP_SHARED_MAX_OUTPUT_TOKENS", 1536, 32768),
+    batchSize: positive("ACP_SHARED_BATCH_SIZE", 2, 64),
     contextCount: positive("ACP_SHARED_CONTEXT_COUNT", 16, 256),
     maxBatches: positive("ACP_SHARED_MAX_BATCHES", 8, 128),
     maxInputChars: positive("ACP_SHARED_MAX_INPUT_CHARS", 24000, 1000000),

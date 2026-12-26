@@ -55,7 +55,8 @@ test("real PostgreSQL persists Japanese speech, questions, slot progress and min
       const themes = Object.fromEntries(schema.properties.narratives.required.map(id => [id, {
         currentThought: null, background: null, conditions: [], uncertainties: [], tensions: [], confirmationNeeded: [],
       }]));
-      themes[topicId].currentThought = { text: evidenceText, sourceUtteranceIds: [utteranceId], sourceAspectIds: [] };
+      const sourceId = payload.acp_minutes_input.themes.flatMap(theme => theme.aspects.flatMap(aspect => aspect.evidence.map(item => item.sourceUtteranceId))).find(Boolean);
+      themes[topicId].currentThought = { text: "日常の楽しみとして庭の花を見る時間を大切にしている。", sourceUtteranceIds: [sourceId], sourceAspectIds: [] };
       return { overall_summary: { core_values: [], cross_theme_connections: [], undecided_things: [] }, narratives: themes };
     }
     if (Array.isArray(payload.conversation_log)) {

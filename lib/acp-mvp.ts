@@ -691,6 +691,10 @@ export type FinalMinutesResult = {
       errorMessage?: string;
       rawResponse?: string;
       narrativeGenerationStatus?: string;
+      validationIssues?: MinutesValidationIssue[];
+      referenceMap?: Record<string, string>;
+      callId?: string;
+      errorCode?: string;
       fallbackUsed?: boolean;
     };
     acp_minutes_narrative_debug?: {
@@ -854,6 +858,7 @@ export type ACPMinutes = {
       involvement: string[];
       multiple_people: string[];
       not_decided: boolean;
+      not_decided_details?: string[];
       hard_to_decide: string[];
     };
   };
@@ -1955,6 +1960,7 @@ export function buildACPMinutesFromStructuredInput(input: ACPMinutesLLMInput): A
         involvement: getValues("proxy_decision_support", ["involvement"]),
         multiple_people: getValues("proxy_decision_support", ["multiple_people"]),
         not_decided: getAspectValues(input, "proxy_decision_support", ["not_decided"]).length > 0,
+        not_decided_details: getAspectValues(input, "proxy_decision_support", ["not_decided"]),
         hard_to_decide: getValues("proxy_decision_support", ["hard_to_decide"]),
       },
     },
@@ -1968,7 +1974,14 @@ export function validateACPMinutes(
   input?: ACPMinutesLLMInput,
 ): ACPMinutes | null {
   if (!value || typeof value !== "object") return null;
-  const candidate = value as Partial<ACPMinutes>;
+  const candidate = structuredClone(value) as Partial<ACPMinutes>;
+  // A sentence with invalid references is rejected as a whole; never retain it with fewer IDs.
+  if (input) for (const issue of diagnoseACPMinutes(candidate, input)) {
+    const keys = issue.path.replace(/\[(\d+)\]/g, ".$1").split(".");
+    let parent: Record<string, unknown> | undefined = candidate as unknown as Record<string, unknown>;
+    for (const key of keys.slice(0, -1)) parent = parent?.[key] as Record<string, unknown> | undefined;
+    if (parent) parent[keys.at(-1)!] = null;
+  }
   if (candidate.recordType !== "acp_discussion_record") return null;
   if (!candidate.themes || typeof candidate.themes !== "object") return null;
   if (!candidate.overall_summary || typeof candidate.overall_summary !== "object") return null;
@@ -2039,6 +2052,7 @@ export function validateACPMinutes(
         involvement: normalizeStringArray(candidate.themes.proxy_decision_support?.involvement),
         multiple_people: normalizeStringArray(candidate.themes.proxy_decision_support?.multiple_people),
         not_decided: candidate.themes.proxy_decision_support?.not_decided === true,
+        not_decided_details: normalizeStringArray(candidate.themes.proxy_decision_support?.not_decided_details),
         hard_to_decide: normalizeStringArray(candidate.themes.proxy_decision_support?.hard_to_decide),
       },
     },
@@ -2142,7 +2156,10 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
     ...prefixValues("その人に知っておいてほしい自分の考え", minutes.themes.proxy_decision_support.values_to_share),
     ...prefixValues("どのように関わってほしいか", minutes.themes.proxy_decision_support.involvement),
     ...prefixValues("複数の人に相談してほしいか", minutes.themes.proxy_decision_support.multiple_people),
-    ...(minutes.themes.proxy_decision_support.not_decided ? ["まだ特定の人を決めていない。"] : []),
+    ...(minutes.themes.proxy_decision_support.not_decided
+      ? minutes.themes.proxy_decision_support.not_decided_details?.length
+        ? prefixValues("未決定・検討中の内容", minutes.themes.proxy_decision_support.not_decided_details)
+        : ["未決定の内容は、根拠となる発言で確認してください。"] : []),
     ...prefixValues("決めにくい理由", minutes.themes.proxy_decision_support.hard_to_decide),
   ]);
 
@@ -2421,6 +2438,57 @@ function groundedTextDebugRows(
   }));
 }
 
+export type MinutesValidationIssue = { path: string; rule: string };
+
+// Returns only field paths and rule codes: never participant text or raw model output.
+export function diagnoseACPMinutes(value: unknown, input: ACPMinutesLLMInput): MinutesValidationIssue[] {
+  const issues: MinutesValidationIssue[] = [];
+  const index = buildMinutesEvidenceIndex(input);
+  const root = value as { narratives?: Record<string, unknown>; overall_summary?: unknown } | null;
+  function visit(item: unknown, path: string, themeId?: keyof ACPMinutes["themes"], section?: "uncertainties" | "tensions") {
+    if (!item || typeof item !== "object") return;
+    if (Array.isArray(item)) { item.forEach((child, n) => visit(child, `${path}[${n}]`, themeId, section)); return; }
+    const row = item as Record<string, unknown>;
+    if (typeof row.text === "string") {
+      const text = normalizeString(row.text), ids = normalizeStringArray(row.sourceUtteranceIds);
+      const inlineReference = text.match(/(?:sourceUtteranceIds|sourceAspectIds)\s*[:=]|[\[(（]\s*r\d+(?:\s*,\s*r\d+)*\s*[\])）]/)?.[0];
+      let rule: string | undefined;
+      if (!text) rule = "empty_text_use_null";
+      else if (!ids.length) rule = "evidence_required";
+      else if (ids.some(id => !index.has(id))) rule = "unknown_evidence";
+      else if (themeId && ids.some(id => !index.get(id)?.themeIds?.includes(themeId))) rule = "evidence_theme_mismatch";
+      else if (themeId && normalizeStringArray(row.sourceAspectIds).some(aspectId => !input.themes.some(theme =>
+        theme.theme_id === themeId && theme.aspects.some(aspect => aspect.aspect_id === aspectId
+          && aspect.evidence.some(e => ids.includes(e.sourceUtteranceId ?? "")))))) rule = "evidence_aspect_mismatch";
+      else if (normalizeStringArray(row.sourceAspectIds).length && ids.some(id => !input.themes.some(theme =>
+        (!themeId || theme.theme_id === themeId) && theme.aspects.some(aspect => normalizeStringArray(row.sourceAspectIds).includes(aspect.aspect_id)
+          && aspect.evidence.some(e => e.sourceUtteranceId === id))))) rule = "evidence_aspect_mismatch";
+      else if (normalizeStringArray(row.sourceAspectIds).some(aspectId => !input.themes.some(theme => (!themeId || theme.theme_id === themeId)
+        && theme.aspects.some(aspect => aspect.aspect_id === aspectId && aspect.evidence.some(e => ids.includes(e.sourceUtteranceId ?? "")))))) rule = "evidence_aspect_mismatch";
+      else if (inlineReference && !ids.some(id => index.get(id)?.text.includes(inlineReference))) rule = "inline_reference_marker";
+      else if (/(強い希望|強く希望|強く望|必ず|絶対|断固)/.test(text) && !ids.some(id => /(強い希望|強く希望|強く望|必ず|絶対|断固)/.test(index.get(id)?.text ?? ""))) rule = "unsupported_intensity";
+      else if (Array.isArray(row.relatedThemes) && row.relatedThemes.some(theme => typeof theme !== "string" || !input.themes.some(inputTheme =>
+        inputTheme.theme_id === theme && ids.some(id => index.get(id)?.themeIds?.includes(theme))))) rule = "connection_theme_mismatch";
+      else if (themeId && looksLikeRawEvidenceCopy(text, ids, index)) rule = "raw_evidence_copy";
+      else if (section && !filterGroundedTextBySectionRules({ text, sourceUtteranceIds: ids }, section, index)) rule = `${section}_unsupported`;
+      if (rule) issues.push({ path, rule });
+      return;
+    }
+    Object.entries(row).forEach(([key, child]) => visit(child, `${path}.${key}`, themeId, key === "undecided_things" ? "uncertainties" : section));
+  }
+  Object.entries(root?.narratives ?? {}).forEach(([theme, narrative]) => {
+    if (!isACPMinutesThemeId(theme)) return;
+    Object.entries((narrative ?? {}) as Record<string, unknown>).forEach(([field, item]) => {
+      if (!["currentThought", "background", "conditions", "uncertainties", "tensions", "confirmationNeeded"].includes(field)) {
+        issues.push({ path: `narratives.${theme}.<unexpected>`, rule: "additional_property" }); return;
+      }
+      visit(item, `narratives.${theme}.${field}`, theme, field === "uncertainties" || field === "tensions" ? field : undefined);
+    });
+  });
+  visit(root?.overall_summary, "overall_summary");
+  return issues;
+}
+
 function normalizeGroundedTextArray(
   value: unknown,
   themeId: keyof ACPMinutes["themes"],
@@ -2455,7 +2523,7 @@ function normalizeGroundedText(
       if (!evidence || (evidence.themeId !== themeId && !evidence.themeIds?.includes(themeId))) return false;
       return evidence.speaker === "本人" || evidence.speaker === "家族";
     });
-    if (validSourceUtteranceIds.length === 0) return null;
+    if (validSourceUtteranceIds.length === 0 || validSourceUtteranceIds.length !== sourceUtteranceIds.length) return null;
 
     if (options.rejectRawCopy && looksLikeRawEvidenceCopy(text, validSourceUtteranceIds, evidenceIndex)) {
       return null;
@@ -2485,8 +2553,11 @@ function filterGroundedTextBySectionRules(
     ? item.sourceUtteranceIds.map((id) => evidenceIndex.get(id)?.text ?? "").join("\n")
     : "";
   const combinedText = `${item.text}\n${sourceTexts}`;
+  const participantTexts = evidenceIndex ? item.sourceUtteranceIds
+    .filter(id => (evidenceIndex.get(id) as { speaker?: string } | undefined)?.speaker === "本人")
+    .map(id => evidenceIndex.get(id)?.text ?? "").join("\n") : "";
 
-  if (section === "uncertainties" && !hasExplicitUncertaintyForMinutes(combinedText)) {
+  if (section === "uncertainties" && !hasExplicitUncertaintyForMinutes(participantTexts)) {
     return null;
   }
 
@@ -2499,7 +2570,10 @@ function filterGroundedTextBySectionRules(
 }
 
 function hasExplicitUncertaintyForMinutes(text: string) {
-  return /(分からない|わからない|分かんない|まだ.*(?:決め|考え)|決めていない|決まっていない|考えたことがない|迷っている|迷う|何とも言えない|なんとも言えない)/.test(text);
+  return text.split(/[。！？\n]/).some(sentence => {
+    if (/(?:以前|昔|前は).*(?:今は|今では)|(?:決めていない|決められない)(?:わけではない|ということはない)|もう決め(?:た|ました)/.test(sentence)) return false;
+    return /(分からない|わからない|分かんない|まだ.*(?:決め|考え)|決めていない|決まっていない|(?:今は|今すぐ|現時点では?).*(?:決められない|判断.*できない|判断.*下せ)|(?:あとで|後で|後日|改めて).*(?:考えたい|検討したい)|考えたことがない|迷っている|迷う|何とも言えない|なんとも言えない)/.test(sentence);
+  });
 }
 
 function hasExplicitTensionForMinutes(text: string) {
@@ -2743,7 +2817,7 @@ function filterKnownEvidenceIds(
   evidenceIndex: Map<string, unknown> | null,
 ) {
   if (!evidenceIndex) return ids;
-  return ids.filter((id) => evidenceIndex.has(id));
+  return ids.every(id => evidenceIndex.has(id)) ? ids : [];
 }
 
 function dedupeGroundedTexts(items: GroundedMinutesText[]) {

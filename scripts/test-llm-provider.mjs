@@ -390,7 +390,7 @@ test("minutes accept a valid Ollama narrative and retain the local fallback on m
       currentThought: null, background: null, conditions: [], uncertainties: [], tensions: [], confirmationNeeded: [],
     }]));
     const text = mode === "new_end_of_life" ? "終末期を意識している。"
-      : mode === "medical_advice" ? "服薬の量を減らしてください。" : "散歩を続けたい。";
+      : mode === "medical_advice" ? "服薬の量を減らしてください。" : "日々の楽しみとして散歩の継続を望んでいる。";
     narratives[themes[0]].currentThought = { text, sourceUtteranceIds: ["u1"], sourceAspectIds: [] };
     return complete(JSON.stringify({
       overall_summary: { core_values: [], cross_theme_connections: [], undecided_things: [] }, narratives,
@@ -404,14 +404,20 @@ test("minutes accept a valid Ollama narrative and retain the local fallback on m
     utterances: [{ id: "u1", speaker: "elder", text: "散歩を続けたい。", topic_id: topic.id }],
     slotStates: acp.createEmptySlotStates(), subSlotStates: acp.createEmptySubSlotStates(),
   };
+  Object.assign(context.subSlotStates[0], { completion: "complete", responseState: "answered", reasonCode: null,
+    evidenceUtteranceIds: ["u1"], isDeferred: false });
   const valid = await generateFinalMinutes(context);
   assert.equal(valid.json.acp_minutes_llm_meta.source, "ollama");
   assert.equal(valid.json.acp_minutes_llm_meta.narrativeGenerationStatus, "success");
-  assert.equal("callId" in valid.json.acp_minutes_llm_meta, false);
+  assert.match(valid.json.acp_minutes_llm_meta.callId, /^[0-9a-f-]{36}$/);
   for (mode of ["bad_json", "bad_schema", "new_end_of_life", "medical_advice"]) {
     const invalid = await generateFinalMinutes(context);
     assert.equal(invalid.json.acp_minutes_llm_meta.narrativeGenerationStatus, "parse_error");
     assert.equal(invalid.json.acp_minutes_llm_meta.fallbackUsed, true);
+    if (mode === "bad_schema") {
+      assert.ok(invalid.json.acp_minutes_llm_meta.validationIssues.length > 0);
+      assert.ok(f.logs.some(args => args[1]?.callId === invalid.json.acp_minutes_llm_meta.callId && args[1]?.issues?.length));
+    }
     assert.doesNotMatch(invalid.markdown, /終末期を意識|服薬の量/);
   }
   assert.deepEqual(f.openai, []);
@@ -511,4 +517,10 @@ test("the preflight pins installed digests and changed weights cannot be used un
   digest = "local-replaced";
   await assert.rejects(f.generate("question", json), { code: "model_revision_changed" });
   assert.equal(f.local.some(call => call.path === "/api/chat"), false);
+});
+
+test('uniqueItems compares JSON object values independent of property order',()=>{
+ const llm=tsLoader()('lib/ai/provider.ts');
+ const schema={type:'array',uniqueItems:true,items:{type:'object',properties:{a:{type:'string'},b:{type:'string'}},required:['a','b'],additionalProperties:false}};
+ assert.equal(llm.matchesLlmSchema([{a:'x',b:'y'},{b:'y',a:'x'}],schema),false);
 });

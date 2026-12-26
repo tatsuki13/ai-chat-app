@@ -153,3 +153,36 @@ test("empty dialogue reaches ready without an inference call", async () => {
   assert.equal((await w.run()).outcome, "ready"); assert.equal(w.calls.length, 0);
   assert.equal((await database.store.readSharedDialogueSnapshot("s")).version.sourceCount, 0);
 });
+
+test('edited and configuration-changed reanalysis checkpoint bounded prefixes and hide incomplete rebuilds',async()=>{
+ process.env.ACP_SHARED_BATCH_SIZE='8';const w=worker();assert.equal((await w.run()).outcome,'ready');
+ await database.db.exec("UPDATE utterances SET text='あとから変更した希望', updated_at='2026-02-01' WHERE id='u2'");
+ process.env.ACP_SHARED_BATCH_SIZE='2';
+ assert.equal((await w.run()).outcome,'pending');
+ let partial=await database.store.readSharedDialogueSnapshot('s');assert.equal(partial.version.sourceCount,2);assert.equal(partial.version.analysisConfig.rebuild.complete,false);assert.equal(partial.usableInformation.length,0);
+ const view=w.load('lib/ai/shared-dialogue-view.ts').sharedMemoryFromSnapshot(partial,(await database.store.captureSharedDialogueInput('s')).sources);
+ assert.equal(view.sourceChanged,true);assert.equal(view.pendingUtterances.length,5);
+ assert.equal((await w.run()).outcome,'pending');assert.equal((await w.run()).outcome,'ready');
+ const full=await database.store.readSharedDialogueSnapshot('s');assert.equal(full.version.sourceCount,5);assert.equal(full.version.analysisConfig.rebuild.complete,true);
+ assert.deepEqual(w.calls.slice(1).map(c=>c.targetUtteranceIds),[['u1','u2'],['u3','u4'],['u5']]);
+ const n=await database.prisma.sharedDialogueVersion.count();assert.equal((await w.run()).outcome,'ready');assert.equal(await database.prisma.sharedDialogueVersion.count(),n);
+ // Configuration-only rebuild must also split instead of publishing old/new information together.
+ process.env.ACP_SHARED_CONTEXT_COUNT='3';assert.equal((await w.run()).outcome,'pending');partial=await database.store.readSharedDialogueSnapshot('s');assert.equal(partial.version.sourceCount,2);assert.equal(partial.version.analysisConfig.rebuild.complete,false);
+});
+
+test('output-budget failures halve the target batch in the use case and never advance a failed range',async()=>{
+ const w=worker();const {SharedDialogueError}=w.load('lib/ai/shared-dialogue.ts');
+ w.respond(input=>{if(input.targetUtteranceIds.length>1)throw new SharedDialogueError('shared_output_limit')});
+ assert.equal((await w.run()).outcome,'pending');assert.deepEqual(w.calls.map(c=>c.targetUtteranceIds),[['u1','u2'],['u1']]);
+ assert.equal((await database.store.readSharedDialogueSnapshot('s')).version.sourceCount,1);
+ w.respond(()=>{throw new SharedDialogueError('shared_input_budget_exceeded')});
+ const before=await database.prisma.sharedDialogueVersion.count();assert.equal((await w.run()).outcome,'failed');assert.equal(await database.prisma.sharedDialogueVersion.count(),before);
+ assert.equal((await database.store.readSharedDialogueSnapshot('s')).version.sourceCount,1);
+});
+
+test('exhausted multi-target validation narrows the batch and stores only the successful prefix',async()=>{
+ process.env.ACP_SHARED_BATCH_SIZE='4';const w=worker();const {SharedDialogueError}=w.load('lib/ai/shared-dialogue.ts');
+ w.respond(input=>{if(input.targetUtteranceIds.length>1)throw new SharedDialogueError('shared_extraction_incomplete_coverage')});
+ assert.equal((await w.run()).outcome,'pending');assert.deepEqual(w.calls.map(c=>c.targetUtteranceIds.length),[4,2,1]);
+ assert.equal((await database.store.readSharedDialogueSnapshot('s')).version.sourceCount,1);
+});

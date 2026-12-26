@@ -1,5 +1,6 @@
 import nextEnv from "@next/env";
-import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { configureLocalLlm, pinLocalModels } from "./local-llm-profiles.mjs";
 import { testDatabaseConfig, verifyTestDatabase } from "./test-helpers/local-postgres.mjs";
@@ -47,6 +48,10 @@ export async function runRealEvaluation({ root, script, condition, trial, report
     try {
       report.commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
       report.dirty = Boolean(execFileSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).trim());
+      const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "lib", "app", "scripts", "package.json", "package-lock.json"], { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean).sort();
+      const hash = createHash("sha256");
+      for (const file of files) { hash.update(file + "\0"); hash.update(readFileSync(new URL(file, new URL(`file://${root}/`)))); }
+      report.codeFingerprint = hash.digest("hex");
     } catch { report.commit = null; report.dirty = null; }
     ({ prisma } = load("lib/prisma.ts"));
     const required = await prisma.$queryRawUnsafe(`SELECT to_regclass('public.minute_parts')::text AS parts,
@@ -76,9 +81,9 @@ export async function runRealEvaluation({ root, script, condition, trial, report
     stage = "replay";
     let lastSourceTimestamp = 0;
     finished = await provider.withLlmTrace({ sessionId, collect: event => {
-      const allowed = ["event", "callId", "requestId", "operation", "provider", "model", "format", "promptVersion", "regenerationCount",
+      const allowed = ["event", "callId", "requestId", "operation", "provider", "model", "format", "promptVersion", "regenerationCount", "modelCallStarted",
         "durationMs", "outcome", "errorCode", "status", "queueMs", "inputTokens", "outputTokens", "modelLoadMs", "inputProcessingMs",
-        "outputGenerationMs", "ollamaTotalMs", "stopReason", "stage", "result", "reason"];
+        "outputGenerationMs", "ollamaTotalMs", "stopReason", "stage", "result", "reason", "tokenBudget", "issues"];
       report.llmEvents.push(Object.fromEntries(allowed.filter(key => event[key] !== undefined).map(key => [key, event[key]])));
     } }, () => replayEvaluation(script, {
       topic: async topicId => {
@@ -102,10 +107,17 @@ export async function runRealEvaluation({ root, script, condition, trial, report
         if (result.outcome === "failed") throw Object.assign(new Error(), { code: result.error });
       },
       question: async topicId => {
-        const value = await generateAiQuestionForTopic({ sessionId, requestId: randomUUID(), currentTopicId: topicId });
+        const requestId = randomUUID();
+        const attempts = () => report.llmEvents.filter(event => event.event === "inference" && event.requestId === requestId && event.operation === "question")
+          .map(event => ({ callId: event.callId, elapsedMs: event.durationMs, regenerationCount: event.regenerationCount,
+            modelCallStarted: event.modelCallStarted, outcome: event.outcome, errorCode: event.errorCode, stopReason: event.stopReason }));
+        try {
+        const value = await generateAiQuestionForTopic({ sessionId, requestId, currentTopicId: topicId });
         if (value.request_status !== "completed") throw Object.assign(new Error(), { code: "question_not_completed" });
         return { question_policy: value.question_policy, suggestion: value.suggestion,
-          no_relevant_followup: value.no_relevant_followup, decision_reason: value.decision_reason };
+          no_relevant_followup: value.no_relevant_followup, decision_reason: value.decision_reason,
+          evaluationAttempts: attempts() };
+        } catch { throw Object.assign(new Error("question_failed"), { evaluationAttempts: attempts() }); }
       },
       minutes: async () => {
         for (let attempt = 1; attempt <= finalAttempts; attempt++) {

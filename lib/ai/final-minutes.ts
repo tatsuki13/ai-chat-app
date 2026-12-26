@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  buildACPMinutesFromStructuredInput, buildFallbackMinutes, renderACPMinutesMarkdown, validateACPMinutes,
+  buildACPMinutesFromStructuredInput, buildFallbackMinutes, renderACPMinutesMarkdown, validateACPMinutes, diagnoseACPMinutes,
   type ACPMinutes, type FinalMinutesResult,
 } from "../acp-mvp";
 import { generateFinalMinutes as generateBaseline, generateFinalMinutesPart } from "../llm";
@@ -8,7 +8,7 @@ import { describeLlmConfiguration } from "./provider";
 import { containsEndOfLifeContent } from "./acp-output-safety";
 import { sharedDisplayThemes, sharedMinutesInput } from "./shared-dialogue-view";
 
-const PROMPT_VERSION = "theme-minutes-v1";
+const PROMPT_VERSION = "theme-minutes-v6";
 type Context = Parameters<typeof generateBaseline>[0];
 type Part = Awaited<ReturnType<typeof generateFinalMinutesPart>>;
 
@@ -23,7 +23,17 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
   const mode = process.env.ACP_MINUTES_MODE?.trim() || "theme";
   if (mode === "single") {
     if (context.sharedDialogue) throw new Error("Shared context requires ACP_MINUTES_MODE=theme");
-    return generateBaseline(context);
+    const result = await generateBaseline(context);
+    const meta = result.json.acp_minutes_llm_meta;
+    if (meta?.llmSucceeded === false || meta?.fallbackUsed === true) {
+      const version = createHash("sha256").update(JSON.stringify({ promptVersion: PROMPT_VERSION,
+        input: result.json.acp_minutes_llm_input, utterances: context.utterances, configuration: describeLlmConfiguration() })).digest("hex");
+      console.warn("[minutes validation failed]", { callId: meta.callId ?? null, inputVersion: version,
+        partId: "single", attempt: 1, errorType: meta.source === "error" ? "LlmError" : "MinutesValidationError",
+        errorCode: meta.errorCode ?? meta.failureReason ?? "minutes_content_rejected", issues: meta.validationIssues ?? [] });
+      throw new MinutesIncompleteError(version, ["single"]);
+    }
+    return result;
   }
   if (mode !== "theme") throw new Error("ACP_MINUTES_MODE must be single or theme");
   if (!context.sessionId) throw new Error("sessionId is required for theme minutes");
@@ -62,10 +72,28 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
   const failed: string[] = [];
   const endOfLifeMentioned = context.utterances.some(item => containsEndOfLifeContent(item.text));
 
+  const maxAttempts = Number(process.env.ACP_MINUTES_PART_MAX_ATTEMPTS ?? "2");
+  const deadlineMs = Number(process.env.ACP_MINUTES_PART_DEADLINE_MS ?? "300000");
+  if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 4
+    || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 3600000) throw new Error("invalid_minutes_retry_config");
+  const retryableParts = new Set<string>();
+  const feedback = new Map<string, ReturnType<typeof diagnoseACPMinutes>>();
   async function runPart(partId: string, themeId?: keyof ACPMinutes["themes"]): Promise<Part | null> {
+    const deadlineAt = Date.now() + deadlineMs;
+    for (let attempt = 1; attempt <= maxAttempts && Date.now() < deadlineAt; attempt++) {
+      retryableParts.delete(partId);
+      const result = await runPartOnce(partId, themeId, attempt, deadlineAt);
+      if (result) return result;
+      if (!retryableParts.has(partId)) break;
+    }
+    failed.push(partId);
+    return null;
+  }
+  async function runPartOnce(partId: string, themeId: keyof ACPMinutes["themes"] | undefined, attempt: number, deadlineAt: number): Promise<Part | null> {
     const stored = await loadMinutePart(context.sessionId!, inputVersion, partId);
     if (stored) return stored as unknown as Part;
     let result: Part;
+    let diagnostics: ReturnType<typeof diagnoseACPMinutes> = [];
     try {
       // Summary may cite only evidence used in the six completed narratives.
       const usedIds = new Set(Object.values(narratives).flatMap(theme => Object.values(theme ?? {})
@@ -78,8 +106,10 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
           })),
         })) },
       } };
-      result = await generateFinalMinutesPart({ minutes, themeId, narratives, endOfLifeMentioned });
+      result = await generateFinalMinutesPart({ minutes, themeId, narratives, endOfLifeMentioned, regenerationCount: attempt - 1, deadlineAt, validationFeedback: feedback.get(partId) });
+      diagnostics = diagnoseACPMinutes(result.content, minutes.json.acp_minutes_llm_input!);
       assertReferences(result.content, minutes.json.acp_minutes_llm_input!, themeId);
+      if (diagnostics.length) throw new Error("minutes_part_rejected_narrative");
       const scopedInput = { ...input, themes: input.themes.filter(theme => !themeId || theme.theme_id === themeId) };
       const normalized = validateACPMinutes({ ...base, ...result.content }, scopedInput)!;
       if (themeId) {
@@ -107,8 +137,14 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
       const knownErrors = ["parse_error", "api_error", "missing_api_key", "minutes_part_invalid_schema",
         "minutes_part_invalid_evidence", "minutes_part_invalid_aspect", "minutes_part_rejected_narrative", "minutes_part_rejected_summary"];
       const reason = error instanceof Error && knownErrors.includes(error.message) ? error.message : "generation_or_validation_failed";
-      await saveMinutePart({ sessionId: context.sessionId!, inputVersion, partId, error: reason });
-      failed.push(partId);
+      const cause = error as { code?: unknown; name?: unknown; callId?: unknown; issues?: typeof diagnostics };
+      const safeCode = (value: unknown) => typeof value === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(value) ? value : null;
+      const diagnostic = { attempt, callId: result!?.meta?.callId ?? safeCode(cause.callId), inputVersion, partId,
+        errorType: safeCode(cause.name), errorCode: safeCode(cause.code) ?? reason, issues: diagnostics.length ? diagnostics : cause.issues ?? [] };
+      feedback.set(partId, diagnostic.issues);
+      console.warn("[minutes validation failed]", diagnostic);
+      await saveMinutePart({ sessionId: context.sessionId!, inputVersion, partId, error: reason, diagnostic });
+      if (knownErrors.includes(reason) && !["input_budget_exceeded", "tokenizer_unavailable"].includes(String(cause.code))) retryableParts.add(partId);
       return null;
     }
     // A persistence error must abort, never be mistaken for a saved checkpoint.

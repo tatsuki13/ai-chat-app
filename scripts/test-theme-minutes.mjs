@@ -16,11 +16,11 @@ function fixture() {
   const acp = tsLoader()("lib/acp-mvp.ts");
   const themes = acp.RESEARCH_THEMES.map(theme => theme.id);
   const calls = [], rows = new Map();
-  let fail = themes[2], invalid = false, saveFailure = false, model = "test-model", baselineCalls = 0, respond;
+  let fail = themes[2], invalid = false, saveFailure = false, model = "test-model", baselineCalls = 0, respond, baselineResult = { markdown: "baseline", json: {} };
   const load = tsLoader({
     "lib/ai/provider.ts": { describeLlmConfiguration: () => ({ minutes: { model }, localOnly: true }) },
     "lib/llm.ts": {
-      generateFinalMinutes: async () => { baselineCalls++; return { markdown: "baseline", json: {} }; },
+      generateFinalMinutes: async () => { baselineCalls++; return baselineResult; },
       generateFinalMinutesPart: async input => {
         const id = input.themeId ?? "overall_summary";
         calls.push({ id, input: structuredClone(input) });
@@ -47,7 +47,7 @@ function fixture() {
   return { themes, calls, rows, context, run: (ctx = context) => generateFinalMinutes(ctx),
     setFail(value) { fail = value; }, setInvalid() { invalid = true; },
     failSave() { saveFailure = true; }, setModel(value) { model = value; }, baselineCalls: () => baselineCalls,
-    setRespond(fn) { respond = fn; }, acp };
+    setRespond(fn) { respond = fn; }, setBaselineResult(value) { baselineResult = value; }, acp };
 }
 
 test("failed theme preserves five successes; retry generates only the missing theme and summary", async () => {
@@ -170,4 +170,32 @@ test("single-theme model request scopes input and output, rejects schema and uns
     text: "服薬の量を減らしてください。", sourceUtteranceIds: ["u1"], sourceAspectIds: [],
   } } } };
   await assert.rejects(generate({ minutes, themeId, endOfLifeMentioned: false }));
+});
+
+test('validation retry is bounded and a summary-only retry keeps the six successful themes',async()=>{
+ const f=fixture();f.setFail(null);let summaries=0;
+ f.setRespond(input=>input.themeId?{narratives:{[input.themeId]:emptyNarrative()}}:++summaries===1
+  ?{overall_summary:{...emptySummary(),undecided_things:[{text:'未決定',sourceUtteranceIds:['typo'],sourceAspectIds:[]}]}}
+  :{overall_summary:emptySummary()});
+ await f.run();assert.equal(summaries,2);assert.equal(f.calls.filter(c=>c.id!=='overall_summary').length,6);
+ const bad=fixture();bad.setFail(null);bad.setInvalid();await assert.rejects(bad.run(),e=>e.failedParts.length===6);
+ assert.equal(bad.calls.length,12);assert.equal([...bad.rows.values()].some(r=>r.content),false);
+});
+
+test("single mode never finalizes a failed or fallback-only generated record and logs safe diagnostics",async t=>{
+ const f=fixture();process.env.ACP_MINUTES_MODE="single";
+ const logs=[];t.mock.method(console,"warn",(...args)=>logs.push(args));
+ f.setBaselineResult({markdown:"private-participant-marker",json:{acp_minutes_llm_meta:{source:"error",llmSucceeded:false,fallbackUsed:true,callId:"single-call",errorCode:"output_limit",validationIssues:[{path:"narratives.selfhood.conditions[0]",rule:"unknown_evidence"}]}}});
+ await assert.rejects(f.run(),e=>e.name==="MinutesIncompleteError"&&e.failedParts[0]==="single");
+ assert.equal(f.rows.size,0);assert.equal(logs[0][1].callId,"single-call");assert.equal(logs[0][1].partId,"single");
+ assert.equal(logs[0][1].errorCode,"output_limit");assert.equal(logs[0][1].issues[0].rule,"unknown_evidence");
+ assert.doesNotMatch(JSON.stringify(logs),/private-participant-marker/);
+});
+
+test("summary generation uses its measured purpose budget and disables provider retries",async()=>{
+ const real=tsLoader(),provider=real("lib/ai/provider.ts"),acp=real("lib/acp-mvp.ts");let request;
+ const load=tsLoader({"lib/ai/provider.ts":{...provider,describeLlmConfiguration:()=>({minutes:{summaryMaxOutputTokens:1536,themeMaxOutputTokens:2048}}),generateLlm:async input=>{request=input;return{provider:"ollama",callId:"summary-test",content:JSON.stringify(input.format.json_schema.schema.properties.narratives?{narratives:{current_life_values:emptyNarrative()}}:{overall_summary:emptySummary()})}}}});
+ await load("lib/llm.ts").generateFinalMinutesPart({minutes:acp.buildFallbackMinutes([],acp.createEmptySlotStates()),narratives:{},endOfLifeMentioned:false});
+ assert.equal(request.maxOutputTokens,1536);assert.equal(request.disableRetries,true);assert.doesNotMatch(request.messages[0].content,/currentThought:/);
+ await load("lib/llm.ts").generateFinalMinutesPart({minutes:acp.buildFallbackMinutes([],acp.createEmptySlotStates()),themeId:"current_life_values",endOfLifeMentioned:false});assert.equal(request.maxOutputTokens,2048);
 });

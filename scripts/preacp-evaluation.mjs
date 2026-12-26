@@ -85,7 +85,8 @@ export async function replayEvaluation(script, adapter, { now = () => performanc
           question = requested.then(result => {
             questions.push({ topicId: group.topicId, elapsedMs: now() - requestedAt, result });
             launch(() => adapter.background(group.topicId, "question"));
-          }, () => { questions.push({ topicId: group.topicId, elapsedMs: now() - requestedAt, error: "question_failed" }); })
+          }, error => { questions.push({ topicId: group.topicId, elapsedMs: now() - requestedAt, error: "question_failed",
+            evaluationAttempts: Array.isArray(error?.evaluationAttempts) ? error.evaluationAttempts : [] }); })
             .finally(() => asking.delete(question));
           asking.add(question);
         }
@@ -133,7 +134,41 @@ export function quantile(values, p) {
   return sorted[low] + (sorted[high] - sorted[low]) * (index - low);
 }
 
+export function requestTimingSummary(reports) {
+  const stats = values => ({ count: values.length, medianMs: quantile(values, 0.5), p95Ms: quantile(values, 0.95) });
+  const cells = Object.fromEntries(["question", "no_question", "failure", "unknown"].map(outcome => [outcome,
+    Object.fromEntries(["none", "with", "unknown"].map(regeneration => [regeneration, { requestTimes: [], attemptTimes: [], modelCallTimes: [], attemptCounts: [], modelCallCounts: [] }]))]));
+  for (const report of reports) for (const question of report.questions ?? []) {
+    const policy = question.result?.question_policy, attempts = question.evaluationAttempts ?? question.result?.evaluationAttempts;
+    const count = Array.isArray(attempts) ? attempts.length : policy?.llm_call_count;
+    const started = (attempts ?? []).map(attempt => typeof attempt.modelCallStarted === "boolean" ? attempt.modelCallStarted
+      : attempt.outcome === "received" ? true : ["input_budget_exceeded", "tokenizer_unavailable", "invalid_config", "queue_full"].includes(attempt.errorCode) ? false : null);
+    const modelCalls = Array.isArray(attempts) && started.every(value => value !== null)
+      ? started.filter(Boolean).length : policy?.llm_call_count;
+    const outcome = question.error ? "failure" : policy?.decision === "advance_topic" ? "no_question"
+      : ["next_question", "opening_question", "supportive_question"].includes(policy?.decision) ? "question" : "unknown";
+    const regeneration = Number.isInteger(modelCalls) ? modelCalls > 1 ? "with" : "none" : "unknown";
+    const cell = cells[outcome][regeneration];
+    if (Number.isFinite(question.elapsedMs)) cell.requestTimes.push(question.elapsedMs);
+    if (Number.isInteger(count)) cell.attemptCounts.push(count);
+    if (Number.isInteger(modelCalls)) cell.modelCallCounts.push(modelCalls);
+    for (const [index, attempt] of (attempts ?? []).entries()) if (Number.isFinite(attempt.elapsedMs)) {
+      cell.attemptTimes.push(attempt.elapsedMs);
+      if (started[index] === true) cell.modelCallTimes.push(attempt.elapsedMs);
+    }
+  }
+  return { unit: "milliseconds", scope: "all trials including failed and serial-degraded trials; request includes regeneration and waiting",
+    byOutcomeAndRegeneration: Object.fromEntries(Object.entries(cells).map(([outcome, groups]) => [outcome,
+      Object.fromEntries(Object.entries(groups).map(([regeneration, cell]) => [regeneration, {
+        request: stats(cell.requestTimes), individualAttempt: stats(cell.attemptTimes), individualModelCallAttempt: stats(cell.modelCallTimes), attemptCounts: cell.attemptCounts, modelCallCounts: cell.modelCallCounts,
+      }]))])),
+    failedFinalization: stats(reports.filter(report => !report.success).map(report => report.finalizationMs).filter(Number.isFinite)),
+    finalizationAttempts: stats(reports.flatMap(report => report.finalizationAttempts ?? []).map(attempt => attempt.elapsedMs).filter(Number.isFinite)),
+  };
+}
+
 export function summarizeEvaluation(reports, reviews = []) {
+  if (new Set(reports.filter(report => report.codeFingerprint).map(report => report.codeFingerprint)).size > 1) throw new Error("cannot_compare_different_source_snapshots");
   const fingerprints = new Set(reports.map(report => report.scriptFingerprint));
   if (fingerprints.size > 1) throw new Error("cannot_compare_different_scripts");
   const configurations = new Set(reports.filter(report => report.configuration).map(report => JSON.stringify(report.configuration)));
@@ -160,6 +195,10 @@ export function summarizeEvaluation(reports, reviews = []) {
     return [condition, { trials: all.length, successful: successful.length,
       timingEligible: eligible.length,
       degradedToSerial: all.filter(report => report.inference?.configuredLimit === 2 && report.inference?.effectiveLimit === 1).length,
+      requestTimings: requestTimingSummary(all),
+      totalQuestionRequestMedianMs: quantile(questionTimes, 0.5),
+      totalQuestionRequestP95Ms: quantile(questionTimes, 0.95),
+      // Legacy aliases: these include no-question outcomes and regeneration, not generation-only latency.
       questionMedianMs: quantile(questionTimes, 0.5), questionP95Ms: quantile(questionTimes, 0.95),
       finalizationMedianMs: quantile(eligible.map(report => report.finalizationMs), 0.5),
       sampledPeakGpuMemoryMiB: quantile(all.flatMap(report => report.resources?.samples?.flatMap(sample => sample.gpus?.map(gpu => gpu.memoryUsedMiB) ?? []) ?? []), 1),

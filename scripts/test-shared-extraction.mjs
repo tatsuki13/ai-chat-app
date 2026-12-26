@@ -24,15 +24,17 @@ const code = expected => error => error?.code === expected;
 
 function fixture(response = result()) {
   const calls = [], logs = [];
-  let reply = response, failure;
+  let reply = response, failure, references;
   const load = tsLoader({ "lib/ai/provider.ts": { ...provider,
     logLlmValidation: (...args) => logs.push(args),
     generateLlm: async request => {
       calls.push(request); if (failure) throw failure;
-      return { content: typeof reply === "string" ? reply : JSON.stringify(reply), provider: "ollama", callId: "test-call" };
+      const response = typeof reply === "function" ? reply(request, calls.length) : reply;
+      return { content: typeof response === "string" ? response : JSON.stringify(references ? references.encode(response) : response), provider: "ollama", callId: "test-call" };
     },
   } });
-  return { calls, logs, run: load("lib/ai/shared-dialogue-extraction.ts").extractSharedDialogueInformation,
+  return { calls, logs, run: input => { references = real("lib/ai/reference-codec.ts").referenceCodec(input);
+      return load("lib/ai/shared-dialogue-extraction.ts").extractSharedDialogueInformation(input); },
     reply(value) { reply = value; }, fail(error) { failure = error; } };
 }
 
@@ -175,4 +177,58 @@ test("extracted cross-theme information can commit through the real versioned st
     assert.equal(stored.current[0].slotAssignments.length, 2);
     assert.equal(stored.version.processedThroughUtteranceId, "u5");
   } finally { await database.close(); }
+});
+
+test("generation schema enforces slot pairs and initial/update reference dependencies", async () => {
+  const f = fixture(); await f.run(input());
+  const schema = f.calls[0].format.json_schema.schema;
+  const changed = () => structuredClone(result());
+  let bad = changed(); bad.information[0].slotAssignments[0].mainSlotId = "proxy_decision_support";
+  assert.equal(provider.matchesLlmSchema(bad, schema), false);
+  for (const relationType of ["supplements", "corrects", "changes", "unresolved"]) {
+    bad = changed(); bad.information[0].relationType = relationType;
+    assert.equal(provider.matchesLlmSchema(bad, schema), false);
+  }
+  bad = changed(); bad.information[0].slotAssignments.push(structuredClone(bad.information[0].slotAssignments[0]));
+  assert.equal(provider.matchesLlmSchema(bad, schema), false);
+  await f.run({ ...input(), existingInformation: [{ id: "known", content: "旧情報", subjectSpeaker: "elder", relationType: "initial", slotAssignments: [] }] });
+  const updateSchema = f.calls[1].format.json_schema.schema;
+  bad = changed(); bad.information[0].previousRevisionId = "known";
+  assert.equal(provider.matchesLlmSchema(bad, updateSchema), false);
+  bad.information[0].relationType = "supplements";
+  assert.equal(provider.matchesLlmSchema(bad, updateSchema), true);
+  bad.information[0].previousRevisionId = "unknown";
+  assert.equal(provider.matchesLlmSchema(bad, updateSchema), false);
+});
+
+test("factored generation catalog retains every rule and parent without repeating long definitions",()=>{
+ const {compactSharedSlotCatalog,buildSharedSlotCatalog}=real("lib/ai/shared-dialogue.ts");const compact=compactSharedSlotCatalog(),full=buildSharedSlotCatalog();
+ assert.ok(JSON.stringify(compact).length<JSON.stringify(full).length);
+ for(const [i,slot] of compact.slots.entries()){
+  assert.equal(compact.topics[slot.topicRef].id,full.slots[i].mainSlotId);assert.deepEqual(compact.completionRules[slot.completionRuleRef],full.slots[i].completionRule);
+  assert.deepEqual(slot.templates,full.slots[i].templates);assert.equal(slot.id,full.slots[i].id);
+ }
+});
+
+test("coverage repair is bounded in the use case and carries target IDs, while budget failures are not resent",async()=>{
+ const f=fixture((_,attempt)=>attempt===1?{information:[],unmatchedUtteranceIds:["u1"]}:result());
+ await f.run(input());assert.equal(f.calls.length,2);assert.equal(f.calls[1].regenerationCount,1);assert.equal(f.calls[1].disableRetries,true);
+ const feedback=JSON.parse(f.calls[1].messages[1].content).retry_after_validation_failure;
+ assert.deepEqual(feedback.requiredTargetIds,["u1","u2","u3","u4"]);assert.equal(feedback.reason,"shared_extraction_incomplete_coverage");
+ const bad=fixture({information:[],unmatchedUtteranceIds:[]});await assert.rejects(bad.run(input()),code("shared_extraction_incomplete_coverage"));assert.equal(bad.calls.length,2);
+ const budget=fixture();budget.fail(new provider.LlmError("input_budget_exceeded"));await assert.rejects(budget.run(input()),code("shared_input_budget_exceeded"));assert.equal(budget.calls.length,1);
+});
+
+test('family preference and the elder own choice keep separate subjects and original evidence',async()=>{
+ const captured=input();captured.sources=captured.sources.slice(0,2);captured.sources[0].text='父の服は私が選びたいと思っています。';captured.sources[1].text='服は自分で選びたいです。';captured.targetUtteranceIds=['u1','u2'];
+ const response={information:[['caregiver','家族は本人の服を選びたいと希望している。','u1'],['elder','本人は服を自分で選びたいと希望している。','u2']].map(([subjectSpeaker,content,id])=>({content,subjectSpeaker,relationType:'initial',previousRevisionId:null,slotAssignments:[slot('selfhood')],evidencePairs:[{contextUtteranceIds:[],evidenceUtteranceIds:[id],startUtteranceId:id,endUtteranceId:id}]})),unmatchedUtteranceIds:[]};
+ const out=await fixture(response).run(captured);assert.deepEqual(out.information.map(i=>i.subjectSpeaker),['caregiver','elder']);assert.deepEqual(out.information.map(i=>i.evidencePairs[0].evidenceUtteranceIds),[['u1'],['u2']]);assert.doesNotMatch(JSON.stringify(out),/completion|canAskAgain|isDeferred/);
+});
+
+test('schema diagnostics include safe field paths in bounded repair, and feedback obeys the input guard',async()=>{
+ const f=fixture((_,attempt)=>{const out=result();if(attempt===1)out.information[0].slotAssignments.push(structuredClone(out.information[0].slotAssignments[0]));return out});
+ await f.run(input());const details=JSON.parse(f.calls[1].messages[1].content).retry_after_validation_failure.issues;
+ assert.ok(details.some(i=>i.path.includes('slotAssignments')));assert.doesNotMatch(JSON.stringify(details),/庭の手入れ/);
+ const success=fixture();await success.run(input());const chars=success.calls[0].messages.reduce((n,m)=>n+m.content.length,0);
+ const limited=fixture({information:[],unmatchedUtteranceIds:[]});await assert.rejects(limited.run({...input(),maxInputChars:chars}),code('shared_analysis_input_budget_exceeded'));assert.equal(limited.calls.length,1);
 });

@@ -1,3 +1,8 @@
+import { compactSharedPrompt } from "./ai/shared-prompt";
+import { compactMinutesPayload } from "./ai/minutes-payload";
+import { referenceCodec } from "./ai/reference-codec";
+import { groundedMinutesSchema } from "./ai/minutes-schema";
+import { deduplicateDialoguePayload } from "./ai/shared-dialogue-view";
 import { ollamaQuestionOutputSchema, ollamaSlotClassificationOutputSchema } from "./ai/acp-output-formats";
 import { sharedMemoryPrompt, sharedMemorySources, type SharedDialogueMemory } from "./ai/shared-dialogue-view";
 import { sharedAnalysisSettings } from "./ai/shared-context-config";
@@ -9,11 +14,11 @@ import {
 } from "./ai/question-policy";
 import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
 import {
-  generateLlm,
+  generateLlm, describeLlmConfiguration,
   getDialogueLlmTarget,
   LlmError,
   logLlmValidation,
-  matchesLlmSchema,
+  matchesLlmSchema, llmSchemaIssues,
   type LlmFormat,
 } from "./ai/provider";
 import {
@@ -58,7 +63,7 @@ import {
   resolveDiscussionTopic,
   resolveSubSlotDefinition,
   resolveResearchThemeForSlot,
-  validateACPMinutes,
+  validateACPMinutes, diagnoseACPMinutes,
   type ACPMinutes,
   type AcpSlotName,
   type AnswerDepth,
@@ -201,44 +206,37 @@ const SYSTEM_AI_QUESTION_ONLY = [
 ].join("\n");
 
 const SYSTEM_FINAL_MINUTES_FROM_STRUCTURED = [
-  "あなたは、ACP対話のslot、sub-slot、aspect、根拠発話から、医療・介護従事者が後から理解できる話し合い記録を作成するAIです。",
-  "添付PDFと同じ考え方で、短い全体概要、テーマ別詳細、整理項目、根拠発言の構成を守ってください。",
-  "目的は情報を減らすことではなく、得られた情報を意味に応じたsectionへ整理することです。",
-  "【根拠】",
-  "入力されたslot、sub-slot、aspectと根拠発話だけを使用し、入力にない事実、希望、理由、感情、人物関係、因果関係、医療判断を追加しないでください。",
-  "各narrativeには、その本文を直接支える最小限のsourceUtteranceIdsを付けてください。themeに関連するだけの発話、質問だけの発話、他sectionだけを支える発話は含めないでください。",
-  "根拠がなければ文章を作らず、fieldに応じてnullまたは空配列にしてください。",
-  "not_decidedや未充足というslot状態だけから、未決定や不明を本文化してはいけません。本人の直接発話または本人確認済みのevidenceが必要です。",
-  "本人自身の発話に直接支持されない介護者の解釈、一般的なACP価値、医療者の質問を、本人の考えとして扱わないでください。",
-  "【文章化】",
-  "発話を内部的に意味単位へ分け、矛盾しない内容を自然な第三者記録文として統合してください。",
-  "narrative.textは発話の抜粋欄ではありません。発話原文のコピー、時系列での列挙、発話ごとの言い換え、「〜と話している」「〜と述べている」の反復を避けてください。",
-  "同じ方向の複数発話は1つの意味まとまりに統合してください。発話間の関係が不明なら、因果関係を推測せずconfirmationNeededへ整理してください。",
-  "具体的な生活行動、人間関係、理由、避けたいこと、条件、迷い、未決定、家族への配慮、支援や意思決定への考えを削除しないでください。",
-  "「できれば」「今のところ」「家族が大丈夫なら」「体が動くうちは」などの条件や確信の強さを保ち、発話より断定的にしないでください。",
-  "sub-slot名や分類名、または「本人はこのテーマについて考えを話している」のような抽象的説明を本文に書かず、確認できた具体的内容を書いてください。",
-  "【overall_summary】",
-  "overall_summaryは「今回の話し合いから見えてきたこと」に表示する入口の概要です。2〜4項目、各1〜2文程度にしてください。",
-  "全sub-slot、条件、迷い、未決定、根拠発話、次回確認事項を詰め込まないでください。",
-  "overall_summaryに含めた内容も、正式な記録である各theme sectionから削除しないでください。",
-  "【テーマ別section】",
-  "各テーマの情報をcurrentThought、background、conditions、uncertainties、tensions、confirmationNeededへ意味に応じて分けてください。すべてをcurrentThoughtへ集約しないでください。",
-  "currentThought: 本人が現在大切にしていること、希望、優先事項、続けたいこと、避けたいこと、支援や意思決定について比較的明確に述べた考えです。主にcore sub-slotを用い、自然な記録文1〜3文に統合してください。引用・単純連結または根拠のない推論しか作れない場合はnullにしてください。",
-  "background: 本人が直接語った理由、生活歴、経験、人間関係、地域とのつながり、感情、寂しさ、不安、負担感など、currentThoughtの背景です。根拠がなければnullにしてください。",
-  "conditions: 「できる間」「状況による」「重い作業は難しい」「全部今まで通りでなくてもよい」「必要なら支援を受ける」など、明示された条件、限界、状況による変化です。",
-  "uncertainties: 本人が明示した「まだ考えていない」「決めていない」「分からない」「その時にならないと分からない」などの意思形成状態です。欠損や未充足だけを理由に作らないでください。",
-  "tensions: 本人の中に、異なる希望や懸念が併存していることを双方の発話から直接確認できる場合に限ります。同じ方向の関連希望や単一sub-slotのcompleteだけを理由に作らないでください。",
-  "confirmationNeeded: 発言間または発言とslotの不一致、複数解釈、判断条件の不足、今回だけでは確定できない事項、相談相手と代理意思決定者の混在など、記録上の確認事項です。本人の心理的葛藤と混同しないでください。",
-  "【統合例】",
-  "庭の花を見る、世話をする、近所の人と話す、普段通り過ごしたいという同方向の発話は、日常生活を大切にしているというcurrentThoughtへ統合してください。長年の花栽培や近所づきあいはbackground、身体的に可能な間は自分で世話したいという内容はconditionsです。相反する懸念がなければtensionsには入れません。",
-  "「家がいい」「家族と一緒がいい」だけから、家族の介護を受けて自宅で最期を迎えたいと解釈してはいけません。",
-  "【追跡可能性】",
-  "同じutteranceが複数sub-slotに関係しても根拠発言カードには1回だけ表示されます。本文ではsourceUtteranceIdsにより、各発話がどのsectionを支えるか追跡可能にしてください。",
-  "すべてのnarrative fieldで、sourceUtteranceIdsには実際に文章化した意味を直接支える発話だけを含めてください。",
-  "出力は指定されたJSON構造のみとし、JSON以外の文章を出力しないでください。",
-  "",
-  "Return exactly this top-level JSON shape. Do not add title, recordType, generatedAt, themes, themeId, or any other top-level key.",
-  '{"overall_summary":{"core_values":[{"text":"...","sourceUtteranceIds":["..."],"sourceAspectIds":["..."]}],"cross_theme_connections":[{"text":"...","sourceUtteranceIds":["..."],"sourceAspectIds":["..."],"relatedThemes":["current_life_values","future_life_continuity"]}],"undecided_things":[{"text":"...","sourceUtteranceIds":["..."],"sourceAspectIds":["..."]}]},"narratives":{"current_life_values":{"currentThought":null,"background":null,"conditions":[],"uncertainties":[],"tensions":[],"confirmationNeeded":[]},"future_life_continuity":{"currentThought":null,"background":null,"conditions":[],"uncertainties":[],"tensions":[],"confirmationNeeded":[]},"selfhood":{"currentThought":null,"background":null,"conditions":[],"uncertainties":[],"tensions":[],"confirmationNeeded":[]},"care_support":{"currentThought":null,"background":null,"conditions":[],"uncertainties":[],"tensions":[],"confirmationNeeded":[]},"family_communication":{"currentThought":null,"background":null,"conditions":[],"uncertainties":[],"tensions":[],"confirmationNeeded":[]},"proxy_decision_support":{"currentThought":null,"background":null,"conditions":[],"uncertainties":[],"tensions":[],"confirmationNeeded":[]}}}',
+  "あなたは家族間プレACP対話を、医療・介護従事者が本人・家族と振り返れる第三者の記録文へ整理します。",
+  "入力のslot・sub-slot・aspect・原文とその話者・文脈/根拠対応だけを使用してください。情報を意味別に整理し、重要事項を削除しないでください。",
+  "入力にない事実、希望、理由、感情、人物関係、因果、医療判断を追加しません。家族の推測・質問を本人の確定した意思に変えません。",
+  "相談相手と代理決定者、現在の意思と旧版を区別します。補足・訂正・意思変更、条件、否定、保留、拒否、確信の強さを保ち、根拠にない強調や断定を足しません。",
+  "発話を意味単位で理解して同方向の内容を統合し、自然な第三者記録文にします。原文コピー、時系列の羅列、発話ごとの言い換え、『と話している』等の反復や分類名だけの抽象文は避けます。",
+  "発話間の関係が不明なら因果を推測せずconfirmationNeededへ整理します。家・家族への希望だけから、自宅での最期や家族による介護を推測しません。",
+  "各themeの正式な記録には具体的な生活行動、人間関係、理由、避けたいこと、条件、迷い、未決定、家族への配慮、支援・意思決定の考えを保持します。",
+  "overall_summaryは入口の概要として2〜4項目、各1〜2文。全詳細を詰め込みませんが、重要な支援条件・意思変更や相談と代理の区別を無条件の希望へ置換しません。要約した内容もtheme本文から消しません。",
+  "各themeは次のsectionへ意味に応じて分け、すべてをcurrentThoughtへ集約しません。根拠がなければnull/空配列にします。",
+  "currentThought: 現在大切にしていること、希望、優先事項、続けたい/避けたいこと、支援・意思決定の比較的明確な考え。主にcoreを使い1〜3文。引用や根拠のない推論しか作れなければnull。",
+  "background: 上記が大切である理由、生活歴、経験、人間関係、地域とのつながり、感情など本人が直接語った背景。別の希望を理由として作らない。",
+  "conditions: 本人が明示した条件・限界・状況による変化。できる範囲、身体や家族の状況、必要時の支援等。回答拒否も回答範囲の制限としてここに保持する。",
+  "uncertainties: 本人が明示した未決定・検討保留・不明。今は決められない、後日考えたい等を保持する。拒否だけを未決定にしない。拒否と保留の併存時はconditionsとここへ分けて両方残す。",
+  "未充足・欠損・not_decidedという分類だけや、生成文に保留を足すだけではuncertaintiesにしない。本人の直接発話または明確な本人確認の根拠を要求する。",
+  "tensions: 本人の異なる方向の希望・懸念が併存することを双方の発話から直接確認できる場合だけ。同方向の関連希望や単一slotのcompleteは根拠にしない。",
+  "confirmationNeeded: 記録やslotとの不一致、複数解釈、判断条件の不足、相談と代理の混在等、今回確定できない事項。心理的葛藤と混同しない。",
+  "各文章にはその意味を直接支える最小限のsourceUtteranceIdsを付ける。テーマ関連だけ・質問だけ・他節だけを支える発話を引用しない。入力内の発話ID・項目IDだけを正確に使う。",
+  "根拠IDはsourceUtteranceIds/sourceAspectIdsの構造化フィールドだけに記録します。textは自然な本文だけとし、ID・短縮ID・引用番号・フィールド名を本文に付記しません。",
+  "cross_theme_connectionsのrelatedThemesは、列挙する各テーマを直接支える入力分類と根拠IDがある場合だけ指定し、内容の連想だけでテーマを足しません。",
+  "出力は指定SchemaのJSONのみ。追加のトップレベル項目やJSON外の文章は出力しない。",
+].join("\n");
+
+const SYSTEM_FINAL_MINUTES_SUMMARY = [
+  "保存済みの6テーマから全体要約だけを作ります。入力にない事実・希望・理由・感情・関係・因果・医療判断を追加しません。",
+  "現在と旧版、本人と家族の推測、相談相手と代理決定者を区別します。条件・訂正・意思変更・保留・拒否・確信の強さを保ち、強調や断定を足しません。",
+  "2〜4項目、各1〜2文の自然な第三者記録文へ統合します。原文コピーや列挙・『と話している』の反復は避けます。全詳細は詰め込まず、重要な支援条件や役割の区別を無条件の希望へ置換しません。",
+  "未決定・検討保留は本人の直接の根拠がある場合だけundecided_thingsへ記録し、拒否や未充足だけを未決定に変えません。",
+  "completed_narrativesは成功した6テーマです。省略された節は内容なしを意味し、不明事項を推測しません。入力の許可された根拠と項目IDだけを正確に使い、各文の意味を直接支える最小限のsourceUtteranceIdsを付けます。",
+  "根拠IDはsourceUtteranceIds/sourceAspectIdsの構造化フィールドだけに記録します。textは自然な本文だけとし、ID・短縮ID・引用番号・フィールド名を本文に付記しません。",
+  "cross_theme_connectionsのrelatedThemesは、列挙する各テーマを直接支える入力分類と根拠IDがある場合だけ指定します。内容の連想だけでテーマを足しません。",
+  "出力はoverall_summaryのみの指定SchemaのJSONです。根拠がない項目は空配列にします。",
 ].join("\n");
 
 const FINAL_MINUTES_THEME_IDS = [
@@ -461,6 +459,9 @@ type JsonRequestMeta = {
   errorMessage?: string;
   rawResponse?: string;
   callId?: string;
+  errorCode?: string;
+  issues?: Array<{ path: string; rule: string }>;
+  referenceMap?: Record<string, string>;
 };
 
 class AiQuestionValidationError extends Error {
@@ -1705,7 +1706,8 @@ export async function generateFinalMinutes(
     SYSTEM_FINAL_MINUTES_FROM_STRUCTURED,
     buildStructuredMinutesPayload(fallback),
     {},
-    finalMinutesResponseFormat,
+    { ...finalMinutesResponseFormat, json_schema: { ...finalMinutesResponseFormat.json_schema,
+      schema: groundedMinutesSchema(finalMinutesResponseFormat.json_schema.schema, fallback.json.acp_minutes_llm_input!) } },
     { operation: "minutes",
       endOfLifeMentioned: context.utterances.some(utterance => containsEndOfLifeContent(utterance.text)) },
   );
@@ -1714,8 +1716,11 @@ export async function generateFinalMinutes(
     llmSucceeded: false,
   };
   const { callId, ...persistedMeta } = requestMeta;
-  const llmMatchedSchema = hasFinalMinutesResponseSchema(result);
-  logLlmValidation(callId, "minutes_content", llmMatchedSchema ? "valid" : "unsupported");
+  const referenceIssues = diagnoseACPMinutes(result, fallback.json.acp_minutes_llm_input!);
+  const validationIssues = referenceIssues.length ? referenceIssues : requestMeta.issues ?? [];
+  const llmMatchedSchema = hasFinalMinutesResponseSchema(result) && referenceIssues.length === 0;
+  logLlmValidation(callId, "minutes_content", llmMatchedSchema ? "valid" : "unsupported",
+    llmMatchedSchema ? undefined : "minutes_content_rejected", { issues: validationIssues });
   const validatedMinutes =
     requestMeta.llmSucceeded && llmMatchedSchema
       ? validateACPMinutes({
@@ -1738,6 +1743,7 @@ export async function generateFinalMinutes(
         acp_minutes: validatedMinutes,
         acp_minutes_llm_meta: {
           ...persistedMeta,
+          callId, llmSucceeded: requestMeta.llmSucceeded && llmMatchedSchema, validationIssues,
           narrativeGenerationStatus: narrativeStatus,
           fallbackUsed: validatedMinutes === baseMinutes,
         },
@@ -1761,9 +1767,15 @@ export async function generateFinalMinutesPart(input: {
   themeId?: keyof ACPMinutes["themes"];
   narratives?: ACPMinutes["narratives"];
   endOfLifeMentioned: boolean;
+  regenerationCount?: number;
+  deadlineAt?: number;
+  validationFeedback?: Array<{ path: string; rule: string }>;
 }) {
   const properties = finalMinutesResponseFormat.json_schema.schema.properties;
   const theme = input.themeId;
+  const budget = describeLlmConfiguration().minutes;
+  const summaryMaxOutputTokens = budget && "summaryMaxOutputTokens" in budget ? budget.summaryMaxOutputTokens : undefined;
+  const themeMaxOutputTokens = budget && "themeMaxOutputTokens" in budget ? budget.themeMaxOutputTokens : undefined;
   const format: Extract<LlmFormat, { type: "json_schema" }> = {
     type: "json_schema",
     json_schema: {
@@ -1787,21 +1799,26 @@ export async function generateFinalMinutesPart(input: {
       themes: input.minutes.json.acp_minutes_llm_input.themes.filter(item => item.theme_id === theme),
     } },
   } : input.minutes;
+  format.json_schema.schema = groundedMinutesSchema(format.json_schema.schema, scopedMinutes.json.acp_minutes_llm_input!, theme);
   const result = await requestJson<{ narratives?: unknown; overall_summary?: unknown; __requestMeta?: JsonRequestMeta }>(
-    `${SYSTEM_FINAL_MINUTES_FROM_STRUCTURED.split("Return exactly this top-level JSON shape.")[0]}\n${theme
+    `${theme ? SYSTEM_FINAL_MINUTES_FROM_STRUCTURED : SYSTEM_FINAL_MINUTES_SUMMARY}\n${theme
       ? `今回は ${theme} のみを生成する。出力は narratives オブジェクトのみで、その中には ${theme} のみを含める。全体要約や他テーマは生成しない。`
       : "保存済みの6テーマのnarrativesから全体要約のみを生成する。出力はoverall_summaryオブジェクトのみとし、入力の根拠で直接確認できる内容だけを書く。"}`,
-    theme ? buildStructuredMinutesPayload(scopedMinutes) : {
+    theme ? { ...buildStructuredMinutesPayload(scopedMinutes),
+      ...(input.validationFeedback?.length ? { retry_after_validation_failure: { issues: input.validationFeedback,
+        instruction: "指摘された節と参照を根拠に沿って修正する。回答拒否はconditions、本人が明示した未決定・検討保留だけをuncertaintiesへ置く。根拠のない文は作らない。" } } : {}) } : {
+      ...(input.validationFeedback?.length ? { retry_after_validation_failure: { issues: input.validationFeedback } } : {}),
       completed_narratives: input.narratives,
       acp_minutes_input: scopedMinutes.json.acp_minutes_llm_input,
     },
-    {}, format, { operation: "minutes", endOfLifeMentioned: input.endOfLifeMentioned },
+    {}, format, { operation: "minutes", maxOutputTokens: theme ? themeMaxOutputTokens : summaryMaxOutputTokens, disableRetries: true, regenerationCount: input.regenerationCount, deadlineAt: input.deadlineAt, endOfLifeMentioned: input.endOfLifeMentioned },
   );
   const { __requestMeta, ...content } = result;
   if (!__requestMeta?.llmSucceeded || !matchesLlmSchema(content, format.json_schema.schema)) {
-    throw new Error(__requestMeta?.failureReason ?? "minutes_part_invalid_schema");
+    throw Object.assign(new Error(__requestMeta?.failureReason ?? "minutes_part_invalid_schema"),
+      { code: __requestMeta?.errorCode, callId: __requestMeta?.callId, issues: __requestMeta?.issues });
   }
-  return { content, meta: { source: __requestMeta.source, llmSucceeded: true as const } };
+  return { content, meta: { source: __requestMeta.source, llmSucceeded: true as const, callId: __requestMeta.callId } };
 }
 
 type NarrativeGenerationStatus =
@@ -1923,56 +1940,8 @@ function buildStructuredMinutesPayload(minutes: FinalMinutesResult) {
       shared_information_rules: "informationは現在の情報、historyは旧版を含む。旧版を現在の意思として扱わず、補足・訂正・意思変更・未解決の関係を保持する。各evidencePairsの文脈と根拠をsourceUtterancesの原文と照合し、対応付けたまま解釈する。isHistoricalの根拠は以前の考えとしてのみ使う。" } : {}),
     generated_at: minutes.json.generated_at,
     acp_minutes_input: minutes.json.acp_minutes_llm_input,
-    writing_process: [
-      "各evidenceを逐語引用ではなく、発言から直接確認できる意味単位に変換する。",
-      "同じ方向性の意味単位を統合し、医療・介護従事者が読める自然な記録文にする。",
-      "原発言にない意思、感情、価値観、理由、因果関係は追加しない。",
-      "各sectionのsourceUtteranceIdsは、そのsectionの本文を直接支える発言IDだけに限定する。",
-      "sourceUtteranceIdsに含めた全発言を本文へ反映しようとせず、本文と根拠発言の役割を分離する。",
-    ],
-    section_guide: {
-      currentThought:
-        "本人の現在の希望、価値観、大切にしていること、続けたいこと、避けたいこと、望んでいる生活。単なる行動の羅列ではなく、複数の具体的行動の背後に共通する意味が確認できる場合は統合する。発言のコピーや列挙ではなく、医療従事者が共有しやすい1〜3文の記録文にする。sourceUtteranceIdsはその文章を直接裏づける最小十分な本人発言だけに限定する。",
-      background:
-        "currentThoughtがなぜ本人にとって大切なのかについて、本人発言から直接確認できる背景、生活歴、理由、意味づけ。単なる別の希望をbackgroundへ入れない。",
-      conditions:
-        "本人の希望に明示的な条件や制約がある場合だけ。できる範囲、身体が動くうちは、家族が大丈夫なら、必要になれば、今は以前ほどできない等。",
-      uncertainties:
-        "本人が直接、まだ考えていない、まだ決めていない、分からない、その時にならないと分からない、と話した内容。",
-      tensions:
-        "本人自身の複数の発言から、異なる方向性を持つ希望・価値・懸念が同時に存在すると確認できる場合だけ。庭の花、近所との交流、普段通りの生活のように同じ方向の内容はtensionsではない。",
-      confirmationNeeded:
-        "記録上の不整合、slotと発言の不一致、相談相手と代理意思決定者の混在、今回の記録だけでは確定できない事項。",
-    },
-    theme_evidence: buildMinutesEvidenceGuide(minutes.json.acp_minutes_llm_input),
-  };
-}
 
-function buildMinutesEvidenceGuide(input: FinalMinutesResult["json"]["acp_minutes_llm_input"]) {
-  return (input?.themes ?? []).map((theme) => ({
-    themeId: theme.theme_id,
-    title: theme.title,
-    evidence: uniqueStringsForDebug(
-      theme.aspects.flatMap((aspect) =>
-        aspect.evidence.map((evidence) => evidence.sourceUtteranceId ?? ""),
-      ),
-    ),
-    aspects: theme.aspects.map((aspect) => ({
-      aspectId: aspect.aspect_id,
-      label: aspect.label,
-      priority: aspect.priority,
-      status: aspect.status,
-      evidence: aspect.evidence.map((evidence) => ({
-        sourceUtteranceId: evidence.sourceUtteranceId,
-        speaker: evidence.speaker,
-        certainty: evidence.certainty,
-        condition: evidence.condition,
-        value: evidence.value,
-        text: evidence.evidence,
-        ...(evidence.isHistorical !== undefined ? { isHistorical: evidence.isHistorical, informationRevisionId: evidence.informationRevisionId } : {}),
-      })),
-    })),
-  }));
+  };
 }
 
 function summarizeStructuredThemes(themes: ThemeMinutesItem[] = []) {
@@ -2247,27 +2216,34 @@ async function requestJson<T>(
   fallback: T,
   format: LlmFormat,
   { endOfLifeMentioned, ...options }: Pick<Parameters<typeof generateLlm>[0],
-    "operation" | "disableRetries" | "onCall" | "regenerationCount" | "ollamaSchema"> & {
+    "operation" | "disableRetries" | "onCall" | "regenerationCount" | "ollamaSchema" | "deadlineAt" | "maxOutputTokens"> & {
     endOfLifeMentioned?: boolean;
   },
 ): Promise<T> {
+  const sharedQuestion = options.operation === "question" && payload && typeof payload === "object" && "shared_dialogue" in payload;
+  const references = options.operation === "minutes" || sharedQuestion ? referenceCodec(payload) : null;
+  const encodedPayload = references ? references.encode(payload) : payload;
+  const modelPayload = sharedQuestion ? deduplicateDialoguePayload(compactSharedPrompt(encodedPayload))
+    : options.operation === "minutes" ? compactMinutesPayload(compactSharedPrompt(encodedPayload)) : encodedPayload;
   try {
     const { content, provider, callId } = await generateLlm({
       ...options,
+      ...(references && options.ollamaSchema ? { ollamaSchema: references.schema(options.ollamaSchema) } : {}),
       messages: [
         { role: "system", content: `${COMMON_AI_POLICY}\n\n${systemPrompt}` },
-        { role: "user", content: buildAnonymizedAIUserContent(payload, options.operation === "slot_classification") },
+        { role: "user", content: buildAnonymizedAIUserContent(modelPayload, options.operation === "slot_classification") },
       ],
-      format,
+      format: references ? references.schema(format) : format,
     });
-    const parsed = parseJson(content);
+    const parsed = references ? references.restore(parseJson(content)) : parseJson(content);
     const validObject = parsed && typeof parsed === "object" && !Array.isArray(parsed);
     logLlmValidation(callId, "json", validObject ? "valid" : "invalid");
     const schema = format.type === "json_schema" ? format.json_schema.schema
       : provider === "ollama" ? options.ollamaSchema : undefined;
     const validSchema = schema === undefined || matchesLlmSchema(parsed, schema);
     if (schema && validObject) {
-      logLlmValidation(callId, "schema", validSchema ? "valid" : "invalid");
+      logLlmValidation(callId, "schema", validSchema ? "valid" : "invalid", undefined,
+        { issues: validSchema ? [] : llmSchemaIssues(parsed, schema) });
     }
     const validSlots = options.operation !== "slot_classification"
       || (Array.isArray(parsed?.classifications) && (Array.isArray(parsed?.unmatchedUtteranceIds)
@@ -2284,11 +2260,12 @@ async function requestJson<T>(
     return acceptable
       ? attachJsonRequestMeta({ ...fallback, ...parsed } as T, {
           source: provider, llmSucceeded: true, rawResponse: content, callId,
+          ...(references && Object.keys(references.referenceMap).length ? { referenceMap: references.referenceMap } : {}),
         })
       : attachJsonRequestMeta(fallback, {
           source: "error", llmSucceeded: false, failureReason: "parse_error",
           errorMessage: unsafe ? "LLM content was rejected" : validObject ? "LLM JSON has an invalid structure" : "LLM returned invalid JSON",
-          callId,
+          callId, issues: schema && !validSchema ? llmSchemaIssues(parsed, schema) : [],
         });
   } catch (error) {
     const missingKey = error instanceof LlmError && error.code === "missing_api_key";
@@ -2296,6 +2273,8 @@ async function requestJson<T>(
       source: missingKey ? "fallback" : "error",
       llmSucceeded: false,
       failureReason: missingKey ? "missing_api_key" : "api_error",
+      errorCode: error instanceof LlmError ? error.code : "request_failed",
+      callId: (error as { callId?: string })?.callId,
       errorMessage: missingKey ? "OPENAI_API_KEY is not configured"
         : error instanceof LlmError ? error.message : "LLM request failed",
     });

@@ -4,7 +4,7 @@ import { readFile, writeFile, mkdtemp, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CONDITIONS, evaluationPlan, validateEvaluationScript, replayEvaluation, groundingAudit,
-  reviewTemplate, quantile, scriptFingerprint, summarizeEvaluation } from "./preacp-evaluation.mjs";
+  reviewTemplate, quantile, scriptFingerprint, summarizeEvaluation, requestTimingSummary } from "./preacp-evaluation.mjs";
 import { parseEvaluationArgs, evaluationMain } from "./evaluate-preacp.mjs";
 import { parseGpuSample, resourceSampler } from "./preacp-evaluation-resources.mjs";
 
@@ -182,4 +182,30 @@ test("dry run freezes the script without invoking models, then aggregates a comp
   const summary = JSON.parse(await readFile(join(out, summaryName), "utf8"));
   assert.equal(summary.A.semanticQuality, "reviewed");
   await assert.rejects(evaluationMain(["--dry-run", "--out", out]), error => error.code === "EEXIST");
+});
+
+test("request timing separates outcomes and regeneration from individual attempts, including failures", () => {
+  const q = (decision, times, elapsedMs) => ({ elapsedMs, result: { question_policy: { decision },
+    evaluationAttempts: times.map(elapsedMs => ({ elapsedMs, modelCallStarted: true })) } });
+  const summary = requestTimingSummary([{ success: false, finalizationMs: 90, questions: [
+    q("next_question", [10], 20), q("next_question", [10, 30], 50), q("advance_topic", [12], 15),
+    { error: "question_failed", elapsedMs: 60, result: { evaluationAttempts: [{ elapsedMs: 55, modelCallStarted: true }] } },
+  ] }]);
+  const cells = summary.byOutcomeAndRegeneration;
+  assert.equal(cells.question.none.request.medianMs, 20);
+  assert.equal(cells.question.with.request.medianMs, 50);
+  assert.equal(cells.question.with.individualAttempt.medianMs, 20);
+  assert.equal(cells.question.with.individualAttempt.p95Ms, 29);
+  assert.deepEqual(cells.question.with.attemptCounts, [2]);
+  assert.equal(cells.no_question.none.request.count, 1);
+  assert.equal(cells.failure.none.request.medianMs, 60);
+  assert.equal(summary.failedFinalization.medianMs, 90);
+});
+
+test("two preflight refusals count as attempts, not two generated model calls",()=>{
+ const r=requestTimingSummary([{questions:[{elapsedMs:12,error:"question_failed",evaluationAttempts:[
+  {elapsedMs:5,errorCode:"input_budget_exceeded",modelCallStarted:false},{elapsedMs:6,errorCode:"input_budget_exceeded",modelCallStarted:false}]}]}]);
+ const cell=r.byOutcomeAndRegeneration.failure.none;
+ assert.deepEqual(cell.attemptCounts,[2]);assert.deepEqual(cell.modelCallCounts,[0]);assert.equal(cell.individualAttempt.count,2);assert.equal(cell.individualModelCallAttempt.count,0);
+ assert.equal(r.byOutcomeAndRegeneration.failure.with.request.count,0);
 });
