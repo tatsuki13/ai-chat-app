@@ -21,7 +21,7 @@ export class ScreenPresentationRecorder {
         if (generation !== this.generation) return;
         this.cancelPending = null;
         const capturedAt = this.now();
-        const emit = (eventType: "theme_display" | "question_display") => this.publish({ sessionId: state.sessionId!, capturedAt, event: { eventType, role: null, tEndMs: null, timeMethod: "screen_render", status: "observed", topicId: state.topicId, topicIndex: state.topicIndex, playbackId: null, promptEventId: eventType === "question_display" ? state.prompt?.questionId ?? null : null, utteranceId: null } });
+        const emit = (eventType: "theme_display" | "question_display") => this.publish({ sessionId: state.sessionId!, capturedAt, event: { eventType, role: null, tEndMs: null, timeMethod: "screen_render", status: "observed", topicId: state.topicId, topicIndex: state.topicIndex, playbackId: null, promptEventId: null, ...(eventType === "question_display" && state.prompt?.questionId ? { questionId: state.prompt.questionId } : {}), utteranceId: null } });
         if (this.themeKey !== themeKey) { this.themeKey = themeKey; emit("theme_display"); }
         if (questionKey && this.questionKey !== questionKey) { this.questionKey = questionKey; emit("question_display"); }
       });

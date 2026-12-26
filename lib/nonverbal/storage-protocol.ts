@@ -73,7 +73,7 @@ export function start(value: unknown) {
 }
 export const eventTypes = ["theme_display", "question_display", "ai_audio_start", "ai_audio_end", "mic_unavailable_start", "mic_unavailable_end", "dialogue_start", "dialogue_end", "clock_check"] as const;
 export function event(value: unknown) {
-  const v = object(value, ["id", "eventType", "role", "tStartMs", "tEndMs", "timeMethod", "timingUncertaintyMs", "status", "topicId", "topicIndex", "playbackId", "promptEventId", "utteranceId", "clockCheck", "presentationKind"]);
+  const v = object(value, ["id", "eventType", "role", "tStartMs", "tEndMs", "timeMethod", "timingUncertaintyMs", "status", "topicId", "topicIndex", "playbackId", "promptEventId", "utteranceId", "clockCheck", "presentationKind", "questionId"]);
   if (!eventTypes.includes(v.eventType) || !["screen_render", "audio_start_proxy", "audio_ended_proxy", "capture_state", "session_state", "clock_roundtrip"].includes(v.timeMethod) || !["observed", "completed", "cancelled", "failed", "unknown"].includes(v.status)) throw new NonverbalError("イベントの種類が不正です。");
   const tStartMs = point(v.tStartMs), tEndMs = v.tEndMs == null ? null : point(v.tEndMs);
   if (tEndMs !== null && tEndMs < tStartMs) throw new NonverbalError("イベント時刻が不正です。");
@@ -81,7 +81,8 @@ export function event(value: unknown) {
   const clockCheck = v.clockCheck == null ? undefined : object(v.clockCheck, ["monotonicMs", "serverEpochMs", "uncertaintyMs", "driftMs"]);
   if (clockCheck && (v.eventType !== "clock_check" || typeof clockCheck.driftMs !== "number" || !Number.isFinite(clockCheck.driftMs))) throw new NonverbalError("時計検査が不正です。");
   if (v.eventType.startsWith("mic_") && v.role == null || !v.eventType.startsWith("mic_") && v.role != null) throw new NonverbalError("イベントの役割が不正です。");
-  return { ...(v.presentationKind ? { presentationKind: v.presentationKind as "theme" | "question" } : {}), ...(clockCheck ? { clockCheck: { monotonicMs: finite(clockCheck.monotonicMs), serverEpochMs: finite(clockCheck.serverEpochMs), uncertaintyMs: finite(clockCheck.uncertaintyMs, 10000), driftMs: clockCheck.driftMs as number } } : {}), id: id(v.id), eventType: v.eventType as string, role: v.role == null ? null : role(v.role), tStartMs, tEndMs, timeMethod: v.timeMethod as string,
+  // A question/request ID is correlation metadata, never a nonverbal event reference.
+  return { ...(v.questionId == null ? {} : { questionId: id(v.questionId) }), ...(v.presentationKind ? { presentationKind: v.presentationKind as "theme" | "question" } : {}), ...(clockCheck ? { clockCheck: { monotonicMs: finite(clockCheck.monotonicMs), serverEpochMs: finite(clockCheck.serverEpochMs), uncertaintyMs: finite(clockCheck.uncertaintyMs, 10000), driftMs: clockCheck.driftMs as number } } : {}), id: id(v.id), eventType: v.eventType as string, role: v.role == null ? null : role(v.role), tStartMs, tEndMs, timeMethod: v.timeMethod as string,
     timingUncertaintyMs: v.timingUncertaintyMs == null ? null : finite(v.timingUncertaintyMs, 10000), status: v.status as string,
     topicId: v.topicId == null ? null : id(v.topicId), topicIndex: v.topicIndex == null ? null : point(v.topicIndex), playbackId: v.playbackId == null ? null : id(v.playbackId),
     promptEventId: v.promptEventId == null ? null : id(v.promptEventId), utteranceId: v.utteranceId == null ? null : id(v.utteranceId) };

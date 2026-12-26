@@ -18,14 +18,16 @@ test("manual additions, edits and deletions are blocked during final minutes gen
 });
 
 test("completed minutes navigate immediately without optional developer information", async () => {
-  const navigations = [];
+  const navigations = [], operations = [];
   const g = { ...nonverbalSignals, performance: globalThis.performance, crypto: globalThis.crypto, session: { id: "s" }, completionState: "active", currentTopic: { id: "t", slot_name: "t", title: "t" },
     stopVoiceAudioInput() {}, setCompletionState() {}, setBusyAction() {}, setCompletionError() {}, setStatusText() {},
-    withPersistedConversation: async (id, run) => run(), postJson: async () => ({ session: { id: "s" }, final_minutes: { id: "m" } }),
+    cancelActiveAiSpeechPlayback: async () => { operations.push('cancel'); },
+    withPersistedConversation: async (id, run) => { operations.push('drain'); return run(); }, postJson: async () => ({ session: { id: "s" }, final_minutes: { id: "m" } }),
     stereoInputRef: { current: null }, setStereoInfo() {}, setStereoListening() {}, setSession() {}, setFinalMinutes() {}, dialogueTimerRef: { current: { setRunning() {} } }, publishTimerSnapshot() {},
     refreshDeveloperSlotStates: () => new Promise(() => {}), router: { push: path => navigations.push(path) }, TranscriptDrainError: class extends Error {} };
   componentFunctions(page, ["completeSession"], g);
   await g.completeSession();
+  assert.deepEqual(operations, ['cancel', 'drain']);
   assert.deepEqual(navigations, ["/minutes?sessionId=s&view=confirm"]);
 });
 

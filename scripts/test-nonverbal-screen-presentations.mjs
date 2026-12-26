@@ -14,7 +14,7 @@ test('question IDs distinguish identical generated texts, while retrying the sam
  f.recorder.update(initial);f.frame();assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,0);
  const visible={...state,prompt:{tone:'question',body:'同じ確定文',questionId:'q-1'}};
  f.recorder.update(visible);f.frame();f.recorder.update(visible);f.frame();
- assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,1);assert.equal(f.events.at(-1).event.promptEventId,'q-1');
+ assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,1);assert.equal(f.events.at(-1).event.questionId,'q-1');assert.equal(f.events.at(-1).event.promptEventId,null);
  f.recorder.update({...visible,prompt:{...visible.prompt,questionId:'q-2'}});f.frame();
- assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,2);assert.equal(f.events.at(-1).event.promptEventId,'q-2');assert.ok(!JSON.stringify(f.events).includes('同じ確定文'));
+ assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,2);assert.equal(f.events.at(-1).event.questionId,'q-2');assert.equal(f.events.at(-1).event.promptEventId,null);assert.ok(!JSON.stringify(f.events).includes('同じ確定文'));
 });

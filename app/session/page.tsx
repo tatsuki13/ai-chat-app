@@ -2275,11 +2275,11 @@ function SessionPageClient() {
           const audioStartedAt = performance.now();
           if (input.questionId) revealQuestion(input.questionId);
           playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision);
-          publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: audioStartedAt, event: { eventType: "ai_audio_start", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_start_proxy", status: "observed", topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: input.questionId ?? null, utteranceId: null } });
+          publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: audioStartedAt, event: { eventType: "ai_audio_start", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_start_proxy", status: "observed", topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, questionId: input.questionId, utteranceId: null } });
         },
       });
       if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
-      publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_end", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_ended_proxy", status: speechResult.status, topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, utteranceId: null } });
+      publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_end", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_ended_proxy", status: speechResult.status, topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, questionId: input.questionId, utteranceId: null } });
       playbackStartedAt = speechResult.startedAt;
       playbackEndedAt = speechResult.endedAt;
       playbackStatus = speechResult.status;
@@ -2878,6 +2878,8 @@ function SessionPageClient() {
     setDeveloperSlotClassificationDebug(null);
 
     try {
+      // Invalidate delayed question callbacks before showing end checks or minutes.
+      await cancelActiveAiSpeechPlayback();
       const updateResult = await postJson<UpdateSlotsResponse>("/api/ai/update-slots", {
         session_id: session.id,
         current_topic_id: currentTopic.id,
@@ -3422,6 +3424,7 @@ function SessionPageClient() {
   }
 
   function showEndConfirmation(reason: string) {
+    void cancelActiveAiSpeechPlayback();
     setTransitionProposal({
       reason: "ready_to_end",
       suggestedAt: Date.now(),
@@ -3447,6 +3450,7 @@ async function completeSession() {
     setStatusText("議事録生成中");
 
     try {
+      await cancelActiveAiSpeechPlayback();
       const data = await withPersistedConversation(session.id, () =>
         postJson<FinalMinutesResponse>("/api/ai/final-minutes", {
           request_id: requestId,

@@ -80,7 +80,7 @@
     "test:nonverbal-responses": "node --test scripts/test-nonverbal-responses.mjs",
     "test:nonverbal-analysis": "node --test scripts/test-nonverbal-nods.mjs scripts/test-nonverbal-nod-evaluation.mjs scripts/test-nonverbal-summaries.mjs scripts/test-nonverbal-responses.mjs scripts/test-nonverbal-observation-intervals.mjs scripts/test-nonverbal-nod-trial.mjs scripts/test-nonverbal-session-analysis.mjs",
     "test:nonverbal-nod-trial": "node --test scripts/test-nonverbal-nod-trial.mjs",
-    "test:nonverbal-storage": "node --test scripts/test-nonverbal-recorder.mjs",
+    "test:nonverbal-storage": "node --test scripts/test-nonverbal-recorder.mjs scripts/test-nonverbal-question-events.mjs",
     "test:nonverbal-storage-db": "node --test scripts/test-nonverbal-storage-db.mjs",
     "nonverbal:synthetic-storage": "node scripts/nonverbal-synthetic-storage.mjs",
     "test:nonverbal-session-analysis": "node --test scripts/test-nonverbal-session-analysis.mjs",

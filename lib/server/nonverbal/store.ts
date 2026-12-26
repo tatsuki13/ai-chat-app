@@ -89,8 +89,8 @@ export async function saveEvents(runId: string, raw: unknown) {
       if (item.tStartMs < run.tStartMs) throw new NonverbalError("イベントがラン開始前です。");
       if (item.utteranceId && (await tx.sessionUtterance.findUnique({ where: { id: item.utteranceId }, select: { sessionId: true } }))?.sessionId !== run.sessionId) throw new NonverbalError("発話の所属が異なります。");
       if (item.promptEventId && (await tx.nonverbalEvent.findUnique({ where: { id: item.promptEventId }, select: { runId: true } }))?.runId !== runId) throw new NonverbalError("提示の所属が異なります。");
-      const { clockCheck, presentationKind, ...fields } = item;
-      await tx.nonverbalEvent.create({ data: { ...fields, runId, payloadHash, ...(clockCheck || presentationKind ? { metadata: json({ ...(clockCheck ? { clockCheck } : {}), ...(presentationKind ? { presentationKind } : {}) }) } : {}) } }); acknowledgements.push(item.id);
+      const { clockCheck, presentationKind, questionId, ...fields } = item;
+      await tx.nonverbalEvent.create({ data: { ...fields, runId, payloadHash, ...(clockCheck || presentationKind || questionId ? { metadata: json({ ...(clockCheck ? { clockCheck } : {}), ...(presentationKind ? { presentationKind } : {}), ...(questionId ? { questionId } : {}) }) } : {}) } }); acknowledgements.push(item.id);
     }
     return { acknowledgements };
   });

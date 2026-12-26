@@ -34,7 +34,8 @@ test('real stereo save hook registers the VAD end boundary before the utterance 
 test('display callback waits for two frames and cancels its pending measurement on unmount',()=>{
  const effects=[],frames=new Map(),calls=[],element={};let next=0;
  const mockReact={useState:v=>[v,()=>{}],useRef:()=>({current:element}),useEffect:fn=>effects.push(fn)};
- const {SpeechBubble}=tsLoader({'react':mockReact})('app/session/session-ui.tsx');
+ // This hook test controls React effects only; localization has its own tests.
+ const {SpeechBubble}=tsLoader({'react':mockReact,'app/session/localized-ui.tsx':{useLocalizedUi:()=>node=>node}})('app/session/session-ui.tsx');
  const original={requestAnimationFrame:globalThis.requestAnimationFrame,cancelAnimationFrame:globalThis.cancelAnimationFrame};
  globalThis.requestAnimationFrame=fn=>{frames.set(++next,fn);return next;};globalThis.cancelAnimationFrame=id=>frames.delete(id);
  try{SpeechBubble({utterance:{id:'u',speaker:'elder',text:'Synthetic text',created_at:new Date(0).toISOString()},onPresented:(...args)=>calls.push(args)});const cleanup=effects.at(-1)();assert.equal(calls.length,0);let [id,frame]=[...frames][0];frames.delete(id);frame();assert.equal(calls.length,0);[id,frame]=[...frames][0];frames.delete(id);frame();assert.deepEqual(calls,[['u',element]]);cleanup();assert.equal(frames.size,0);

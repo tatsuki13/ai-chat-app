@@ -6,7 +6,7 @@ const i18nLoad=tsLoader(), {languageOrJapanese}=i18nLoad('lib/i18n/language.ts')
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return{promise,resolve};};
 function fixture({enabled=true, failure=null, suppress=true}={}) {
- const prompts=[],notices=[],actions=[],timings=[],spoken=[],logs=[];let now=0;
+ const prompts=[],notices=[],actions=[],timings=[],spoken=[],logs=[],signals=[];let now=0;
  const playback=deferred();
  const g={getLanguage:()=>'ja',languageOrJapanese,topicPresentation,AbortController, nextQuestionInFlightRef:{current:null},setBusyActionState(){},performance:{now:()=>now},Date,crypto:globalThis.crypto,console:{info:(...args)=>logs.push(args),warn(){}},flushSync:run=>run(),
   questionReadAloud:enabled,questionRequestContextRef:{current:null},questionGenerationRef:{current:0},questionPresentationRef:{current:null},
@@ -19,15 +19,18 @@ function fixture({enabled=true, failure=null, suppress=true}={}) {
   microphoneModeRef:{current:'smartphone'},withPersistedConversation:async(id,run)=>run(),setRemoteMicControlNotice(){},
   updateAiSpeechState:async body=>{actions.push(body);return{state:{revision:1}};},getAiSpeechStateRevision:r=>r?.state?.revision??null,
   getConnectedRemoteMicRoles:()=>[],waitForRemoteMicCaptureState:async({captureState})=>captureState==='suppressed'&&!suppress?{ok:false,roles:[],reason:'capture_suppress_failed'}:{ok:true},
-  publishNonverbalSignal:signal=>{if(signal.event.eventType==='ai_audio_start')timings.push({stage:'playing',at:now});},
+  publishNonverbalSignal:signal=>{signals.push(signal);if(signal.event.eventType==='ai_audio_start')timings.push({stage:'playing',at:now});},
   getSpeechPlayer:()=>({play:async request=>{spoken.push(request);await playback.promise;if(!failure)request.onStart(new Date().toISOString());return{status:failure?'failed':'completed',startedAt:failure?null:new Date().toISOString(),endedAt:new Date().toISOString(),errorCode:failure,errorMessage:failure==='autoplay_blocked'?'ブラウザが自動再生を停止しました。再生ボタンを押してください。':'音声を再生できませんでした。'};}}),
   logAiSpeechPlayback:async()=>{},schedulePendingSpokenContent(){},showTemporaryErrorPrompt:()=>assert.fail('question must remain visible'),showRemoteMicControlError(){},TranscriptDrainError:class extends Error{},
   getPendingPrompt:()=>({title:'AI質問生成',body:'質問を作成しています',tone:'status'}),getLatestPersistedUtteranceId:()=>null,
   generateNextQuestionNow:async()=>({requestId:'question-1',suggestion:{question:'確定した質問ですか？',transition_phrase:'音声に含めない前置き'}}),applyAiQuestionProcessingState(){},setTransitionProposal(){},
   retryableSpokenContent:null,retryingSpeech:false,aiSpeechActive:false,primeRealtimeSpeech(){},setRetryingSpeech(){},
+  session:{id:'s'},busyAction:null,currentTopicIndex:0,developerSlotControl:{},promptPanel:null,restorablePromptPanelRef:{current:null},isRestorablePrompt:()=>false,
+  postJson:async()=>({slot_states:[],slot_control:{}}),setDeveloperSlotStates(){},setDeveloperSlotControl(){},
+  decideConversationAction:()=>({type:'continue',reason:'終了確認の結果'}),
  };
- componentFunctions('app/session/page.tsx',['revealQuestion','presentGeneratedQuestion','playSpokenContent','cancelActiveAiSpeechPlayback','runNextQuestionAction','buildQuestionText','handleRetrySpokenContent'],g);
- return{g,prompts,notices,actions,timings,spoken,logs,start:()=>{now=1234;playback.resolve();},setTime:value=>now=value};
+ componentFunctions('app/session/page.tsx',['revealQuestion','presentGeneratedQuestion','playSpokenContent','cancelActiveAiSpeechPlayback','runNextQuestionAction','buildQuestionText','handleRetrySpokenContent','handleAction','showEndConfirmation'],g);
+ return{g,prompts,notices,actions,timings,spoken,logs,signals,start:()=>{now=1234;playback.resolve();},setTime:value=>now=value};
 }
 test('generation shows its message, preparation stays blank, and final text appears at playback start',async()=>{
  const f=fixture();await f.g.runNextQuestionAction();await tick();
@@ -42,6 +45,30 @@ test('generation shows its message, preparation stays blank, and final text appe
 test('voice disabled shows final text immediately and never starts synthesis or microphone suppression',async()=>{
  const f=fixture({enabled:false});await f.g.runNextQuestionAction();
  assert.equal(f.prompts.at(-1).body,'確定した質問ですか？');assert.equal(f.spoken.length,0);assert.equal(f.actions.length,0);assert.equal(f.timings[0].at,0);
+});
+test('question audio events retain question identity as metadata rather than an event reference',async()=>{
+ const f=fixture();await f.g.runNextQuestionAction();await tick();f.start();await tick();
+ assert.deepEqual(f.signals.map(s=>s.event.eventType),['ai_audio_start','ai_audio_end']);
+ for(const {event} of f.signals){assert.equal(event.questionId,'question-1');assert.equal(event.promptEventId,null);}
+});
+for(const failure of [null,'kokoro_unavailable'])for(const decision of ['continue','complete_session'])test(`end check cancels prepared speech before slot processing and ignores late ${failure??'playing'} (${decision})`,async()=>{
+ const f=fixture({failure});await f.g.runNextQuestionAction();await tick();
+ f.g.decideConversationAction=()=>({type:decision,reason:'終了確認の結果'});
+ f.g.postJson=async()=>{
+  assert.equal(f.g.questionPresentationRef.current,null);assert.equal(f.g.aiSpeechPlaybackRef.current,null);
+  assert.ok(f.actions.some(action=>action.action==='cancel'));
+  return{slot_states:[],slot_control:{}};
+ };
+ await f.g.handleAction('check_end');assert.equal(f.prompts.at(-1).tone,'end');
+ const count=f.prompts.length;f.start();await tick();
+ assert.equal(f.prompts.length,count);assert.equal(f.prompts.at(-1).body,'終了確認の結果');assert.equal(f.g.retryableSpokenContent,null);
+});
+test('timer end confirmation immediately invalidates speech callbacks even before cancellation is acknowledged',async()=>{
+ const f=fixture();await f.g.runNextQuestionAction();await tick();const release=deferred();
+ f.g.updateAiSpeechState=async()=>release.promise;
+ f.g.showEndConfirmation('時間終了');assert.equal(f.prompts.at(-1).body,'時間終了');
+ const count=f.prompts.length;f.start();await tick();assert.equal(f.prompts.length,count);assert.equal(f.g.questionPresentationRef.current,null);
+ release.resolve({state:{revision:2}});await tick();assert.equal(f.g.retryableSpokenContent,null);
 });
 for(const failure of ['voicevox_unavailable','kokoro_unavailable','kokoro_busy','NotSupportedError','autoplay_blocked'])test(`failure ${failure} shows final question and retries that identity without generation`,async()=>{
  const f=fixture({failure});let generates=0;const gen=f.g.generateNextQuestionNow;f.g.generateNextQuestionNow=async()=>{generates++;return gen();};
