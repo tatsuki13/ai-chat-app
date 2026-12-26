@@ -152,7 +152,11 @@ export function readSharedDialogueSnapshot(sessionId: string, revision?: number)
   if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1)) {
     throw new SharedDialogueError("shared_invalid_revision");
   }
-  return withConversationLock(sessionId, async tx => {
+  return withConversationLock(sessionId, tx => readSharedDialogueSnapshotInTransaction(tx, sessionId, revision));
+}
+
+// Allows a read-only monitor to read live sources, job and snapshot under one lock.
+export async function readSharedDialogueSnapshotInTransaction(tx: Prisma.TransactionClient, sessionId: string, revision?: number) {
     await assertSession(tx, sessionId);
     const version = await tx.sharedDialogueVersion.findFirst({
       where: { sessionId, ...(revision === undefined ? {} : { revision }) }, orderBy: { revision: "desc" },
@@ -193,5 +197,4 @@ export function readSharedDialogueSnapshot(sessionId: string, revision?: number)
     const current = [...byInformationId.values()];
     return { version, sources: selectedSources, history, current,
       usableInformation: rebuild && !rebuild.complete ? [] : current.filter(item => !item.sourceStale) };
-  });
 }

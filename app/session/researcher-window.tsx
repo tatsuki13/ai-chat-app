@@ -1,14 +1,16 @@
 "use client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { ResearcherInformationMonitor } from "./researcher-information-monitor";
 
 /** One React tree owns both windows: device callbacks, session IDs and the
  * monotonic clock stay shared. Opening the panel never starts another session. */
-export function ResearcherWindow({ children, participantCode, onClose }: { children: ReactNode; participantCode: string; onClose?: () => void }) {
+export function ResearcherWindow({ children, participantCode, sessionId, onClose }: { children: ReactNode; participantCode: string; sessionId?: string; onClose?: () => void }) {
   const child = useRef<Window | null>(null);
   const dispose = useRef<(() => void) | null>(null);
   const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
   const [container, setContainer] = useState<HTMLElement | null>(null);
+  const [tab, setTab] = useState<"devices" | "information">("devices");
   const [error, setError] = useState("");
   function open() {
     if (child.current && !child.current.closed) { child.current.focus(); return; }
@@ -31,7 +33,7 @@ export function ResearcherWindow({ children, participantCode, onClose }: { child
           return;
         }
         releaseDocument?.(); activeDocument = doc;
-        doc.title = "研究者用：マイク・カメラの確認と調整";
+        doc.title = "研究者用：計測とテーマ別情報";
         doc.documentElement.className = document.documentElement.className;
         doc.body.className = document.body.className;
         const waiting = doc.getElementById("researcher-waiting"); if (waiting) waiting.hidden = true;
@@ -63,8 +65,13 @@ export function ResearcherWindow({ children, participantCode, onClose }: { child
       {error && <p role="alert" className="text-red-700">{error}</p>}
     </div>
     {container && createPortal(<main className="mx-auto max-w-[1140px] space-y-4 p-5 text-stone-800">
-      <header><p className="text-xs font-bold text-slate-500">ACP対話支援・研究者用</p><h1 className="text-xl font-bold">マイク・カメラの確認と調整</h1><p className="mt-2 text-sm">参加者ID：<strong>{participantCode || "未選択"}</strong></p><p className="text-sm text-slate-600">対話の開始・終了、話題・質問の操作はユーザー画面で行います。計測中は両方のウィンドウを開いたままにしてください。</p></header>
-      {children}
+      <header><p className="text-xs font-bold text-slate-500">ACP対話支援・研究者用</p><h1 className="text-xl font-bold">計測とテーマ別情報</h1><p className="mt-2 text-sm">参加者ID：<strong>{participantCode || "未選択"}</strong></p><p className="text-sm text-slate-600">対話の開始・終了、話題・質問の操作はユーザー画面で行います。計測中は両方のウィンドウを開いたままにしてください。</p></header>
+      <nav aria-label="研究者画面の表示切り替え" className="flex gap-2">
+        <button type="button" aria-pressed={tab === "devices"} onClick={() => setTab("devices")} className="rounded border bg-white px-3 py-2 font-bold">マイク・カメラ</button>
+        <button type="button" aria-pressed={tab === "information"} onClick={() => setTab("information")} className="rounded border bg-white px-3 py-2 font-bold">テーマ別情報</button>
+      </nav>
+      <div hidden={tab !== "devices"}>{children}</div>
+      <div hidden={tab !== "information"}><ResearcherInformationMonitor key={sessionId ?? "no-session"} sessionId={sessionId} active={tab === "information"} owner={container.ownerDocument} /></div>
     </main>, container)}
   </>;
 }

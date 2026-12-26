@@ -3466,7 +3466,7 @@ async function completeSession() {
     setProposalCooldownUntil(0);
   }
 
-  const researcherWindow = <ResearcherWindow participantCode={session?.participant_code || idDraft} onClose={() => { const id = sessionRef.current?.id; if (id) onCameraState({sessionId:id,capture:"stopped"}); }}>
+  const researcherWindow = <ResearcherWindow sessionId={session?.id} participantCode={session?.participant_code || idDraft} onClose={() => { const id = sessionRef.current?.id; if (id) onCameraState({sessionId:id,capture:"stopped"}); }}>
     <section className="rounded border bg-white p-4"><h2 className="font-bold">マイクの確認と調整</h2>
       <p className="mt-2 text-sm text-stone-600">マイクの種類はユーザー画面で選択します。接続確認と調整はここで行います。</p>
     </section>
