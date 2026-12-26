@@ -1,0 +1,6 @@
+# Dedicated CPU-only environment; do not install into the system Python.
+kokoro==0.9.4
+misaki[en]==0.9.4
+transformers==4.57.6
+spacy==3.8.21
+numpy==2.4.6

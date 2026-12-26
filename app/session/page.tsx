@@ -2365,7 +2365,7 @@ function SessionPageClient() {
             playbackStatus,
             playbackErrorCode,
             preparedAudioUsed: input.preparedAudioUsed,
-            speechEngine: input.language === "en" ? "browser_native" : "voicevox",
+            speechEngine: input.language === "en" ? "kokoro" : "voicevox",
           });
           if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
           setPlaybackControlValue(null);
@@ -2405,7 +2405,7 @@ function SessionPageClient() {
           playbackStatus,
           playbackErrorCode,
           preparedAudioUsed: input.preparedAudioUsed,
-          speechEngine: input.language === "en" ? "browser_native" : "voicevox",
+          speechEngine: input.language === "en" ? "kokoro" : "voicevox",
         });
         if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         setPlaybackControlValue(null);
@@ -2493,7 +2493,7 @@ function SessionPageClient() {
     playbackStatus: PlaybackStatus;
     playbackErrorCode: string | null;
     preparedAudioUsed: boolean;
-    speechEngine?: "voicevox" | "browser_native";
+    speechEngine?: "voicevox" | "kokoro";
   }) {
     await updateAiSpeechState({
       sessionId: input.sessionId,

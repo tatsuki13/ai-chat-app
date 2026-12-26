@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import net from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseOptions, makeConfig, ensureDatabase, ensureHttpService, findVoicevoxEngine, findPostgres, portOpen, Supervisor, runSystem } from "./system/launcher.mjs";
+import { parseOptions, makeConfig, ensureDatabase, ensureHttpService, ensureKokoro, findVoicevoxEngine, findPostgres, portOpen, Supervisor, runSystem } from "./system/launcher.mjs";
 
 const localEnv = { DB_PROVIDER: "local", LOCAL_DATABASE_URL: "postgresql://app:secret@127.0.0.1:55433/acp_local", PATH: process.env.PATH };
 const fixture = () => {
@@ -109,6 +109,33 @@ test("missing explicitly configured ENGINE cannot silently use another engine", 
   const f = fixture(); f.config.voicevoxPath = join(f.root, "missing");
   try { assert.throws(() => findVoicevoxEngine(f.config), /VOICEVOX_ENGINE_PATH/); }
   finally { f.cleanup(); }
+});
+
+test("prepared Kokoro is launched as an optional owned CPU worker and a healthy existing worker is reused", async () => {
+  const f = fixture();
+  try {
+    const folder = join(f.root, ".local-kokoro", "venv", process.platform === "win32" ? "Scripts" : "bin");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, process.platform === "win32" ? "python.exe" : "python"), "test");
+    writeFileSync(join(f.root, ".local-kokoro/installation.json"), "{}");
+    await ensureKokoro(f.config, f.supervisor, { open: async () => false, kokoroReady: async () => true });
+    assert.equal(f.starts.length, 1); assert.equal(f.starts[0][0], "kokoro");
+    assert.deepEqual(f.starts[0][2], [join(f.root, "scripts/kokoro/server.py")]);
+    assert.equal(f.starts[0][3].critical, false);
+    f.starts.length = 0;
+    await ensureKokoro(f.config, f.supervisor, { open: async () => true, kokoroReady: async () => true });
+    assert.equal(f.starts.length, 0); assert.equal(f.supervisor.controller.signal.aborted, false);
+  } finally { f.cleanup(); }
+});
+
+test("an optional speech worker exit leaves the app controller running", async () => {
+  const f = fixture(), controller = new AbortController(), messages = [];
+  const supervisor = new Supervisor(f.config, controller, message => messages.push(message));
+  try {
+    await supervisor.start("kokoro", process.execPath, ["-e", "process.exit(1)"], { critical: false });
+    await until(() => messages.some(message => message.includes("文字表示")));
+    assert.equal(controller.signal.aborted, false);
+  } finally { await supervisor.stopAll(); f.cleanup(); }
 });
 
 function processFixture() {

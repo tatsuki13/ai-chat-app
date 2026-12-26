@@ -291,6 +291,7 @@ npm run start:all
 - `app.log`：アプリ
 - `whisper.log`：Whisper
 - `voicevox.log`：VOICEVOX ENGINE
+- `kokoro.log`：準備済みの場合に起動する英語音声Kokoro（[初回準備・単独起動・試聴](docs/kokoro-english.md)）。端末の標準英語音声は不要です。
 - `postgres.log`：ランチャーが起動したPostgreSQL
 
 既存の `npm run dev`（アプリのみ）、`npm run dev:mic`（アプリ＋Whisper）、`npm run mic:local`（Whisperのみ）も従来どおり利用できます。`dev:all` と同時に重複起動しないでください。

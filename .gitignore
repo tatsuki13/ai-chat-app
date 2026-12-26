@@ -16,6 +16,8 @@ logs/preacp-evaluation/
 
 # Local engine installation and service logs
 .local-voicevox/
+.local-kokoro/
+__pycache__/
 .local-runtime/
 
 # Generated, pinned local RNNoise browser assets

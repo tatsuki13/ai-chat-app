@@ -1,4 +1,3 @@
-import { NativeEnglishSpeechPlayer } from "./native-speech";
 import { type Language } from "../i18n/language";
 export type SpeechPlaybackResult = {
   status: "completed" | "failed" | "cancelled";
@@ -13,7 +12,6 @@ export type SpeechTimingStage = "synthesis_requested" | "synthesis_received" | "
  * request, is the browser-observed start proxy. It is not a measurement of sound
  * arriving at the listener's ear. */
 export class RealtimeSpeechPlayer {
-  private english = new NativeEnglishSpeechPlayer();
   private audio: HTMLAudioElement | null = null;
   private controller: AbortController | null = null;
   private primeGeneration = 0;
@@ -23,8 +21,7 @@ export class RealtimeSpeechPlayer {
     return this.audio;
   }
 
-  prime(language: Language = "ja") {
-    if (language === "en") { this.english.prepare(); return; }
+  prime(_language: Language = "ja") {
     if (this.controller) return;
     try {
       const audio = this.output(), generation = ++this.primeGeneration;
@@ -37,7 +34,7 @@ export class RealtimeSpeechPlayer {
     } catch { /* play() reports output/autoplay failures with a retry action. */ }
   }
 
-  cancel() { this.primeGeneration++; this.controller?.abort(); this.english.cancel(); }
+  cancel() { this.primeGeneration++; this.controller?.abort(); }
 
   async close() {
     this.cancel();
@@ -50,7 +47,7 @@ export class RealtimeSpeechPlayer {
     onTiming?: (stage: SpeechTimingStage, at: string) => void;
   }): Promise<SpeechPlaybackResult> {
     this.cancel();
-    if (input.language === "en") return this.english.play(input);
+    const engine = input.language === "en" ? "kokoro" : "voicevox";
     const controller = new AbortController(); this.controller = controller;
     const audio = this.output(); audio.pause();
     let url: string | null = null, startedAt: string | null = null, timedOut = false;
@@ -75,7 +72,7 @@ export class RealtimeSpeechPlayer {
           const error = new Error(detail?.error || "読み上げ音声を取得できませんでした。");
           error.name = detail?.error_code || "speech_request_failed"; throw error;
         }
-        if (response.headers.get("X-Speech-Engine") !== "voicevox" || !response.headers.get("Content-Type")?.startsWith("audio/wav")) throw new Error("読み上げ音声の内容を確認できませんでした。");
+        if (response.headers.get("X-Speech-Engine") !== engine || !response.headers.get("Content-Type")?.startsWith("audio/wav")) throw new Error("読み上げ音声の内容を確認できませんでした。");
         const bytes = await response.arrayBuffer(); assertCurrent();
         if (!bytes.byteLength || bytes.byteLength > 3000000) throw new Error("読み上げ音声の形式を確認してください。");
         timing("synthesis_received");

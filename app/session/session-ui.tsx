@@ -67,7 +67,7 @@ export type RemoteMicRoleStatusLike = {
 
 export function SpeechCredit() {
   const ui = useLocalizedUi();
-  return ui(<p className="mt-4 text-[11px] text-stone-500">音声：日本語 VOICEVOX:四国めたん／英語 端末の標準音声</p>);
+  return ui(<p className="mt-4 text-[11px] text-stone-500">音声：日本語 VOICEVOX:四国めたん／英語 Kokoro</p>);
 }
 
 export function SessionShell(props: {

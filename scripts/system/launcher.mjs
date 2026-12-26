@@ -10,6 +10,7 @@ import { resolveDatabaseConfig } from "../../lib/db-config.ts";
 
 const require = createRequire(import.meta.url);
 export const VOICEVOX_ORIGIN = "http://127.0.0.1:50021";
+export const KOKORO_ORIGIN = "http://127.0.0.1:8179";
 
 export function parseOptions(args, env = process.env) {
   const [mode = "dev", ...nextArgs] = args;
@@ -116,6 +117,13 @@ export async function voicevoxReady(origin, signal) {
   } catch { return false; }
 }
 
+export async function kokoroReady(origin, signal) {
+  try {
+    const health = await json(`${origin}/health`, signal);
+    return health?.status === "ok" && health.engine === "kokoro" && health.voice === "af_heart" && health.speed === 1 && health.device === "cpu" && health.offline === true;
+  } catch { return false; }
+}
+
 export async function databaseReady(database) {
   const client = new pg.Client({ connectionString: database.connectionString, connectionTimeoutMillis: 3000, query_timeout: 3000 });
   try { await client.connect(); await client.query("SELECT 1"); }
@@ -141,7 +149,7 @@ export class Supervisor {
     this.config = config; this.controller = controller; this.log = log; this.children = []; this.stopping = false;
     mkdirSync(config.logDir, { recursive: true });
   }
-  async start(name, command, args, { cwd = this.config.root, stopSignal = "SIGTERM", tree = true, graceMs = 5000, env = this.config.env } = {}) {
+  async start(name, command, args, { cwd = this.config.root, stopSignal = "SIGTERM", tree = true, graceMs = 5000, env = this.config.env, critical = true } = {}) {
     this.controller.signal.throwIfAborted();
     const logPath = join(this.config.logDir, `${name}.log`);
     const output = createWriteStream(logPath, { flags: "a" });
@@ -152,11 +160,14 @@ export class Supervisor {
     const entry = { name, child, group, stopSignal, graceMs, output };
     this.children.push(entry);
     child.once("exit", () => {
-      if (!this.stopping) this.controller.abort(new Error(`${name}が終了しました。${logPath} を確認してください。`));
+      if (!this.stopping) {
+        if (critical) this.controller.abort(new Error(`${name}が終了しました。${logPath} を確認してください。`));
+        else this.log(`[system] ${name}が終了しました。文字表示で続行します（ログ: ${logPath}）`);
+      }
     });
     child.once("close", () => output.end());
     child.once("error", () => {
-      if (!this.stopping) this.controller.abort(new Error(`${name}を起動できません。実行ファイルとログを確認してください。`));
+      if (!this.stopping && critical) this.controller.abort(new Error(`${name}を起動できません。実行ファイルとログを確認してください。`));
     });
     await new Promise((resolvePromise, reject) => { child.once("spawn", resolvePromise); child.once("error", reject); });
     this.log(`[system] ${name}を起動しました（ログ: ${logPath}）`);
@@ -233,6 +244,23 @@ export async function ensureHttpService(spec, supervisor, { open = portOpen } = 
   await waitReady(spec.name, () => spec.ready(spec.origin, signal), signal, supervisor.config.startupTimeoutMs);
 }
 
+export async function ensureKokoro(config, supervisor, operations = {}) {
+  const python = join(config.root, ".local-kokoro/venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+  // Setup is explicit. A normal launch never downloads models or packages.
+  try {
+    await ensureHttpService({
+      name: "kokoro", origin: KOKORO_ORIGIN, ready: operations.kokoroReady || kokoroReady,
+      launch: () => {
+        if (!existsSync(python) || !existsSync(join(config.root, ".local-kokoro/installation.json"))) throw new Error("Kokoroが未準備です。npm run speech:english:setup を実行してください。");
+        return { command: python, args: [join(config.root, "scripts/kokoro/server.py")], options: { critical: false } };
+      },
+    }, supervisor, { open: operations.open || portOpen });
+  } catch (error) {
+    supervisor.controller.signal.throwIfAborted();
+    supervisor.log(`[system] 英語音声を起動できません。文字表示で続行します。npm run speech:english:setup / npm run speech:english を確認してください。`);
+  }
+}
+
 export async function runSystem(config, controller = new AbortController(), log = console.log, operations = {}) {
   const supervisor = new Supervisor(config, controller, log);
   const open = operations.open || portOpen;
@@ -252,6 +280,7 @@ export async function runSystem(config, controller = new AbortController(), log 
         return { command: binary, args: ["--host", new URL(config.voicevoxOrigin).hostname, "--port", new URL(config.voicevoxOrigin).port], options: { cwd: dirname(binary) } };
       },
     }, supervisor, { open });
+    await ensureKokoro(config, supervisor, operations);
     controller.signal.throwIfAborted();
     await supervisor.start("app", config.appCommand, config.appArgs);
     const origin = `http://${appHost.includes(":") ? `[${appHost}]` : appHost}:${config.port}`;

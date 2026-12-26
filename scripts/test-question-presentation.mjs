@@ -43,7 +43,7 @@ test('voice disabled shows final text immediately and never starts synthesis or 
  const f=fixture({enabled:false});await f.g.runNextQuestionAction();
  assert.equal(f.prompts.at(-1).body,'確定した質問ですか？');assert.equal(f.spoken.length,0);assert.equal(f.actions.length,0);assert.equal(f.timings[0].at,0);
 });
-for(const failure of ['voicevox_unavailable','NotSupportedError','autoplay_blocked'])test(`failure ${failure} shows final question and retries that identity without generation`,async()=>{
+for(const failure of ['voicevox_unavailable','kokoro_unavailable','kokoro_busy','NotSupportedError','autoplay_blocked'])test(`failure ${failure} shows final question and retries that identity without generation`,async()=>{
  const f=fixture({failure});let generates=0;const gen=f.g.generateNextQuestionNow;f.g.generateNextQuestionNow=async()=>{generates++;return gen();};
  await f.g.runNextQuestionAction();await tick();f.start();await tick();
  assert.equal(f.prompts.at(-1).tone,'question');assert.equal(f.prompts.at(-1).body,'確定した質問ですか？');assert.ok(f.notices.at(-1));assert.ok(f.g.retryableSpokenContent);
@@ -120,5 +120,5 @@ test('a language switch during generation keeps the accepted language for final 
 });
 test('speech logging reports the engine actually selected for the question language',async()=>{
  const f=fixture();f.g.getLanguage=()=> 'en';f.g.generateNextQuestionNow=async()=>({requestId:'q-en',language:'en',suggestion:{question:'What is important to you?',transition_phrase:''}});
- const logged=[];f.g.logAiSpeechPlayback=async input=>logged.push(input);await f.g.runNextQuestionAction();await tick();f.start();await tick();assert.equal(logged.length,1);assert.equal(logged[0].speechEngine,'browser_native');
+ const logged=[];f.g.logAiSpeechPlayback=async input=>logged.push(input);await f.g.runNextQuestionAction();await tick();f.start();await tick();assert.equal(logged.length,1);assert.equal(logged[0].speechEngine,'kokoro');
 });

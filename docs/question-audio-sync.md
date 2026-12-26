@@ -85,4 +85,4 @@ Gemma専用モードで起動した状態で、そのモデル設定が登録さ
 モデル混用防止、互換性の事前表示、APIのエラー分類、復旧案内、および質問生成・音声・対話制御の関連テストは計241件成功し、TypeScript検査も成功しました。互換性専用テストは `node --test scripts/test-session-llm-compatibility.mjs` です。
 
 
-英語モードを追加した後の質問と言語・音声の対応は [日本語 / English の切り替え](session-language.md) を参照してください。日本語はVOICEVOXの `playing`、英語は端末内の標準音声の `start` を開始の代理イベントとして使用します。
+英語モードを追加した後の質問と言語・音声の対応は [日本語 / English の切り替え](session-language.md) を参照してください。日本語はVOICEVOX、英語はローカルKokoroで音声を生成し、いずれも音声要素の `playing` を開始の代理イベントとして使用します。

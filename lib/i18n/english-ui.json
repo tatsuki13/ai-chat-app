@@ -688,5 +688,10 @@
   "JSONが不正です。": "Invalid JSON.",
   "非言語データを保存・取得できません。ローカルDBとマイグレーションを確認してください。": "Could not save or retrieve nonverbal data. Check the local database and migrations.",
   "表示言語": "Display language",
-  "生活の希望、介護や医療への考え、家族に伝えておきたいことを、無理のない範囲で話し合います。": "We will discuss your hopes for daily life, your thoughts on caregiving and healthcare, and what you would like your family to know, as much as you feel comfortable sharing."
+  "生活の希望、介護や医療への考え、家族に伝えておきたいことを、無理のない範囲で話し合います。": "We will discuss your hopes for daily life, your thoughts on caregiving and healthcare, and what you would like your family to know, as much as you feel comfortable sharing.",
+  "音声：日本語 VOICEVOX:四国めたん／英語 Kokoro": "Speech: Japanese — VOICEVOX: Shikoku Metan / English — Kokoro",
+  "Kokoroが処理中です。少し待って再生ボタンを押してください。": "Kokoro is busy. Wait a moment, then press Play to try again.",
+  "Kokoroで英語音声を生成できませんでした。": "Kokoro could not generate English speech. You can continue using the question on screen or press Play to try again.",
+  "読み上げの言語を確認してください。": "Check the speech language.",
+  "Kokoroに接続できません。研究者に英語音声の起動を確認してください。画面の質問で対話を続けられます。": "The local English speech service is unavailable. You can continue using the question on screen. Ask the researcher to start Kokoro, then press Play to try again."
 }
