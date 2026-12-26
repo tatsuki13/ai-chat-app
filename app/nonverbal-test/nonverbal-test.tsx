@@ -1,4 +1,6 @@
 "use client";
+import { useLocalizedUi } from "./../session/localized-ui";
+
 import { useEffect, useRef, useState } from "react";
 import { NonverbalCapture, type CameraMetrics } from "../../lib/client/nonverbal/capture";
 import { SeatTracker } from "../../lib/nonverbal/tracking";
@@ -17,6 +19,7 @@ const number = (n: number | null | undefined, unit = "") => n == null ? "—" : 
 import type { NonverbalOperationalState } from "../../lib/client/nonverbal/session-status";
 import { watchCameraPage } from "../../lib/client/nonverbal/camera-page";
 export default function NonverbalTest({ authenticated: initial, boundSession, onAuthenticationChange, researcherView = false, onOperationalState }: { authenticated: boolean; researcherView?: boolean; onOperationalState?: (state: NonverbalOperationalState) => void; onAuthenticationChange?: (authenticated: boolean) => void; boundSession?: { id: string; dialogueStarted: boolean; ended: boolean } }) {
+  const ui = useLocalizedUi();
   const [authenticated, setAuthenticated] = useState(initial), [key, setKey] = useState("");
   useEffect(() => { onAuthenticationChange?.(authenticated); }, [authenticated, onAuthenticationChange]);
   const [status, setStatus] = useState("停止中"), [error, setError] = useState("");
@@ -146,7 +149,7 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
   }
   const compact = !researcherView && !!boundSession?.dialogueStarted && assigned;
   const Root = boundSession ? "section" : "main";
-  return <Root className={`nv-page ${boundSession && !researcherView ? "nv-embedded" : ""} ${compact ? "nv-compact" : ""}`}>
+  return ui(<Root className={`nv-page ${boundSession && !researcherView ? "nv-embedded" : ""} ${compact ? "nv-compact" : ""}`}>
     <header className="nv-header"><div><p className="nv-kicker">研究者向け · Phase 4</p><h1>カメラ・うなずき検出の確認</h1><p>座席固定で計測します。最初に左右と役割を設定してください。</p></div><span className={`nv-status ${running ? "active" : ""}`} role="status">{status}</span></header>
     <p className="nv-notice">映像・画像・ランドマークは保存しません。DB保存を開始した場合は角度と欠測理由だけをこのPCへ保存します。角度から同意・理解・心理状態を判定しません。</p>
     {!authenticated ? <form onSubmit={login} className="nv-card nv-login"><h2>研究者の確認</h2><label>研究者キー（ログイン用パスワード）<input type="password" autoComplete="current-password" value={key} onChange={e => setKey(e.target.value)} required /></label><button type="submit">確認画面を開く</button><p>この画面を起動した研究者が設定したログイン用パスワードを入力してください。</p></form> : <>
@@ -182,5 +185,5 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
     </>}
     {error && <p className="nv-error" role="alert">{error}</p>}
     <footer className="nv-small">カメラは停止、画面離脱、タブ非表示、接続エラー時に終了します。通常の対話画面とは独立しています。</footer>
-  </Root>;
+  </Root>);
 }

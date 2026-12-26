@@ -1,3 +1,5 @@
+import { languageOrJapanese, type Language } from "../i18n/language";
+import { topicPresentation } from "../i18n/dictionary";
 import { QUESTION_POLICY_VERSION, QuestionGenerationError } from "../ai/question-policy";
 import { randomUUID } from "crypto";
 import type { Prisma } from "@prisma/client";
@@ -20,7 +22,9 @@ export async function generateAiQuestionForTopic(input: {
   currentTopicId?: string | null;
   currentTopic?: string | null;
   currentTopicTitle?: string | null;
+  language?: Language;
 }) {
+  const language = languageOrJapanese(input.language);
   const timingStartedAt = Date.now();
   const requestedAt = new Date();
   const topic = resolveDiscussionTopic(
@@ -47,6 +51,7 @@ export async function generateAiQuestionForTopic(input: {
   if (requestState.status === "completed" && requestState.result) {
     return {
       ...requestState.result,
+      language: languageOrJapanese(requestState.result.language),
       requestId: input.requestId,
       request_status: "completed",
       idempotent_replay: true,
@@ -106,6 +111,7 @@ export async function generateAiQuestionForTopic(input: {
       currentTopic: input.currentTopic ?? topic.slot_name,
       currentTopicTitle: input.currentTopicTitle ?? topic.title,
       currentTopicQuestionCount: aiQuestionHistory.length,
+      language,
       aiQuestionHistory,
     }));
     const questionMs = Date.now() - questionStartedAt;
@@ -168,10 +174,11 @@ export async function generateAiQuestionForTopic(input: {
     }
     if (result.policy?.decision === "opening_question") {
       const response = {
+        language,
         requestId: input.requestId, request_status: "completed", in_progress: false,
         no_relevant_followup: false, decision_reason: "no_topic_utterances",
         question_policy: result.policy,
-        opening_question: { introduction: topic.introduction, question: topic.openingQuestion },
+        opening_question: topicPresentation(topic, language),
         suggestion: null, transition_proposal: null,
         processing: slotUpdate.processingState,
         topic_processing: slotUpdate.topicProcessingState ?? slotUpdate.processingState,
@@ -187,6 +194,7 @@ export async function generateAiQuestionForTopic(input: {
       const recommendationId = randomUUID();
 
       const response = {
+        language,
         requestId: input.requestId,
         request_status: "completed",
         processing: slotUpdate.processingState,
@@ -288,6 +296,7 @@ export async function generateAiQuestionForTopic(input: {
     });
 
     const response = {
+      language,
       requestId: input.requestId,
       request_status: "completed",
       processing: slotUpdate.processingState,

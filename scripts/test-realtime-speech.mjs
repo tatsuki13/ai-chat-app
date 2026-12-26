@@ -129,32 +129,36 @@ test("the speech route serves VOICEVOX WAV and rejects audio cancelled during ge
   assert.equal((await routeFixture({ cancelAfter: true }).module.POST(speechRequest())).status, 409);
 });
 
-async function withPlayer(run, { autoEnd = true, response = "valid" } = {}) {
-  const previousWindow = globalThis.window, previousFetch = globalThis.fetch;
-  const stats = { audibleStarts: 0, stops: 0, posted: null, closed: 0 };
-  class Context {
-    state = "running"; sampleRate = 24000; destination = {};
-    async resume() {} async close() { this.state = "closed"; stats.closed++; }
-    createBuffer() { return { silent: true }; }
-    async decodeAudioData() { return { duration: 0.1 }; }
-    createBufferSource() {
-      return { buffer: null, connect() {}, disconnect() {}, onended: null,
-        start() { if (!this.buffer?.silent) stats.audibleStarts++; if (autoEnd || this.buffer?.silent) queueMicrotask(() => this.onended?.()); },
-        stop() { stats.stops++; },
-      };
+async function withPlayer(run, { autoEnd = true, response = "valid", autoPlaying = true, playError = null } = {}) {
+  const previousAudio = globalThis.Audio, previousFetch = globalThis.fetch;
+  const stats = { audibleStarts: 0, stops: 0, posted: null, audio: null, stages: [] };
+  class Media extends EventTarget {
+    src = ""; preload = ""; active = false;
+    constructor() { super(); stats.audio = this; }
+    async play() {
+      if (this.src.startsWith('data:')) return;
+      if (playError) throw new DOMException('Playback rejected', playError);
+      this.active = true;
+      if (autoPlaying) queueMicrotask(() => {
+        if (!this.active) return;
+        stats.audibleStarts++; this.dispatchEvent(new Event('playing'));
+        if (autoEnd) { this.active = false; this.dispatchEvent(new Event('ended')); }
+      });
     }
+    pause() { if (this.active) stats.stops++; this.active = false; }
+    load() {} removeAttribute() { this.src = ''; }
   }
-  globalThis.window = { AudioContext: Context };
+  globalThis.Audio = Media;
   globalThis.fetch = async (url, init) => {
     stats.posted = JSON.parse(init.body);
-    if (response === "pending") return new Promise(() => {});
+    if (response === "pending") return new Promise(resolve => { stats.resolveFetch = resolve; });
     if (response === "error") return Response.json({ error: "生成に失敗しました。", error_code: "speech_failed" }, { status: 502 });
     return new Response(new Uint8Array(48), { headers: { "Content-Type": "audio/wav", ...(response === "valid" ? { "X-Speech-Engine": "voicevox" } : {}) } });
   };
   const { RealtimeSpeechPlayer } = tsLoader()("lib/client/realtime-speech.ts");
   const player = new RealtimeSpeechPlayer();
   try { await run(player, stats); }
-  finally { await player.close(); globalThis.fetch = previousFetch; if (previousWindow === undefined) delete globalThis.window; else globalThis.window = previousWindow; }
+  finally { await player.close(); globalThis.fetch = previousFetch; if (previousAudio === undefined) delete globalThis.Audio; else globalThis.Audio = previousAudio; }
 }
 const input = { sessionId: "s", playbackId: "p", text: "確定済みの質問ですか？", onStart() {} };
 test("the player plays VOICEVOX audio for the displayed text", async () => {
@@ -254,4 +258,35 @@ test("an old playback's cancel cannot unmute the microphones for a newer playbac
 test("expired playback automatically releases a stranded microphone pause", async () => {
   const f = speechStateFixture(); f.expire(); const state = await f.module.getAiSpeechState("s");
   assert.equal(state.active, false); assert.equal(f.events[0].type, "ai_speech_ended");
+});
+
+test('play() resolution is not start: only playing reveals and notifies, once across buffering', async()=>{
+ await withPlayer(async(player,stats)=>{
+  const starts=[],stages=[];
+  const run=player.play({...input,onStart:at=>starts.push(at),onTiming:stage=>stages.push(stage)});
+  await tick();assert.equal(starts.length,0);assert.deepEqual(stages,['synthesis_requested','synthesis_received','playback_requested']);
+  stats.audio.dispatchEvent(new Event('playing'));stats.audio.dispatchEvent(new Event('playing'));
+  assert.equal(starts.length,1);assert.equal(stages.at(-1),'playing');stats.audio.dispatchEvent(new Event('ended'));
+  assert.equal((await run).status,'completed');
+ },{autoPlaying:false});
+});
+for(const playError of ['NotAllowedError','NotSupportedError'])test(`play rejection reports recoverable ${playError}`,async()=>{
+ await withPlayer(async(player)=>{
+  const result=await player.play({...input,onStart:()=>assert.fail('failed playback cannot be observed as started')});
+  assert.equal(result.status,'failed');assert.equal(result.startedAt,null);
+  assert.equal(result.errorCode,playError==='NotAllowedError'?'autoplay_blocked':playError);
+ },{playError});
+});
+test('media error releases the player and does not report a false start',async()=>{
+ await withPlayer(async(player,stats)=>{
+  const run=player.play({...input,onStart:()=>assert.fail()});await tick();stats.audio.dispatchEvent(new Event('error'));
+  assert.equal((await run).status,'failed');assert.equal(stats.audio.src,'');
+ },{autoPlaying:false});
+});
+test('a response arriving after cancellation cannot play or publish start',async()=>{
+ await withPlayer(async(player,stats)=>{
+  const run=player.play({...input,onStart:()=>assert.fail()});player.cancel();assert.equal((await run).status,'cancelled');
+  stats.resolveFetch(new Response(new Uint8Array(48),{headers:{'Content-Type':'audio/wav','X-Speech-Engine':'voicevox'}}));
+  await tick();assert.equal(stats.audibleStarts,0);
+ },{response:'pending'});
 });

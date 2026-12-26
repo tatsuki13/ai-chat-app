@@ -1,0 +1,7 @@
+{
+  "No installed English voice is available in this browser. You can continue using the question on screen. Enable an English voice in your device’s speech settings, then press Play to try again.": "このブラウザではインストール済みの英語音声を利用できません。画面の質問で対話を続けられます。端末の読み上げ設定で英語音声を有効にしてから、再生ボタンで再試行してください。",
+  "Speech did not finish. Use the play button to try again.": "読み上げの終了を確認できませんでした。再生ボタンで再試行してください。",
+  "Speech did not start. Use the play button to try again.": "読み上げが始まりませんでした。再生ボタンで再試行してください。",
+  "Your browser blocked speech playback. Press the play button to try again.": "ブラウザが読み上げを停止しました。再生ボタンで再試行してください。",
+  "Speech could not be played. Use the play button to try again.": "音声を再生できませんでした。再生ボタンで再試行してください。"
+}

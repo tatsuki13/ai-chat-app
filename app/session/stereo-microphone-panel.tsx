@@ -1,4 +1,6 @@
 'use client';
+import { useLocalizedUi } from "./localized-ui";
+
 
 import { useEffect, useState } from 'react';
 import { listAudioInputs, requestInputPermission, type CaptureInfo } from '../../lib/client/stereo-mic/capture';
@@ -13,6 +15,7 @@ export function StereoMicrophonePanel(props: {
   meter: Record<'left' | 'right', number>; connecting?: boolean; onConnect: () => void;
   onPause: () => void; onResume: () => void; onRetry: () => void;
 }) {
+  const ui = useLocalizedUi();
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceError, setDeviceError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -31,7 +34,7 @@ export function StereoMicrophonePanel(props: {
     catch { setDeviceError('マイクの使用許可と接続を確認してください。'); }
     finally { setLoading(false); }
   }
-  return <aside className="space-y-3 rounded-md border border-emerald-200 bg-white p-3 text-[12px] font-bold text-stone-700" aria-label="外部ステレオマイク設定">
+  return ui(<aside className="space-y-3 rounded-md border border-emerald-200 bg-white p-3 text-[12px] font-bold text-stone-700" aria-label="外部ステレオマイク設定">
     <details className="group">
     <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-black text-emerald-800">
       <span>外部ステレオマイク</span>
@@ -40,7 +43,7 @@ export function StereoMicrophonePanel(props: {
     <div className="space-y-3 pt-3">
     <p>「対話を開始」を押すと、左右それぞれの文字起こしが始まります。読み上げ中は入力を止めます。</p>
     <label className="block">入力デバイス<select aria-label="ステレオ入力デバイス" className="mt-1 w-full rounded border p-2" value={props.deviceId} disabled={connectionLocked || loading} onChange={event => props.onDevice(event.target.value)}>
-      <option value="">OSの既定の入力</option>{devices.map((device, index) => <option key={device.deviceId || index} value={device.deviceId}>{device.label || `入力 ${index + 1}`}</option>)}
+      <option value="">OSの既定の入力</option>{devices.map((device, index) => <option data-preserve-language={Boolean(device.label)} key={device.deviceId || index} value={device.deviceId}>{device.label || `入力 ${index + 1}`}</option>)}
     </select></label>
     <div className="flex flex-wrap gap-2">
       <button type="button" disabled={connectionLocked || loading} onClick={() => void refresh()} className="rounded border px-3 py-2 disabled:opacity-40">マイク一覧を更新</button>
@@ -68,5 +71,5 @@ export function StereoMicrophonePanel(props: {
     <a href="/stereo-mic-test" target="_blank" rel="noreferrer" className="inline-block underline">原音・補正音を検証する</a>
     </div>
     </details>
-  </aside>;
+  </aside>);
 }

@@ -91,6 +91,7 @@ test("a stale topic response restores the saved topic without advancing or readi
   const old = sessionAt(0), saved = sessionAt(3);
   const restored = [], statuses = [];
   const g = {
+      getLanguage:()=>"ja",
     ApiRequestError, TranscriptDrainError: class extends Error {}, busyAction: null,
     session: old, sessionRef: { current: old }, currentTopic: DISCUSSION_TOPICS[0],
     currentTopicIndex: 0, nextTopic: DISCUSSION_TOPICS[1], primeRealtimeSpeech() {},
@@ -114,6 +115,7 @@ function startFixture({ sameParticipant = false, rejectCreate = false, micReady 
   const storage = new Map();
   const spoken = [], prompts = [], activated = [], started = [], createdCodes = [];
   const g = {
+      getLanguage:()=>"ja",
     console: { warn() {} }, DISCUSSION_TOPICS, getSessionTopicIndex, restoreSessionTimer,
     stereoInputRef: { current: null },
     MICROPHONE_MODE_STORAGE_KEY: "mic-mode", microphoneModeRef: { current: microphoneMode },
@@ -294,6 +296,8 @@ for (const failSave of [false, true]) {
   test(`topic transition ${failSave ? "keeps the current topic if saving fails" : "saves before moving and shows a readable completion status"}`, async () => {
     const calls = [];
     const g = {
+      getLanguage:()=>"ja",
+      cancelActiveAiSpeechPlayback: async () => {},
       console: { info() {} }, sessionRef: { current: { id: "s" } }, topicTransitionInFlightRef: { current: null },
       async withPersistedConversation(id, run) { calls.push("drain"); await run(); calls.push("release"); },
       startDepartedTopicSlotUpdate() { calls.push("classify"); },
@@ -321,6 +325,7 @@ test("a late voice result stays with the old participant and cannot repopulate t
   const saved = [], updates = [];
   const old = sessionAt(3);
   const g = {
+      getLanguage:()=>"ja",
     pcRecordingRef: { current: null },
     console: { info() {}, warn() {} }, sessionRef: { current: old }, sttEnabledRef: { current: true },
     getSessionTopicIndex, DISCUSSION_TOPICS,
@@ -344,6 +349,7 @@ test("a late manual save cannot add an old participant's utterance to the new lo
   const updates = [];
   const old = sessionAt(3);
   const g = {
+      getLanguage:()=>"ja",
     session: old, sessionRef: { current: old }, draft: "old participant text", speaker: "elder", completionState: "active",
     currentTopic: DISCUSSION_TOPICS[3], currentTopicIndex: 3,
     setDraft() {}, setStatusText() {}, setDeveloperSlotClassificationDebug() {},
@@ -371,6 +377,7 @@ for (const scenario of ["external-advance", "late-old-response", "transition-in-
     let poll, finish;
     const old = sessionAt(0), newer = sessionAt(1), restored = [], applied = [];
     const g = {
+      getLanguage:()=>"ja",
       session: old, sessionRef: { current: old }, sessionSyncInFlightRef: { current: false },
       topicTransitionInFlightRef: { current: null }, completionState: "active", requestedSessionId: old.id,
       REMOTE_MIC_SESSION_SYNC_MS: 1000, useEffect: run => run(),

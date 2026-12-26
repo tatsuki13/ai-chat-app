@@ -1,4 +1,6 @@
 "use client";
+import { useLocalizedUi } from "./localized-ui";
+
 import { useEffect, useState } from "react";
 import { DISCUSSION_TOPICS, getSubSlotDefinitions } from "../../lib/acp-mvp";
 import type { ResearcherSharedInformation } from "../../lib/server/researcher-shared-information";
@@ -16,6 +18,7 @@ function tags(item: Information) {
 }
 
 export function ResearcherInformationMonitor({ sessionId, active, owner }: { sessionId?: string; active: boolean; owner: Document }) {
+  const ui = useLocalizedUi();
   const [snapshot, setSnapshot] = useState<{ data: ResearcherSharedInformation; at: string } | null>(null);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState<string | null>(null);
@@ -27,13 +30,13 @@ export function ResearcherInformationMonitor({ sessionId, active, owner }: { ses
       onError(message, forbidden) { setError(message); if (forbidden) setSnapshot(null); },
     });
   }, [sessionId, active, owner]);
-  if (!sessionId) return <p>対話セッションを選択してください。</p>;
+  if (!sessionId) return ui(<p>対話セッションを選択してください。</p>);
   const data = snapshot?.data.sessionId === sessionId ? snapshot.data : null;
   const enabled = data?.enabled ? data as EnabledData : null;
   const current = enabled?.history.filter(item => item.current) ?? [];
   const chosen = enabled?.history.find(item => item.id === selected);
   const chain = chosen ? enabled?.history.filter(item => item.informationId === chosen.informationId) ?? [] : [];
-  return <section aria-label="テーマ別情報" className="space-y-4">
+  return ui(<section aria-label="テーマ別情報" className="space-y-4">
     <div className="rounded-lg border border-stone-300 bg-white p-4 text-sm">
       <h2 className="text-lg font-bold">共有情報の登録・処理状況</h2>
       <p>背景分析：<strong>{data ? states[data.state] ?? data.state : "未取得"}</strong>{enabled?.reanalysing ? " ／ 原文変更または再分析中（旧結果は参考情報）" : ""}</p>
@@ -48,7 +51,7 @@ export function ResearcherInformationMonitor({ sessionId, active, owner }: { ses
     </div>
     {data && !data.enabled && <p>共有分析が無効のため表示できません</p>}
     {enabled && <>
-      {enabled.pendingCount > 0 && <details className="rounded border p-3 text-sm"><summary>分析待ちの発話：{enabled.pendingCount}件</summary>{enabled.pendingUtterances.map(source => <p key={source.id} className="mt-2 whitespace-pre-wrap">{person(source.original_speaker ?? source.speaker)}［{source.id}］：{source.text}</p>)}</details>}
+      {enabled.pendingCount > 0 && <details className="rounded border p-3 text-sm"><summary>分析待ちの発話：{enabled.pendingCount}件</summary>{enabled.pendingUtterances.map(source => <p key={source.id} className="mt-2 whitespace-pre-wrap">{person(source.original_speaker ?? source.speaker)}［{source.id}］：<span data-preserve-language>{source.text}</span></p>)}</details>}
       <div className="grid gap-3 md:grid-cols-2">
         {DISCUSSION_TOPICS.map(topic => {
           const items = current.filter(item => item.slotAssignments.some(slot => slot.mainSlotId === topic.id));
@@ -57,7 +60,7 @@ export function ResearcherInformationMonitor({ sessionId, active, owner }: { ses
             {items.length === 0 && <p className="mt-2 text-sm">登録情報なし{enabled.pendingCount > 0 ? " ／ 分析待ちの発話あり" : ""}</p>}
             {items.map(item => <button key={item.id} type="button" onClick={() => setSelected(item.id)} aria-pressed={selected === item.id} className="mt-2 block w-full rounded border border-slate-300 p-2 text-left text-sm hover:bg-slate-50">
               <span className="block text-xs text-slate-600">{item.slotAssignments.filter(slot => slot.mainSlotId === topic.id).map(slot => slots.find(def => def.mainSlotId === slot.mainSlotId && def.id === slot.subSlotId)?.label ?? slot.subSlotId).join("・")} ／ {relations[item.relationType]}</span>
-              <span className="block line-clamp-2">{item.content}</span><span className="block break-all text-xs">情報ID：{item.informationId}</span>
+              <span className="block line-clamp-2"><span data-preserve-language>{item.content}</span></span><span className="block break-all text-xs">情報ID：{item.informationId}</span>
             </button>)}
           </section>;
         })}
@@ -66,27 +69,27 @@ export function ResearcherInformationMonitor({ sessionId, active, owner }: { ses
       {chosen && <section aria-label="情報の詳細" className="rounded-lg border border-slate-400 bg-white p-4">
         <h2 className="text-lg font-bold">情報の詳細と変更履歴</h2>
         <p className="break-all text-xs">情報ID：{chosen.informationId}</p>
-        <p className="my-2 whitespace-pre-wrap font-bold">{chosen.content}</p>
+        <p className="my-2 whitespace-pre-wrap font-bold"><span data-preserve-language>{chosen.content}</span></p>
         <p>情報の対象者：{person(chosen.subjectSpeaker)}</p>
         <div className="my-2 flex flex-wrap gap-1">{tags(chosen).map(tag => <span key={tag} className="rounded bg-slate-100 px-2 py-1 text-xs">{tag}</span>)}</div>
         <p className="text-sm">保存済みの版間参照に沿って表示します。分類・変更理由は保存されていません。</p>
         {chain.map(item => <article key={item.id} className="mt-4 space-y-2 border-t pt-3 text-sm">
           <h3 className="font-bold">情報の第{item.revision}版 ／ {relations[item.relationType] ?? item.relationType} ／ {item.current ? "現在利用可能" : "過去版・参考情報"}{item.sourceStale ? "（原文変更または再分析により現行利用不可）" : ""}</h3>
-          <p className="whitespace-pre-wrap">{item.content}</p><p>情報の対象者：{person(item.subjectSpeaker)}</p>
+          <p className="whitespace-pre-wrap"><span data-preserve-language>{item.content}</span></p><p>情報の対象者：{person(item.subjectSpeaker)}</p>
           <p>{tags(item).join("、")}</p>
           <p>分析第{item.sourceRevision}版 ／ 登録：{time(item.createdAt)}</p>
           <p className="break-all">版ID：{item.id} ／ 前の版：{item.previousRevisionId ? <button type="button" className="underline" onClick={() => setSelected(item.previousRevisionId)}>{item.previousRevisionId}</button> : "なし"}</p>
           {item.evidencePairs.map((pair, index) => <div key={index} className="rounded bg-stone-50 p-3">
             <h4 className="font-bold">根拠と前後の会話（保存時の原文） #{index + 1}</h4>
             {pair.dialogue.map(source => <div key={source.id} className={`mt-2 whitespace-pre-wrap border-l-4 pl-2 ${pair.evidenceUtteranceIds.includes(source.id) ? "border-blue-600" : "border-stone-300"}`}>
-              <p className="text-xs">{pair.evidenceUtteranceIds.includes(source.id) ? "根拠発話" : pair.contextUtteranceIds.includes(source.id) ? "対応する文脈" : "前後の会話"} ／ 話者：{person(source.speaker)} ／ {source.id}</p><p>{source.text}</p>
+              <p className="text-xs">{pair.evidenceUtteranceIds.includes(source.id) ? "根拠発話" : pair.contextUtteranceIds.includes(source.id) ? "対応する文脈" : "前後の会話"} ／ 話者：{person(source.speaker)} ／ {source.id}</p><p><span data-preserve-language>{source.text}</span></p>
             </div>)}
           </div>)}
         </article>)}
       </section>}
       <details className="rounded border p-3 text-sm"><summary>保存済み履歴（参考情報を含む）：{enabled.history.length}件</summary>
-        {enabled.history.map(item => <button key={item.id} type="button" onClick={() => setSelected(item.id)} className="mt-2 block w-full border-t py-2 text-left">{item.current ? "現在利用可能" : "過去版・参考情報"} ／ {relations[item.relationType]} ／ 情報第{item.revision}版：{item.content}</button>)}
+        {enabled.history.map(item => <button key={item.id} type="button" onClick={() => setSelected(item.id)} className="mt-2 block w-full border-t py-2 text-left">{item.current ? "現在利用可能" : "過去版・参考情報"} ／ {relations[item.relationType]} ／ 情報第{item.revision}版：<span data-preserve-language>{item.content}</span></button>)}
       </details>
     </>}
-  </section>;
+  </section>);
 }

@@ -1,3 +1,5 @@
+import { isLanguage } from "../../../../lib/i18n/language";
+import { SESSION_LLM_PROFILE_MISMATCH, SESSION_LLM_PROFILE_RECOVERY } from "../../../../lib/session-llm-compatibility";
 import { withLlmTrace } from "../../../../lib/ai/provider";
 import { after, NextResponse } from "next/server";
 import { generateAiQuestionForTopic } from "../../../../lib/server/ai-question";
@@ -9,6 +11,7 @@ export const runtime = "nodejs";
 export async function POST(request: Request) {
   try {
     const body = await request.json();
+    if (body.language !== undefined && !isLanguage(body.language)) return NextResponse.json({ error: "Invalid language", error_code: "invalid_language" }, { status: 400 });
     const requestId = requiredString(body.request_id ?? body.requestId);
     const sessionId = requiredString(body.session_id ?? body.sessionId);
 
@@ -22,6 +25,7 @@ export async function POST(request: Request) {
     const result = await generateAiQuestionForTopic({
       requestId,
       sessionId,
+      language: body.language ?? "ja",
       currentTopicId: optionalString(
         body.current_topic_id ?? body.currentTopicId,
       ),
@@ -97,6 +101,11 @@ function classifyAiQuestionError(error: unknown) {
     code,
     message,
   };
+
+  if (code === SESSION_LLM_PROFILE_MISMATCH || message.startsWith("LLM session profile mismatch.")) {
+    return { status: 409, category: SESSION_LLM_PROFILE_MISMATCH,
+      stage: "session_profile", userMessage: SESSION_LLM_PROFILE_RECOVERY, log };
+  }
 
   if (
     message.includes("slot_processing_in_progress") ||

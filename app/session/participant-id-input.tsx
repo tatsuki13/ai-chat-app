@@ -1,3 +1,5 @@
+"use client";
+import { useLocalizedUi } from "./localized-ui";
 import { useEffect, useId, useState, type KeyboardEvent, type Ref } from "react";
 
 type ParticipantIdSuggestion = {
@@ -14,6 +16,7 @@ export function ParticipantIdInput(props: {
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
   onSelect: (suggestion: ParticipantIdSuggestion) => void;
 }) {
+  const ui = useLocalizedUi();
   const listId = useId();
   const [searchOpen, setSearchOpen] = useState(false);
   const [result, setResult] = useState<{
@@ -99,7 +102,7 @@ export function ParticipantIdInput(props: {
     props.onKeyDown(event);
   }
 
-  return (
+  return ui((
     <div className="relative w-[180px] max-w-full">
       <input
         ref={props.inputRef}
@@ -140,11 +143,11 @@ export function ParticipantIdInput(props: {
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => selectSuggestion(suggestion)}
             >
-              {suggestion.participantCode}
+              <span data-preserve-language>{suggestion.participantCode}</span>
             </li>
           ))}
         </ul>
       )}
     </div>
-  );
+  ));
 }

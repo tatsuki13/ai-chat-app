@@ -1,5 +1,5 @@
 import type { SessionSignal } from "./session-signals";
-type ScreenState = { sessionId: string | null; active: boolean; topicId: string; topicIndex: number; openingQuestion: string; prompt: { tone: string; body: string } | null };
+type ScreenState = { sessionId: string | null; active: boolean; topicId: string; topicIndex: number; openingQuestion: string; prompt: { tone: string; body: string; questionId?: string } | null };
 /** Observe committed screen state on the next animation frame. Text is used only
  * for in-memory deduplication; published records contain IDs and times only. */
 export class ScreenPresentationRecorder {
@@ -14,14 +14,14 @@ export class ScreenPresentationRecorder {
     if (!state.active || !state.sessionId) { this.themeKey = ""; this.questionKey = ""; return () => {}; }
     const themeKey = JSON.stringify([state.sessionId, state.topicId, state.topicIndex]);
     const question = state.prompt && (state.prompt.tone === "question" || state.prompt.tone === "switch" && state.prompt.body === state.openingQuestion) ? state.prompt.body.trim() : "";
-    const questionKey = question ? JSON.stringify([themeKey, question]) : "";
+    const questionKey = question ? JSON.stringify([themeKey, state.prompt?.questionId ?? null, question]) : "";
     if (!questionKey) this.questionKey = "";
     if (this.themeKey !== themeKey || questionKey && this.questionKey !== questionKey) {
       this.cancelPending = this.schedule(() => {
         if (generation !== this.generation) return;
         this.cancelPending = null;
         const capturedAt = this.now();
-        const emit = (eventType: "theme_display" | "question_display") => this.publish({ sessionId: state.sessionId!, capturedAt, event: { eventType, role: null, tEndMs: null, timeMethod: "screen_render", status: "observed", topicId: state.topicId, topicIndex: state.topicIndex, playbackId: null, promptEventId: null, utteranceId: null } });
+        const emit = (eventType: "theme_display" | "question_display") => this.publish({ sessionId: state.sessionId!, capturedAt, event: { eventType, role: null, tEndMs: null, timeMethod: "screen_render", status: "observed", topicId: state.topicId, topicIndex: state.topicIndex, playbackId: null, promptEventId: eventType === "question_display" ? state.prompt?.questionId ?? null : null, utteranceId: null } });
         if (this.themeKey !== themeKey) { this.themeKey = themeKey; emit("theme_display"); }
         if (questionKey && this.questionKey !== questionKey) { this.questionKey = questionKey; emit("question_display"); }
       });

@@ -1,4 +1,6 @@
 "use client";
+import { useLocalizedUi } from "./localized-ui";
+
 
 import {
   FormEvent,
@@ -11,6 +13,10 @@ import {
   useState,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { flushSync } from "react-dom";
+import { LanguageProvider, LanguageSwitcher, useLanguage } from "./language-context";
+import { languageOrJapanese, type Language } from "../../lib/i18n/language";
+import { topicPresentation } from "../../lib/i18n/dictionary";
 import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 import { preparePcAudioForWhisper } from "../../lib/client/pc-transcription";
 import { RealtimeSpeechPlayer } from "../../lib/client/realtime-speech";
@@ -90,6 +96,8 @@ type ActivePlaybackControl = {
   revision: number | null;
 };
 type SpokenContentRequest = {
+  language?: Language;
+  questionId?: string;
   contentType: "topic" | "question";
   topicId: string | null;
   text: string;
@@ -184,6 +192,7 @@ type FixedRemoteMicActiveState = {
 };
 type SessionInfo = {
   id: string;
+  ai_compatibility?: { compatible: boolean; message: string | null };
   participant_code: string | null;
   condition: string | null;
   started_at: string;
@@ -336,6 +345,7 @@ type ReplaySessionResponse = {
 };
 
 type AiQuestionResponse = {
+  language?: Language;
   requestId?: string;
   request_status?: "processing" | "completed" | "failed";
   question_policy?: QuestionPolicyMetadata;
@@ -424,35 +434,41 @@ let autoSessionStartPromise: Promise<SessionInfo> | null = null;
 
 function createOpeningPrompt(
   topic: (typeof DISCUSSION_TOPICS)[number] = DISCUSSION_TOPICS[0],
+  contentLanguage?: Language,
 ): PromptPanelState {
   return {
     title: "最初の話題提供",
-    topicIntroduction: topic.introduction,
-    body: topic.openingQuestion,
+    topicIntroduction: contentLanguage ? topicPresentation(topic, contentLanguage).introduction : topic.introduction,
+    body: contentLanguage ? topicPresentation(topic, contentLanguage).question : topic.openingQuestion,
+    ...(contentLanguage ? { contentLanguage } : {}),
     tone: "switch",
   };
 }
 
 function createTopicTransitionPrompt(
   topic: (typeof DISCUSSION_TOPICS)[number],
+  contentLanguage?: Language,
 ): PromptPanelState {
   return {
     title: "次の話題へ",
-    topicIntroduction: topic.introduction,
-    body: topic.openingQuestion,
+    topicIntroduction: contentLanguage ? topicPresentation(topic, contentLanguage).introduction : topic.introduction,
+    body: contentLanguage ? topicPresentation(topic, contentLanguage).question : topic.openingQuestion,
+    ...(contentLanguage ? { contentLanguage } : {}),
     tone: "switch",
   };
 }
 
 export default function SessionPage() {
   return (
-    <Suspense fallback={<SessionPageLoading />}>
+    <LanguageProvider><LanguageSwitcher /><Suspense fallback={<SessionPageLoading />}>
       <SessionPageClient />
-    </Suspense>
+    </Suspense></LanguageProvider>
   );
 }
 
 function SessionPageClient() {
+  const ui = useLocalizedUi();
+  const { language, t, getLanguage } = useLanguage();
   const router = useRouter();
   const searchParams = useSearchParams();
   const requestedSessionId = searchParams.get("sessionId")?.trim() ?? "";
@@ -552,6 +568,11 @@ function SessionPageClient() {
   const [aiProcessingStatus, setAiProcessingStatus] = useState("idle");
   const [activePlaybackControl, setActivePlaybackControl] =
     useState<ActivePlaybackControl | null>(null);
+  const [questionReadAloud, setQuestionReadAloud] = useState(true);
+  const [speechNotice, setSpeechNotice] = useState("");
+  const questionGenerationRef = useRef(0);
+  const questionRequestContextRef = useRef<{ sessionId: string; topicId: string; requestId: string; controller: AbortController } | null>(null);
+  const questionPresentationRef = useRef<{ sessionId: string; topicId: string; questionId: string; prompt: PromptPanelState } | null>(null);
   const [retryableSpokenContent, setRetryableSpokenContent] =
     useState<SpokenContentRequest | null>(null);
   const [retryingSpeech, setRetryingSpeech] = useState(false);
@@ -587,6 +608,7 @@ function SessionPageClient() {
     sessionId: string;
     playbackId: string;
     contentType: "topic" | "question";
+    topicId: string | null;
   } | null>(null);
   const activePlaybackControlRef = useRef<ActivePlaybackControl | null>(null);
   const pendingSpokenContentRef = useRef<SpokenContentRequest | null>(null);
@@ -617,13 +639,27 @@ function SessionPageClient() {
     0,
     displayedUtteranceTotal - visibleUtterances.length,
   );
+  const currentTopicRef = useRef(currentTopic.id);
+  currentTopicRef.current = currentTopic.id;
+  const visiblePromptPanel = promptPanel?.questionId && (promptPanel.sessionId !== session?.id || promptPanel.topicId !== currentTopic.id) ? null : promptPanel;
   const isLastTopic = currentTopicIndex >= DISCUSSION_TOPICS.length - 1;
   const speechPhase = activePlaybackControl?.phase ?? "idle";
   const aiSpeechActive = speechPhase !== "idle";
   const blocksConversationTimer = isConversationBlockingBusyAction(busyAction) || (microphoneMode === "stereo" && (stereoPaused || stereoBusy || Boolean(stereoError) || !stereoInfo));
   const screenPresentations = useRef<ScreenPresentationRecorder | null>(null);
   if (!screenPresentations.current) screenPresentations.current = new ScreenPresentationRecorder(publishNonverbalSignal, callback => { const request = requestAnimationFrame(callback); return () => cancelAnimationFrame(request); }, () => performance.now());
-  useEffect(() => screenPresentations.current!.update({ sessionId: session?.id ?? null, active: dialogueStarted && !session?.ended_at, topicId: currentTopic.id, topicIndex: currentTopicIndex, openingQuestion: currentTopic.openingQuestion, prompt: promptPanel }), [session?.id, dialogueStarted, session?.ended_at, currentTopic.id, currentTopicIndex, currentTopic.openingQuestion, promptPanel?.tone, promptPanel?.body]);
+  useLayoutEffect(() => {
+    if (promptPanel?.questionId && promptPanel.tone === "question") {
+      console.info("[question timing]", { questionId: promptPanel.questionId, stage: "screen_commit", at: new Date().toISOString(), monotonicMs: performance.now() });
+    }
+  }, [promptPanel?.questionId, promptPanel?.tone, promptPanel?.body]);
+  useLayoutEffect(() => {
+    const owners = [questionRequestContextRef.current, questionPresentationRef.current, aiSpeechPlaybackRef.current];
+    if (owners.some(owner => owner && (owner.sessionId !== session?.id || owner.topicId !== currentTopic.id))) {
+      void cancelActiveAiSpeechPlayback();
+    }
+  }, [session?.id, currentTopic.id]);
+  useEffect(() => screenPresentations.current!.update({ sessionId: session?.id ?? null, active: dialogueStarted && !session?.ended_at, topicId: currentTopic.id, topicIndex: currentTopicIndex, openingQuestion: topicPresentation(currentTopic, visiblePromptPanel?.contentLanguage ?? "ja").question, prompt: visiblePromptPanel }), [session?.id, dialogueStarted, session?.ended_at, currentTopic.id, currentTopicIndex, currentTopic.openingQuestion, promptPanel?.tone, promptPanel?.body, promptPanel?.questionId]);
   useEffect(() => {
     if (!session?.id || !dialogueStarted || session.ended_at) return;
     // PC push-to-talk and phone capture cannot be inferred from UI connection
@@ -1811,7 +1847,7 @@ function SessionPageClient() {
   async function handleDeleteUtterance(utteranceId: string) {
     if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
     const actionSessionId = sessionRef.current?.id;
-    const confirmed = window.confirm("この発話を削除しますか？");
+    const confirmed = window.confirm(t("この発話を削除しますか？"));
     if (!confirmed) return;
 
     setStatusText("保存中");
@@ -2120,9 +2156,36 @@ function SessionPageClient() {
     });
   }
 
+  function revealQuestion(questionId: string | undefined, failure?: string) {
+    const presentation = questionPresentationRef.current;
+    if (!questionId || presentation?.questionId !== questionId || presentation.sessionId !== sessionRef.current?.id || presentation.topicId !== currentTopicRef.current) return;
+    clearPromptRestoreTimeout();
+    flushSync(() => {
+      setPromptPanel(presentation.prompt);
+      setSpeechNotice(failure ?? "");
+    });
+    setStatusText(failure ? "質問を表示しました（音声を再生できませんでした）" : "AI質問に沿ってお話しください");
+  }
+
+  function presentGeneratedQuestion(questionId: string, text: string, topicId: string, title: string, questionLanguage: Language = "ja") {
+    const sessionId = sessionRef.current?.id;
+    if (!sessionId) return;
+    if (!text.trim()) throw new Error("next_question_unavailable");
+    // This immutable final text is shared by display, first playback and retries.
+    const prompt: PromptPanelState = { title, body: text.trim(), tone: "question", questionId, sessionId, topicId, contentLanguage: questionLanguage };
+    questionPresentationRef.current = { sessionId, topicId, questionId, prompt };
+    console.info("[question timing]", { questionId, stage: "generation_complete", at: new Date().toISOString(), monotonicMs: performance.now() });
+    setSpeechNotice("");
+    if (!questionReadAloud) { revealQuestion(questionId); return; }
+    setPromptPanel({ title: "AI質問", body: "", tone: "status" });
+    setStatusText("");
+    void playSpokenContent({ contentType: "question", topicId, questionId, language: questionLanguage, text: prompt.body, preparedAudioUsed: false });
+  }
+
   async function playSpokenContent(input: SpokenContentRequest) {
     const currentSession = sessionRef.current;
     const text = input.text.trim();
+    if (input.questionId && (questionPresentationRef.current?.questionId !== input.questionId || questionPresentationRef.current.sessionId !== currentSession?.id)) return;
     if (!currentSession || !text) {
       return;
     }
@@ -2147,6 +2210,7 @@ function SessionPageClient() {
       sessionId: currentSession.id,
       playbackId,
       contentType: input.contentType,
+      topicId: input.topicId,
     };
     setRetryableSpokenContent(null);
     setPlaybackControlValue({
@@ -2192,6 +2256,7 @@ function SessionPageClient() {
           suppressed.roles,
           suppressed.reason,
         );
+        if (input.questionId) revealQuestion(input.questionId, "マイクの一時停止を確認できず、音声を再生できませんでした。マイクの状態を確認して再試行してください。");
         setPlaybackPhase(playbackId, "error");
         return;
       }
@@ -2202,9 +2267,15 @@ function SessionPageClient() {
         return;
       }
       const speechResult = await getSpeechPlayer().play({
-        sessionId: currentSession.id, playbackId, text,
-        onStart: (startedAt) => { playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision);
-          publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: performance.now(), event: { eventType: "ai_audio_start", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_start_proxy", status: "observed", topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: null, utteranceId: null } });
+        sessionId: currentSession.id, playbackId, questionId: input.questionId, language: input.language, text,
+        onTiming: (stage, at) => console.info("[question timing]", { questionId: input.questionId ?? null, playbackId, stage, at, monotonicMs: performance.now() }),
+        onStart: (startedAt) => {
+          if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
+          if (input.questionId && (questionPresentationRef.current?.questionId !== input.questionId || currentTopicRef.current !== input.topicId)) return;
+          const audioStartedAt = performance.now();
+          if (input.questionId) revealQuestion(input.questionId);
+          playbackStartedAt = startedAt; setPlaybackPhase(playbackId, "playing", prepareRevision);
+          publishNonverbalSignal({ sessionId: currentSession.id, capturedAt: audioStartedAt, event: { eventType: "ai_audio_start", presentationKind: input.contentType === "topic" ? "theme" : "question", role: null, tEndMs: null, timeMethod: "audio_start_proxy", status: "observed", topicId: input.topicId || null, topicIndex: null, playbackId, promptEventId: input.questionId ?? null, utteranceId: null } });
         },
       });
       if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
@@ -2214,12 +2285,14 @@ function SessionPageClient() {
       playbackStatus = speechResult.status;
       playbackErrorCode = speechResult.errorCode;
       if (speechResult.status === "failed") {
-        showTemporaryErrorPrompt({ title: "読み上げに失敗しました", body: speechResult.errorMessage || "もう一度読み上げてください。", tone: "error" });
+        if (input.questionId) revealQuestion(input.questionId, speechResult.errorMessage || "音声を再生できませんでした。再生ボタンで再試行できます。");
+        else showTemporaryErrorPrompt({ title: "読み上げに失敗しました", body: speechResult.errorMessage || "もう一度読み上げてください。", tone: "error" });
       }
     } catch (error) {
       if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
       playbackStatus = "failed";
-      if (error instanceof TranscriptDrainError) {
+      if (input.questionId) revealQuestion(input.questionId, "音声を再生できませんでした。再生ボタンで再試行できます。");
+      if (!input.questionId && error instanceof TranscriptDrainError) {
         showTemporaryErrorPrompt({ title: "読み上げを開始できません", body: error.message, tone: "error" });
       }
       playbackErrorCode =
@@ -2243,6 +2316,10 @@ function SessionPageClient() {
           }).catch(() => undefined);
         }
         return;
+      }
+      if (input.questionId && playbackStatus !== "completed" && playbackStatus !== "cancelled") {
+        // Also covers failures before the player was reached (microphone preparation).
+        setRetryableSpokenContent(input);
       }
       playbackEndedAt = playbackEndedAt ?? new Date().toISOString();
       if (microphoneModeRef.current === "stereo" && playbackStartedAt) {
@@ -2288,6 +2365,7 @@ function SessionPageClient() {
             playbackStatus,
             playbackErrorCode,
             preparedAudioUsed: input.preparedAudioUsed,
+            speechEngine: input.language === "en" ? "browser_native" : "voicevox",
           });
           if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
           setPlaybackControlValue(null);
@@ -2327,6 +2405,7 @@ function SessionPageClient() {
           playbackStatus,
           playbackErrorCode,
           preparedAudioUsed: input.preparedAudioUsed,
+          speechEngine: input.language === "en" ? "browser_native" : "voicevox",
         });
         if (aiSpeechPlaybackRef.current?.playbackId !== playbackId || sessionRef.current?.id !== currentSession.id) return;
         setPlaybackControlValue(null);
@@ -2347,13 +2426,13 @@ function SessionPageClient() {
     return speechPlayerRef.current;
   }
 
-  function primeRealtimeSpeech() { getSpeechPlayer().prime(); }
+  function primeRealtimeSpeech(contentLanguage: Language = getLanguage()) { getSpeechPlayer().prime(contentLanguage); }
 
   async function handleRetrySpokenContent() {
     const retryInput = retryableSpokenContent;
     if (!retryInput || retryingSpeech || aiSpeechActive) return;
 
-    primeRealtimeSpeech();
+    primeRealtimeSpeech(retryInput.language ?? "ja");
     setRetryingSpeech(true);
     setRemoteMicControlNotice(null);
     try {
@@ -2367,11 +2446,21 @@ function SessionPageClient() {
     const pending = pendingSpokenContentRef.current;
     pendingSpokenContentRef.current = null;
     if (pending && sessionRef.current?.id === sessionId) {
-      window.setTimeout(() => void playSpokenContent(pending), 0);
+      const generation = questionGenerationRef.current;
+      window.setTimeout(() => { if (sessionRef.current?.id === sessionId && questionGenerationRef.current === generation) void playSpokenContent(pending); }, 0);
     }
   }
 
-  async function cancelActiveAiSpeechPlayback() {
+  async function cancelActiveAiSpeechPlayback(preserveQuestionAction = false) {
+    questionGenerationRef.current++;
+    questionRequestContextRef.current?.controller.abort();
+    questionRequestContextRef.current = null;
+    nextQuestionInFlightRef.current = null;
+    if (!preserveQuestionAction) setBusyActionState(current => current === "next_question" ? null : current);
+    questionPresentationRef.current = null;
+    clearPromptRestoreTimeout();
+    setSpeechNotice("");
+    setRetryableSpokenContent(null);
     const activePlayback = aiSpeechPlaybackRef.current;
     speechPlayerRef.current?.cancel();
     aiSpeechPlaybackRef.current = null;
@@ -2404,6 +2493,7 @@ function SessionPageClient() {
     playbackStatus: PlaybackStatus;
     playbackErrorCode: string | null;
     preparedAudioUsed: boolean;
+    speechEngine?: "voicevox" | "browser_native";
   }) {
     await updateAiSpeechState({
       sessionId: input.sessionId,
@@ -2418,7 +2508,7 @@ function SessionPageClient() {
       playbackEndedAt: input.playbackEndedAt,
       micsResumedAt: input.micsResumedAt,
       playbackStatus: input.playbackStatus,
-      speechEngine: "voicevox",
+      speechEngine: input.speechEngine ?? "voicevox",
       preparedAudioUsed: input.preparedAudioUsed,
       audioGenerationDurationMs: null,
       playbackErrorCode: input.playbackErrorCode,
@@ -2427,28 +2517,31 @@ function SessionPageClient() {
     });
   }
 
-  function playTopicPrompt(topic: (typeof DISCUSSION_TOPICS)[number]) {
+  function playTopicPrompt(topic: (typeof DISCUSSION_TOPICS)[number], contentLanguage: Language = getLanguage()) {
+    const fixed = topicPresentation(topic, contentLanguage);
     return playSpokenContent({
+      language: contentLanguage,
       contentType: "topic",
       topicId: topic.id,
-      text: `${topic.introduction}\n\n${topic.openingQuestion}`,
+      text: `${fixed.introduction}\n\n${fixed.question}`,
       preparedAudioUsed: false,
     });
   }
 
   async function handleNextQuestionAction() {
-    if (!session || busyAction) return;
-    primeRealtimeSpeech();
+    if (!session || busyAction || session.ai_compatibility?.compatible === false) return;
     if (nextQuestionInFlightRef.current) {
       await nextQuestionInFlightRef.current;
       return;
     }
+    if (questionReadAloud) primeRealtimeSpeech();
 
     const run = runNextQuestionAction();
-    nextQuestionInFlightRef.current = run.finally(() => {
-      nextQuestionInFlightRef.current = null;
+    const tracked = run.finally(() => {
+      if (nextQuestionInFlightRef.current === tracked) nextQuestionInFlightRef.current = null;
     });
-    await nextQuestionInFlightRef.current;
+    nextQuestionInFlightRef.current = tracked;
+    await tracked;
   }
 
   async function runNextQuestionAction() {
@@ -2457,25 +2550,34 @@ function SessionPageClient() {
     const actionSessionId = sessionRef.current.id;
     const actionTopicId = currentTopic.id;
     const actionTopicSlotName = currentTopic.slot_name;
+    const requestedLanguage = getLanguage();
 
     clearPromptRestoreTimeout();
     setBusyAction("next_question");
-    setStatusText("質問確認中");
+    setPromptPanel(getPendingPrompt("next_question"));
+    setStatusText("質問を作成しています");
     setAiProcessingStatus("updating_slots");
     setDeveloperSlotClassificationDebug(null);
 
+    const cancellation = cancelActiveAiSpeechPlayback(true);
+    const generation = questionGenerationRef.current;
+    await cancellation;
+    if (generation !== questionGenerationRef.current || sessionRef.current?.id !== actionSessionId || currentTopicRef.current !== actionTopicId) return;
+    const controller = new AbortController();
+    questionRequestContextRef.current = { sessionId: actionSessionId, topicId: actionTopicId, requestId, controller };
     try {
       if (
         sessionRef.current?.id !== actionSessionId ||
-        currentTopic.id !== actionTopicId ||
+        currentTopicRef.current !== actionTopicId ||
         currentTopic.slot_name !== actionTopicSlotName
       ) {
         return;
       }
 
       const data = await withPersistedConversation(actionSessionId, () => {
+        if (generation !== questionGenerationRef.current || sessionRef.current?.id !== actionSessionId || currentTopicRef.current !== actionTopicId) throw new TranscriptDrainError("質問の作成を取り消しました。");
         setPromptPanel(getPendingPrompt("next_question"));
-        setStatusText("質問生成中");
+        setStatusText("質問を作成しています");
         console.info("[ai question generation started]", {
           requestId,
           sessionId: actionSessionId,
@@ -2489,8 +2591,11 @@ function SessionPageClient() {
           currentTopicId: actionTopicId,
           currentTopic: actionTopicSlotName,
           currentTopicTitle: currentTopic.title,
+          signal: controller.signal,
+          language: requestedLanguage,
         });
       });
+      if (generation !== questionGenerationRef.current || sessionRef.current?.id !== actionSessionId || currentTopicRef.current !== actionTopicId) return;
       applyAiQuestionProcessingState(data);
       if (data.slot_states) {
         setDeveloperSlotStates(data.slot_states);
@@ -2504,7 +2609,7 @@ function SessionPageClient() {
 
       if (
         sessionRef.current?.id !== actionSessionId ||
-        currentTopic.id !== actionTopicId ||
+        currentTopicRef.current !== actionTopicId ||
         currentTopic.slot_name !== actionTopicSlotName
       ) {
         console.info("[ai question result ignored after topic/session change]", {
@@ -2533,31 +2638,12 @@ function SessionPageClient() {
 
       if (data.question_policy?.decision === "opening_question") {
         setTransitionProposal(null);
-        setPromptPanel({ title: "AI質問", body: currentTopic.openingQuestion, tone: "question" });
-        setStatusText("AI質問に沿ってお話しください");
-        void playSpokenContent({
-          contentType: "question", topicId: actionTopicId,
-          text: currentTopic.openingQuestion, preparedAudioUsed: false,
-        });
+        presentGeneratedQuestion(data.requestId ?? requestId, data.opening_question?.question ?? topicPresentation(currentTopic, requestedLanguage).question, actionTopicId, "AI質問", languageOrJapanese(data.language ?? requestedLanguage));
         return;
       }
 
       if (data.suggestion?.question) {
-        const fullQuestionText = buildQuestionText(data.suggestion);
-        setPromptPanel(
-          createQuestionPromptPanel(
-            data.suggestion,
-            "AIからの質問",
-            fullQuestionText,
-          ),
-        );
-        setStatusText("保存済み");
-        void playSpokenContent({
-          contentType: "question",
-          topicId: actionTopicId,
-          text: fullQuestionText,
-          preparedAudioUsed: false,
-        });
+        presentGeneratedQuestion(data.requestId ?? requestId, buildQuestionText(data.suggestion), actionTopicId, "AIからの質問", languageOrJapanese(data.language ?? requestedLanguage));
         return;
       }
 
@@ -2579,6 +2665,7 @@ function SessionPageClient() {
 
       throw new Error("next_question_unavailable");
     } catch (error) {
+      if (generation !== questionGenerationRef.current || sessionRef.current?.id !== actionSessionId || currentTopicRef.current !== actionTopicId) return;
       setStatusText("保存エラー");
       setAiProcessingStatus("failed");
       showTemporaryErrorPrompt({
@@ -2588,7 +2675,10 @@ function SessionPageClient() {
       });
       console.warn("[ai question generation failed]", error);
     } finally {
-      setBusyAction(null);
+      if (questionRequestContextRef.current?.requestId === requestId) {
+        questionRequestContextRef.current = null;
+        setBusyAction(null);
+      }
     }
   }
 
@@ -2664,9 +2754,11 @@ function SessionPageClient() {
     reason: "manual" | "max_time" | "ai_proposal";
     updateDepartedTopicSlots: boolean;
   }) {
+    const transitionLanguage = getLanguage();
     const transitionKey = `${input.sessionId}:${input.fromTopic.id}:${input.toTopic.id}`;
     if (topicTransitionInFlightRef.current === transitionKey) return;
     topicTransitionInFlightRef.current = transitionKey;
+    await cancelActiveAiSpeechPlayback();
 
     console.info("[topic transition started]", {
       sessionId: input.sessionId,
@@ -2693,8 +2785,8 @@ function SessionPageClient() {
       });
       if (sessionRef.current?.id !== input.sessionId) return;
       advanceTopic();
-      setPromptPanel(createTopicTransitionPrompt(input.toTopic));
-      playTopicPrompt(input.toTopic);
+      setPromptPanel(createTopicTransitionPrompt(input.toTopic, transitionLanguage));
+      playTopicPrompt(input.toTopic, transitionLanguage);
       setStatusText("保存済み");
 
       if (!input.updateDepartedTopicSlots) {
@@ -2871,6 +2963,7 @@ function SessionPageClient() {
 
   function applyFreshSession(created: SessionInfo) {
     clearPromptRestoreTimeout();
+    void cancelActiveAiSpeechPlayback();
     pendingSpokenContentRef.current = null;
     stereoInputRef.current?.service.dispose(); stereoInputRef.current = null;
     setStereoInfo(null); setStereoPaused(false); setStereoListening(false); setStereoPending(0); setStereoError(""); setStereoMeter({ left: 0, right: 0 });
@@ -2900,7 +2993,7 @@ function SessionPageClient() {
   async function handleNewSession() {
     if (busyAction) return;
 
-    const confirmed = window.confirm("新しいセッションを開始しますか？未使用の自動作成IDは破棄されます。");
+    const confirmed = window.confirm(t("新しいセッションを開始しますか？未使用の自動作成IDは破棄されます。"));
     if (!confirmed) return;
 
     stopVoiceAudioInput();
@@ -2986,6 +3079,7 @@ function SessionPageClient() {
   }
 
   async function handleStartDialogue() {
+    const actionLanguage = getLanguage();
     if (busyAction || dialogueStarted) return;
 
     const participantCodeInput = (
@@ -3060,9 +3154,9 @@ function SessionPageClient() {
       sessionRef.current = updated;
       setSession(updated);
       startTopicTimer("text");
-      setPromptPanel(createOpeningPrompt(startingTopic));
+      setPromptPanel(createOpeningPrompt(startingTopic, actionLanguage));
       setStatusText("テーマを読み上げています");
-      void playTopicPrompt(startingTopic).finally(() => {
+      void playTopicPrompt(startingTopic, actionLanguage).finally(() => {
         if (sessionRef.current?.id === updated.id) {
           setStatusText("対話を開始してください");
         }
@@ -3188,9 +3282,9 @@ function SessionPageClient() {
       return;
     }
 
-    const confirmed = window.confirm(
+    const confirmed = window.confirm(t(
       `${sourceParticipantCode} の過去ログを呼び出しますか？現在の自動作成セッションが未使用なら破棄します。`,
-    );
+    ));
     if (!confirmed) return;
 
     setBusyAction("id");
@@ -3421,6 +3515,7 @@ async function completeSession() {
   }
 
   function restoreTopicTiming(restoredSession: SessionInfo) {
+    void cancelActiveAiSpeechPlayback();
     resetTopicTiming(false);
     let saved: unknown = null;
     try {
@@ -3431,7 +3526,7 @@ async function completeSession() {
     }
     const snapshot = restoreSessionTimer(dialogueTimerRef.current!, restoredSession, saved);
     setTimerState(snapshot);
-    setPromptPanel(createOpeningPrompt(DISCUSSION_TOPICS[snapshot.topicIndex]));
+    setPromptPanel(createOpeningPrompt(DISCUSSION_TOPICS[snapshot.topicIndex], getLanguage()));
   }
 
   function resetTopicTiming(persist = true) {
@@ -3492,7 +3587,7 @@ async function completeSession() {
               onRetry={() => void retryStereoInput()}
             /> : <aside className="space-y-3 rounded border bg-white p-4 text-sm" aria-label="PCマイクの確認と調整">
               <h2 className="font-bold">PCマイク</h2>
-              <label className="block">入力デバイス<select aria-label="PCマイクの入力デバイス" value={selectedAudioDeviceId} disabled={dialogueStarted || pushToTalkActive || audioInputLoading} onChange={e => { stopVoiceAudioInput(); setSelectedAudioDeviceId(e.target.value); }} className="ml-2 rounded border p-2"><option value="">OSの既定の入力</option>{audioInputDevices.map((device,index) => <option key={device.deviceId || index} value={device.deviceId}>{device.label || `入力 ${index+1}`}</option>)}</select></label>
+              <label className="block">入力デバイス<select aria-label="PCマイクの入力デバイス" value={selectedAudioDeviceId} disabled={dialogueStarted || pushToTalkActive || audioInputLoading} onChange={e => { stopVoiceAudioInput(); setSelectedAudioDeviceId(e.target.value); }} className="ml-2 rounded border p-2"><option value="">OSの既定の入力</option>{audioInputDevices.map((device,index) => <option data-preserve-language={Boolean(device.label)} key={device.deviceId || index} value={device.deviceId}>{device.label || `入力 ${index+1}`}</option>)}</select></label>
               <div className="flex gap-3"><button type="button" disabled={audioInputLoading} onClick={() => void refreshAudioInputDevices()}>マイク一覧を更新</button><button type="button" disabled={Boolean(busyAction) || pushToTalkActive || Boolean(session?.ended_at)} onClick={() => void startVoiceAudioInput()}>入力を確認・再接続</button></div>
               <p role="status">{audioInputError || (audioInputRunning ? "PCマイク接続済み" : "PCマイク待機中")}</p>
               {([['本人',audioInputLevels.A],['介護者',audioInputLevels.B]] as const).map(([label,level])=><label key={label} className="block">{label}の音量 <meter min={0} max={1} value={level} aria-label={`${label}のPCマイク音量`} /></label>)}
@@ -3502,7 +3597,7 @@ async function completeSession() {
   </ResearcherWindow>;
 
   if (completionState === "completed" || completionState === "failed") {
-    return (
+    return ui((
       <main className="min-h-dvh bg-[#f7f8f4] px-4 py-6 text-stone-950">
         {researcherWindow}
         <section className="mx-auto w-full max-w-3xl">
@@ -3516,10 +3611,10 @@ async function completeSession() {
           />
         </section>
       </main>
-    );
+    ));
   }
 
-  return (
+  return ui((
     <main className="min-h-dvh bg-[#f7f8f4] text-stone-950">
       {researcherWindow}
       <section className="mx-auto w-full max-w-[1120px] px-4 py-4">
@@ -3651,9 +3746,14 @@ async function completeSession() {
               pausedReason={timerPausedReason}
             />
           </div>
+          {session?.ai_compatibility?.compatible === false && <section role="alert" className="mb-3 rounded-md border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <h2 className="font-bold">AI設定が異なるセッションです</h2>
+            <p className="mt-1">{session.ai_compatibility.message}</p>
+            <button type="button" onClick={handleNewSession} disabled={Boolean(busyAction)} className="mt-3 rounded border border-amber-400 bg-white px-3 py-2 font-bold disabled:opacity-50">現在のAI設定で新規セッションを作成</button>
+          </section>}
           <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px] lg:items-start">
             <SharedPromptPanel
-              prompt={promptPanel}
+              prompt={visiblePromptPanel}
               topicTitle={currentTopic.displayTitle}
               topicIntroduction={currentTopic.introduction}
               topicIndex={currentTopicIndex + 1}
@@ -3661,11 +3761,15 @@ async function completeSession() {
               aiSpeechActive={aiSpeechActive}
             />
             <div className="grid grid-cols-1 gap-2">
+              <label className="flex items-center gap-2 text-sm font-bold">
+                <input type="checkbox" checked={questionReadAloud} disabled={Boolean(busyAction) || aiSpeechActive} onChange={event => setQuestionReadAloud(event.target.checked)} />AI質問を読み上げる
+              </label>
+              {speechNotice && <p role="alert" className="text-sm text-amber-900">{speechNotice}</p>}
               <SharedActionButton
                 label={"AI\u8cea\u554f\u751f\u6210"}
                 tone="blue"
                 busy={busyAction === "next_question"}
-                disabled={!session || Boolean(busyAction)}
+                disabled={!session || Boolean(busyAction) || session.ai_compatibility?.compatible === false}
                 onClick={() => handleAction("next_question")}
               />
               <SharedActionButton
@@ -3684,7 +3788,7 @@ async function completeSession() {
               />
               {retryableSpokenContent ? (
                 <SharedActionButton
-                  label={"\u3082\u3046\u4e00\u5ea6\u8aad\u307f\u4e0a\u3052\u308b"}
+                  label={"再生（もう一度読み上げる）"}
                   tone="amber"
                   busy={retryingSpeech}
                   disabled={Boolean(busyAction) || retryingSpeech || aiSpeechActive}
@@ -3827,11 +3931,12 @@ async function completeSession() {
         <SpeechCredit />
       </section>
     </main>
-  );
+  ));
 }
 
 function SessionPageLoading() {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <main className="min-h-screen bg-[#f7f4ec] px-4 py-5 text-stone-950">
       <section className="mx-auto max-w-6xl rounded-md border border-stone-300 bg-white p-4 shadow-sm">
         <div className="text-[13px] font-black text-stone-600">
@@ -3839,7 +3944,7 @@ function SessionPageLoading() {
         </div>
       </section>
     </main>
-  );
+  ));
 }
 
 function RemoteMicStartPanel(props: {
@@ -3855,6 +3960,7 @@ function RemoteMicStartPanel(props: {
   retryDisabled: boolean;
   onRetry: () => void;
 }) {
+  const ui = useLocalizedUi();
   const message = props.reading
     ? "テーマを読み上げています"
     : props.starting
@@ -3866,7 +3972,7 @@ function RemoteMicStartPanel(props: {
     ? getRemoteMicStartIssueTitle(props.notice.roles, props.statuses)
     : "";
 
-  return (
+  return ui((
     <aside className="rounded-md border border-emerald-200 bg-white p-3 shadow-sm">
       <div className="text-[11px] font-black uppercase tracking-[0.08em] text-emerald-700">
         Start
@@ -3875,7 +3981,7 @@ function RemoteMicStartPanel(props: {
         {message}
       </div>
 
-      <p className="mt-2 text-[12px] font-bold text-stone-700">会話ログの保存先：{props.participantCode}</p>
+      <p className="mt-2 text-[12px] font-bold text-stone-700">会話ログの保存先：<span data-preserve-language>{props.participantCode}</span></p>
       {props.sessionMatches === false ? (
         <p role="alert" className="mt-2 text-[12px] font-bold text-amber-900">
           スマホの接続先がこの対話と一致していません。接続先を切り替えてください。
@@ -3902,7 +4008,7 @@ function RemoteMicStartPanel(props: {
         </div>
       ) : null}
     </aside>
-  );
+  ));
 }
 
 function DialogueSetupGuide(props: {
@@ -3913,6 +4019,7 @@ function DialogueSetupGuide(props: {
   statuses: Record<SpeakerRole, RemoteMicRoleStatus>;
   onEditParticipantCode: () => void;
 }) {
+  const ui = useLocalizedUi();
   const currentStep = !props.hasParticipantCode
     ? 0
     : !props.microphonesConnected
@@ -3959,7 +4066,7 @@ function DialogueSetupGuide(props: {
     },
   ];
 
-  return (
+  return ui((
     <aside className="rounded-md border border-emerald-200 bg-white shadow-sm">
       <details className="group">
         <summary className="flex cursor-pointer list-none items-start justify-between gap-2 px-3 py-3 [&::-webkit-details-marker]:hidden">
@@ -4040,7 +4147,7 @@ function DialogueSetupGuide(props: {
         </div>
       </details>
     </aside>
-  );
+  ));
 }
 
 function RemoteMicrophonePanel(props: {
@@ -4050,9 +4157,10 @@ function RemoteMicrophonePanel(props: {
   connecting: boolean;
   onConnect: () => void;
 }) {
+  const ui = useLocalizedUi();
   const disabled = !props.sessionId || props.connecting;
 
-  return (
+  return ui((
     <aside className="rounded-md border border-stone-300 bg-white p-3 shadow-sm">
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -4097,7 +4205,7 @@ function RemoteMicrophonePanel(props: {
         />
       </div>
     </aside>
-  );
+  ));
 }
 
 function RemoteMicrophoneStatus(props: {
@@ -4105,10 +4213,11 @@ function RemoteMicrophoneStatus(props: {
   role: SpeakerRole;
   roleStatus: RemoteMicRoleStatus;
 }) {
+  const ui = useLocalizedUi();
   const connected = props.roleStatus.status === "connected";
   const status = remoteMicStatusLabel(props.roleStatus.status);
 
-  return (
+  return ui((
     <div className="rounded-md border border-stone-200 bg-stone-50 px-3 py-2">
       <div className="flex items-center justify-between gap-2">
         <div className="text-[12px] font-black text-stone-900">
@@ -4131,7 +4240,7 @@ function RemoteMicrophoneStatus(props: {
         </div>
       </div>
     </div>
-  );
+  ));
 }
 
 function remoteMicActivityLabel(roleStatus: RemoteMicRoleStatus) {
@@ -4405,16 +4514,17 @@ function remoteMicControlReasonLabel(reason: RemoteMicControlIssueReason) {
 }
 
 function LevelBar(props: { value: number; tone: "emerald" | "sky" }) {
+  const ui = useLocalizedUi();
   const width = `${Math.round(Math.min(1, Math.max(0, props.value)) * 100)}%`;
 
-  return (
+  return ui((
     <div className="h-2 overflow-hidden rounded-full bg-stone-100">
       <div
         className={`h-full ${props.tone === "sky" ? "bg-sky-600" : "bg-emerald-600"}`}
         style={{ width }}
       />
     </div>
-  );
+  ));
 }
 
 function DeveloperDialogueTopics(props: {
@@ -4438,6 +4548,7 @@ function DeveloperDialogueTopics(props: {
   error: string;
   onRefresh: () => void;
 }) {
+  const ui = useLocalizedUi();
   const slotControl =
     props.slotControl ??
     buildSlotControlDebugState({
@@ -4453,7 +4564,7 @@ function DeveloperDialogueTopics(props: {
       ? `${filledCount}/${props.slotStates.length}`
       : "\u30b9\u30ed\u30c3\u30c8\u306a\u3057";
 
-  return (
+  return ui((
     <aside className="rounded-md border border-stone-300 bg-white shadow-sm">
       <details>
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-3 py-3 marker:hidden">
@@ -4530,7 +4641,7 @@ function DeveloperDialogueTopics(props: {
         </div>
       </details>
     </aside>
-  );
+  ));
 }
 
 type SlotClassificationDebugRow = {
@@ -4642,7 +4753,8 @@ function normalizeDebugStringList(value: unknown): string[] {
 }
 
 function StatusPill(props: { status: string }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <span
       className={`rounded-full border px-1.5 py-0.5 text-[10px] font-black ${slotStatusClassName(
         props.status,
@@ -4650,11 +4762,12 @@ function StatusPill(props: { status: string }) {
     >
       {slotStatusLabel(props.status)}
     </span>
-  );
+  ));
 }
 
 function MiniPill(props: { text: string; tone: "amber" | "stone" }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <span
       className={`rounded-full px-1.5 py-0.5 text-[10px] font-black ${
         props.tone === "amber"
@@ -4664,7 +4777,7 @@ function MiniPill(props: { text: string; tone: "amber" | "stone" }) {
     >
       {props.text}
     </span>
-  );
+  ));
 }
 
 function slotStatusLabel(status: string) {
@@ -4719,10 +4832,11 @@ function TopicTransitionProposalCard(props: {
   onGenerateQuestion: () => void;
   onDismiss: () => void;
 }) {
+  const ui = useLocalizedUi();
   const reasonLabel = proposalReasonLabel(props.reason);
   const isReadyToEnd = props.reason === "ready_to_end";
 
-  return (
+  return ui((
     <section className="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
@@ -4779,7 +4893,7 @@ function TopicTransitionProposalCard(props: {
         </div>
       </div>
     </section>
-  );
+  ));
 }
 
 function SessionCompletionPanel(props: {
@@ -4790,8 +4904,9 @@ function SessionCompletionPanel(props: {
   sessionId: string;
   onRetry: () => void;
 }) {
+  const ui = useLocalizedUi();
   if (props.state === "failed") {
-    return (
+    return ui((
       <section className="rounded-md border border-red-200 bg-red-50 px-4 py-3">
         <div className="text-[13px] font-black text-red-800">議事録生成エラー</div>
         <p className="mt-1 text-[13px] font-bold text-red-700">{props.error}</p>
@@ -4803,17 +4918,17 @@ function SessionCompletionPanel(props: {
           議事録を再生成
         </button>
       </section>
-    );
+    ));
   }
 
-  return (
+  return ui((
     <section className="rounded-md border border-emerald-200 bg-white px-5 py-5 shadow-sm">
       <div className="text-[20px] font-black text-stone-950">話し合いが終了しました</div>
       <p className="mt-2 text-[14px] font-bold leading-relaxed text-stone-700">
         今回の話し合いから議事録を作成しました。議事録では、本人の考えだけでなく、背景・理由・迷い・条件・根拠となった発言を確認できます。
       </p>
       <div className="mt-3 rounded-md border border-stone-200 bg-stone-50 px-3 py-2 text-[13px] font-bold text-stone-700">
-        参加者ID: <span className="font-black text-stone-950">{props.participantCode}</span>
+        参加者ID: <span className="font-black text-stone-950"><span data-preserve-language>{props.participantCode}</span></span>
       </div>
       {props.finalMinutes ? (
         <div className="mt-4 flex flex-wrap gap-2">
@@ -4833,7 +4948,7 @@ function SessionCompletionPanel(props: {
         </div>
       ) : null}
     </section>
-  );
+  ));
 }
 
 function TopicTimer(props: {
@@ -4844,6 +4959,7 @@ function TopicTimer(props: {
   progress: number;
   pausedReason: string | null;
 }) {
+  const ui = useLocalizedUi();
   const timerColor = props.pausedReason ? "#78716c" : "#047857";
   const progressDegrees = Math.round(props.progress * 360);
   const formattedTotalTime = formatTimerSeconds(
@@ -4853,7 +4969,7 @@ function TopicTimer(props: {
     Math.max(0, props.topicRemainingSeconds),
   );
 
-  return (
+  return ui((
     <div className="mx-auto flex h-[296px] w-[296px] shrink-0 flex-col rounded-md border border-stone-200 bg-white p-5 shadow-md lg:mx-0 lg:h-[316px] lg:w-[316px]">
       <div className="text-center text-[14px] font-black text-emerald-700">
         残り時間
@@ -4893,14 +5009,14 @@ function TopicTimer(props: {
         ) : null}
       </div>
     </div>
-  );
+  ));
 }
 
 function getPendingPrompt(buttonType: ButtonType): PromptPanelState {
   if (buttonType === "next_question") {
     return {
       title: "AI質問生成",
-      body: "AIが質問を考えています…",
+      body: "質問を作成しています",
       tone: "status",
     };
   }
@@ -4939,11 +5055,12 @@ function isRestorablePrompt(
 }
 
 function EmptyState(props: { text: string }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <div className="flex min-h-full items-center justify-center rounded-md bg-white px-4 text-center text-[13px] font-bold text-stone-500">
       {props.text}
     </div>
-  );
+  ));
 }
 
 function SpeakerButton(props: {
@@ -4952,8 +5069,9 @@ function SpeakerButton(props: {
   level: number;
   onClick: () => void;
 }) {
+  const ui = useLocalizedUi();
 
-  return (
+  return ui((
     <button
       type="button"
       data-push-to-talk="true"
@@ -4968,7 +5086,7 @@ function SpeakerButton(props: {
       <span>{props.label}</span>
 
     </button>
-  );
+  ));
 }
 
 function RemoteMicConversationBubble(props: {
@@ -4976,24 +5094,26 @@ function RemoteMicConversationBubble(props: {
   onUpdate: (utteranceId: string, speaker: Speaker, text: string) => Promise<void>;
   onDelete: (utteranceId: string) => Promise<void>;
 }) {
+  const ui = useLocalizedUi();
   if (props.entry.kind === "live") {
-    return <RemoteMicLiveSpeechBubble transcript={props.entry.transcript} />;
+    return ui(<RemoteMicLiveSpeechBubble transcript={props.entry.transcript} />);
   }
 
-  return (
+  return ui((
     <SpeechBubble
       utterance={props.entry.utterance}
       onUpdate={props.onUpdate}
       onDelete={props.onDelete}
     />
-  );
+  ));
 }
 
 function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscript }) {
+  const ui = useLocalizedUi();
   const isSpeakerB = props.transcript.role === "caregiver";
   const isPartial = props.transcript.status === "partial";
 
-  return (
+  return ui((
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
       <article
         className={`max-w-[88%] rounded-md border px-3 py-1.5 shadow-sm ${
@@ -5023,7 +5143,7 @@ function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscript }) {
           ) : null}
         </div>
         <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">
-          {props.transcript.text}
+          <span data-preserve-language>{props.transcript.text}</span>
         </p>
         <time
           className={`mt-1 block text-[10px] font-bold ${
@@ -5036,7 +5156,7 @@ function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscript }) {
         </time>
       </article>
     </div>
-  );
+  ));
 }
 
 function SpeechBubble(props: {
@@ -5044,6 +5164,7 @@ function SpeechBubble(props: {
   onUpdate: (utteranceId: string, speaker: Speaker, text: string) => Promise<void>;
   onDelete: (utteranceId: string) => Promise<void>;
 }) {
+  const ui = useLocalizedUi();
   const normalizedSpeaker = normalizeSpeaker(props.utterance.speaker);
   const isSpeakerB = normalizedSpeaker === "caregiver";
   const [isEditing, setIsEditing] = useState(false);
@@ -5102,7 +5223,7 @@ function SpeechBubble(props: {
   }
 
   if (isEditing) {
-    return (
+    return ui((
       <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
         <article className="max-w-[92%] rounded-md border border-emerald-300 bg-white px-3 py-2 shadow-sm">
           <div className="grid gap-2 sm:grid-cols-[140px_minmax(0,1fr)]">
@@ -5160,10 +5281,10 @@ function SpeechBubble(props: {
           </div>
         </article>
       </div>
-    );
+    ));
   }
 
-  return (
+  return ui((
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
       <article
         className={`max-w-[88%] rounded-md border px-3 py-1.5 shadow-sm ${
@@ -5193,7 +5314,7 @@ function SpeechBubble(props: {
           </button>
         </div>
         <p className="whitespace-pre-wrap break-words text-[14px] leading-snug">
-          {props.utterance.text}
+          <span data-preserve-language>{props.utterance.text}</span>
         </p>
         <time
           className={`mt-1 block text-[10px] font-bold ${
@@ -5204,7 +5325,7 @@ function SpeechBubble(props: {
         </time>
       </article>
     </div>
-  );
+  ));
 }
 
 function ActionButton(props: {
@@ -5214,6 +5335,7 @@ function ActionButton(props: {
   disabled: boolean;
   onClick: () => void;
 }) {
+  const ui = useLocalizedUi();
   const toneClass =
     props.tone === "emerald"
       ? "border-emerald-200 bg-emerald-100 text-emerald-900"
@@ -5223,7 +5345,7 @@ function ActionButton(props: {
           ? "border-amber-200 bg-amber-100 text-amber-900"
           : "border-stone-500 bg-stone-500 text-white";
 
-  return (
+  return ui((
     <button
       type="button"
       disabled={props.disabled}
@@ -5232,7 +5354,7 @@ function ActionButton(props: {
     >
       {props.busy ? "処理中" : props.label}
     </button>
-  );
+  ));
 }
 
 async function fetchSessionDetail(sessionId: string): Promise<{
@@ -5491,19 +5613,22 @@ async function createReplaySession(
 }
 
 async function generateNextQuestionNow(input: {
+  language?: Language;
+  signal?: AbortSignal;
   requestId: string;
   sessionId: string;
   currentTopicId: string;
   currentTopic: string;
   currentTopicTitle: string;
 }): Promise<AiQuestionResponse> {
-  return postJson<AiQuestionResponse>("/api/ai/next-question", {
+  return requestJson<AiQuestionResponse>("/api/ai/next-question", "POST", {
     request_id: input.requestId,
+    language: input.language ?? "ja",
     session_id: input.sessionId,
     current_topic_id: input.currentTopicId,
     current_topic: input.currentTopic,
     current_topic_title: input.currentTopicTitle,
-  });
+  }, input.signal);
 }
 
 async function updateAiSpeechState(input: {
@@ -5589,11 +5714,12 @@ async function requestJson<T = unknown>(
   url: string,
   method: "POST" | "PATCH",
   body: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
   const timeoutMs = url.includes("/ai/final-minutes") ? 600000
     : url.includes("/ai/") && !url.includes("speech-state") ? 180000 : 15000;
   const { response, data } = await fetchJsonResponse<Record<string, unknown>>(url, {
-    method,
+    method, signal,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
     },
@@ -5624,6 +5750,9 @@ async function requestJson<T = unknown>(
 
 function getAiQuestionErrorMessage(error: unknown) {
   if (error instanceof ApiRequestError) {
+    if (error.errorCode === "session_llm_profile_mismatch") {
+      return error.message;
+    }
     if (error.errorCode === "database_error") {
       return "データベースへの接続または保存に失敗しました。";
     }

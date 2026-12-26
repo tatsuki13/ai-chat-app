@@ -1,3 +1,4 @@
+import { SessionLlmProfileError, SESSION_LLM_PROFILE_RECOVERY } from "../session-llm-compatibility";
 import { randomUUID } from "node:crypto";
 import { getLocalLlmSessionProfile } from "./provider";
 
@@ -24,6 +25,16 @@ export function assertSessionLlmProfile(metadata: unknown) {
   if (metadata == null && !profile) return;
   const saved = metadata as { fingerprint?: unknown } | null | undefined;
   if (!profile || saved?.fingerprint !== profile.fingerprint) {
-    throw new Error("LLM session profile mismatch. Start a new session for this model configuration.");
+    throw new SessionLlmProfileError();
+  }
+}
+
+export function sessionLlmCompatibility(metadata: unknown) {
+  try {
+    assertSessionLlmProfile(metadata);
+    return { compatible: true, message: null };
+  } catch (error) {
+    if (!(error instanceof SessionLlmProfileError)) throw error;
+    return { compatible: false, message: SESSION_LLM_PROFILE_RECOVERY };
   }
 }

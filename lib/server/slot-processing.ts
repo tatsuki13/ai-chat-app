@@ -1,3 +1,4 @@
+import type { Language } from "../i18n/language";
 import { classifiedPrefix, type QuestionHistoryItem } from "../ai/question-policy";
 import {
   buildSlotControlDebugState,
@@ -322,6 +323,7 @@ async function updateSlotsForTopicOnce(input: SlotUpdateInput) {
 // A classifier may be running; questions must not wait for its completion.
 export async function generateQuestionFromSavedSlotsForTopic(input: {
   sessionId: string;
+  language?: Language;
   topicId?: string | null;
   currentTopic?: string | null;
   currentTopicTitle?: string | null;
@@ -336,6 +338,7 @@ export async function generateQuestionFromSavedSlotsForTopic(input: {
   const pending = getUnprocessedSlotUtterances(getTopicUtterances(context.utterances, topic.id), state?.lastProcessedUtteranceId);
   const bundle = await generateNextQuestionAction({
     ...context,
+    language: input.language ?? "ja",
     sessionId: input.sessionId,
     participantCode: context.session.participantCode,
     currentTopic: topic.slot_name,

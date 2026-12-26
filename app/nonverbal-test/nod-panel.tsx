@@ -1,3 +1,5 @@
+"use client";
+import { useLocalizedUi } from "./../session/localized-ui";
 import type { NodParameters } from "../../lib/nonverbal/nod-detector";
 import type { NodTrialSnapshot } from "../../lib/nonverbal/nod-trial";
 
@@ -27,7 +29,8 @@ export function NodPanel({ trial, draft, applied, locked, onDraft, onApply }: {
   trial: NodTrialSnapshot | null; draft: NodDraft; applied: NodParameters; locked: boolean;
   onDraft: (key: keyof NodParameters, value: string) => void; onApply: () => void;
 }) {
-  return <section className="nv-card nv-nods" aria-label="うなずき検出の確認">
+  const ui = useLocalizedUi();
+  return ui(<section className="nv-card nv-nods" aria-label="うなずき検出の確認">
     <h2>うなずき検出（試作）</h2>
     <p className="nv-small">最初に役割を確認し、正面で少し静止してから、下を向いて元へ戻す動作を試してください。数値は未検証の暫定値です。メモを見る動作や前傾と完全には区別できず、同意・理解を示しません。</p>
     <p className="nv-small">集計単位：{applied.mergeWindowMs === 0 ? "個別周期" : "連続動作のまとまり"}。まとまりは復帰後の待ち時間を経て表示します。頭部角度とは別に、基準準備中・横向き・欠測を判定対象から除きます。</p>
@@ -46,5 +49,5 @@ export function NodPanel({ trial, draft, applied, locked, onDraft, onApply }: {
         <button type="button" onClick={onApply}>設定を適用して結果をクリア</button>
       </fieldset><p className="nv-small">下を向いたとき、頭部角度欄のPitchが増える向きになるよう符号を合わせます。停止しただけでは結果を保持し、次の試行へは混ぜません。</p>
     </details>
-  </section>;
+  </section>);
 }

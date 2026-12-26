@@ -39,6 +39,9 @@ export function repeatsQuestion(question: string, previous: string[]) {
 }
 
 export function responseBarrier(text: string): "declined" | "held" | "difficulty" | null {
+  if (/\b(?:i (?:do not|don't|don’t) (?:want|wish) to (?:talk|discuss|answer)|please (?:do not|don't|don’t) (?:ask|talk)|stop asking|i(?: would|'d|’d) rather not (?:talk|discuss|answer))\b/i.test(text)) return "declined";
+  if (/\b(?:not (?:right )?now|(?:talk|discuss|decide) (?:about (?:it|this) )?later|(?:put|leave) (?:it|this) (?:on hold|until later)|i(?: am|'m|’m) not ready to (?:talk|discuss|decide))\b/i.test(text)) return "held";
+  if (/\b(?:i (?:do not|don't|don’t) know|i(?: have|'ve|’ve) never thought about|i (?:cannot|can't|can’t) (?:put (?:it|this) into words|think of anything)|nothing comes to mind|i(?: am|'m|’m) not sure)\b/i.test(text)) return "difficulty";
   if (/話したくない|話したくありません|答えたくない|答えたくありません|聞かないで|考えたくない|やめて|話すのは.*(?:嫌|いや)/.test(text)) return "declined";
   if (/今は.*(?:決められ|決めたく|保留)|まだ.*決められ|今は.*(?:話せ|話さ)|保留に|あとで|後で|今度に/.test(text)) return "held";
   if (/わからない|分からない|分かんない|わかりません|分かりません|思いつかない|思いつきません|浮かばない|考えたこと.*ない|言葉.*(?:出ない|出ません|難しい)|言語化.*難しい|うまく言えない|言えません|経験したこと.*ない/.test(text)) return "difficulty";

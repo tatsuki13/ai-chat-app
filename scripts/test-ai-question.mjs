@@ -8,6 +8,7 @@ import { componentFunctions } from "./test-helpers/component-functions.mjs";
 
 process.env.OPENAI_API_KEY = "test-key-no-network";
 const baseLoad = tsLoader();
+const {languageOrJapanese}=baseLoad("lib/i18n/language.ts"), {topicPresentation}=baseLoad("lib/i18n/dictionary.ts");
 const acp = baseLoad("lib/acp-mvp.ts");
 const policy = baseLoad("lib/ai/question-policy.ts");
 const topic = acp.DISCUSSION_TOPICS[0];
@@ -231,7 +232,7 @@ test("first-stage strings and slot definitions remain unchanged", () => {
   const definitions = (text) => text.slice(text.indexOf("const TOPIC_PRESENTATIONS"), text.indexOf("export const OPTIONAL_RESEARCH_THEMES"));
   assert.equal(definitions(now), definitions(original));
   const page = readFileSync("app/session/page.tsx", "utf8");
-  assert.ok(page.includes('text: `${topic.introduction}\\n\\n${topic.openingQuestion}`'));
+
 });
 
 test("final-theme approval opens confirmation; only the explicit end-confirmation action completes the session", async () => {
@@ -359,11 +360,14 @@ test("additional question logs contain only the question even when the model sup
 });
 
 for (const opening of [true, false]) {
-  test(`question generation shows and reads only ${opening ? "the opening reminder" : "the additional question"}`, async () => {
+  test(`question generation prepares and reads only ${opening ? "the opening reminder" : "the additional question"}`, async () => {
     const prompts = [], spoken = [];
     const question = opening ? topic.openingQuestion : "花を見る時間のどのようなところが好きですか？";
     const g = {
-      crypto: globalThis.crypto, Date, console: { info() {}, warn() {} },
+      getLanguage:()=>"ja", languageOrJapanese, topicPresentation,
+      AbortController, crypto: globalThis.crypto, Date, console: { info() {}, warn() {} },
+      questionRequestContextRef:{current:null}, questionGenerationRef: {current:0}, questionPresentationRef: {current:null}, questionReadAloud: true, performance: globalThis.performance,
+      cancelActiveAiSpeechPlayback: async () => {}, currentTopicRef:{current:topic.id}, setSpeechNotice() {},
       sessionRef: { current: { id: "session-test" } }, currentTopic: topic, utterancesRef: { current: [] },
       clearPromptRestoreTimeout() {}, setBusyAction() {}, setStatusText() {}, setAiProcessingStatus() {}, setDeveloperSlotClassificationDebug() {},
       withPersistedConversation: async (id, run) => run(), getPendingPrompt: () => ({ title: "準備中" }),
@@ -375,9 +379,11 @@ for (const opening of [true, false]) {
       playSpokenContent: p => spoken.push(p),
       showTemporaryErrorPrompt: p => assert.fail(p.body), TranscriptDrainError: class extends Error {},
     };
-    componentFunctions("app/session/page.tsx", ["runNextQuestionAction", "buildQuestionText", "createQuestionPromptPanel"], g);
+    componentFunctions("app/session/page.tsx", ["runNextQuestionAction", "buildQuestionText", "presentGeneratedQuestion"], g);
     await g.runNextQuestionAction();
-    assert.equal(prompts.at(-1).body, question);
+    assert.equal(prompts.at(-1).body, "");
+    assert.equal(g.questionPresentationRef.current.prompt.body, question);
+    assert.equal(g.questionPresentationRef.current.questionId, spoken[0].questionId);
     assert.equal(prompts.at(-1).topicIntroduction, undefined);
     assert.equal(spoken.length, 1);
     assert.equal(spoken[0].contentType, "question");
@@ -388,7 +394,9 @@ for (const opening of [true, false]) {
 test("an AI decision to stop asking does not create a timer-pausing transition", async () => {
   const prompts = [];
   const g = {
-    crypto: globalThis.crypto, Date, console: { info() {}, warn() {} },
+      getLanguage:()=>"ja", languageOrJapanese, topicPresentation,
+    AbortController, crypto: globalThis.crypto, Date, console: { info() {}, warn() {} },
+    questionRequestContextRef:{current:null}, questionGenerationRef: {current:0}, cancelActiveAiSpeechPlayback: async () => {}, currentTopicRef:{current:topic.id},
     sessionRef: { current: { id: "session-test" } }, currentTopic: topic, utterancesRef: { current: [] },
     clearPromptRestoreTimeout() {}, setBusyAction() {}, setStatusText() {}, setAiProcessingStatus() {},
     setDeveloperSlotClassificationDebug() {}, withPersistedConversation: async (id, run) => run(),
@@ -410,7 +418,7 @@ test("an AI decision to stop asking does not create a timer-pausing transition",
 
 test("entering a topic still reads its introduction followed by the opening question", () => {
   const spoken = [];
-  const g = { playSpokenContent: p => spoken.push(p) };
+  const g = { getLanguage:()=>"ja", topicPresentation, playSpokenContent: p => spoken.push(p) };
   componentFunctions("app/session/page.tsx", ["playTopicPrompt"], g);
   g.playTopicPrompt(topic);
   assert.equal(spoken[0].contentType, "topic");
@@ -579,4 +587,20 @@ test("final-minutes preprocessing preserves classified progress and can retry th
   await f.slots.updateSlotsForAllTopics({ sessionId: 'session-test' });
   assert.equal(f.state.lastProcessedUtteranceId, 'u2');
   assert.deepEqual(f.requests[1].payload.conversation_log.map(item => item.id), ['u2']);
+});
+
+test('English request keeps evidence and policy intact while explicitly requesting an English question',async()=>{
+ const f=fixture(()=>action({question:'What do you value about spending time in the garden?'}));
+ const c=context({utterances:[utterance('I enjoy spending time in my garden.')]});c.language='en';const original=JSON.stringify(c.utterances);
+ const result=await f.load('lib/llm.ts').generateNextQuestionAction(c);
+ assert.equal(result.nextQuestion.question,'What do you value about spending time in the garden?');assert.equal(f.requests[0].payload.response_language,'en');assert.equal(f.requests[0].payload.opening_question,topicPresentation(topic,'en').question);assert.match(f.requests[0].system,/natural English/);assert.equal(JSON.stringify(c.utterances),original);assert.deepEqual(result.nextQuestion.policy.evidence_utterance_ids,['u1']);
+});
+test('English fixed question and language survive idempotent replay after the UI switches back to Japanese',async()=>{
+ const f=serviceFixture(()=>assert.fail('empty dialogue must not infer'),{empty:true});
+ const request={requestId:'fixed-en',sessionId:'session-test',currentTopicId:topic.id,language:'en'};
+ const result=await f.service(request);assert.equal(result.language,'en');assert.equal(result.opening_question.question,topicPresentation(topic,'en').question);
+ const replay=await f.service({...request,language:'ja'});assert.equal(replay.language,'en');assert.equal(replay.opening_question.question,result.opening_question.question);assert.equal(f.requests.length,0);
+});
+test('English questions retain the existing question count limit',async()=>{
+ const f=fixture(()=>assert.fail('limit reached'));const result=await f.load('lib/llm.ts').generateNextQuestionAction({...context({count:3}),language:'en'});assert.equal(result.nextQuestion.policy.decision_reason,'question_limit_reached');assert.equal(f.requests.length,0);
 });

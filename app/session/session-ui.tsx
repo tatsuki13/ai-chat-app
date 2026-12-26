@@ -1,4 +1,6 @@
 "use client";
+import { useLocalizedUi } from "./localized-ui";
+
 
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
@@ -7,6 +9,10 @@ export type SessionSpeakerWithUnknown = SessionSpeaker | "unknown";
 export type PromptTone = "question" | "switch" | "end" | "status" | "error";
 
 export type PromptPanelState = {
+  contentLanguage?: "ja" | "en";
+  questionId?: string;
+  sessionId?: string;
+  topicId?: string;
   title: string;
   body: string;
   tone: PromptTone;
@@ -60,7 +66,8 @@ export type RemoteMicRoleStatusLike = {
 };
 
 export function SpeechCredit() {
-  return <p className="mt-4 text-[11px] text-stone-500">音声：VOICEVOX:四国めたん</p>;
+  const ui = useLocalizedUi();
+  return ui(<p className="mt-4 text-[11px] text-stone-500">音声：日本語 VOICEVOX:四国めたん／英語 端末の標準音声</p>);
 }
 
 export function SessionShell(props: {
@@ -74,7 +81,8 @@ export function SessionShell(props: {
   inputPanel?: ReactNode;
   rightPanel?: ReactNode;
 }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <main className="min-h-dvh bg-[#f7f8f4] text-stone-950">
       <section className="mx-auto w-full max-w-[1120px] px-4 py-4">
         <div className="grid gap-4 lg:grid-cols-[minmax(0,860px)_240px]">
@@ -110,20 +118,22 @@ export function SessionShell(props: {
         <SpeechCredit />
       </section>
     </main>
-  );
+  ));
 }
 
 export function PromptPanel(props: {
   prompt: PromptPanelState | null;
   topicTitle: string;
+  /** Canonical theme definition; UI language is independent of accepted speech. */
   topicIntroduction?: string;
   topicIndex: number;
   topicCount: number;
   aiSpeechActive: boolean;
 }) {
+  const ui = useLocalizedUi();
   const topicIntroduction = props.topicIntroduction ?? props.prompt?.topicIntroduction;
   if (!props.prompt && !topicIntroduction) {
-    return (
+    return ui((
       <div className="flex min-h-[296px] flex-col justify-center overflow-hidden rounded-md border border-stone-200 bg-white px-4 py-4 lg:h-[316px]">
         <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
           話題 {props.topicIndex}/{props.topicCount}: {props.topicTitle}
@@ -132,7 +142,7 @@ export function PromptPanel(props: {
           「AIに質問してもらう」を押すと、ここにAIが読み上げる文が表示されます。「次の話題へ」では次のテーマへ移ります。
         </p>
       </div>
-    );
+    ));
   }
 
   const prompt = props.prompt ?? {
@@ -152,7 +162,7 @@ export function PromptPanel(props: {
               ? "border-stone-300 bg-white"
               : "border-sky-300 bg-sky-50";
 
-  return (
+  return ui((
     <div className={`flex min-h-[296px] flex-col overflow-hidden rounded-md border px-4 py-4 lg:h-[316px] ${toneClass}`}>
       <div className="space-y-1.5">
         <div className="w-fit rounded-full border border-emerald-100 bg-emerald-100 px-3 py-1 text-[12px] font-black text-emerald-800">
@@ -186,13 +196,13 @@ export function PromptPanel(props: {
           {topicIntroduction && (prompt.tone === "error" || prompt.tone === "end") ? (
             <div className="mb-1 text-[13px] font-bold text-stone-700">{prompt.title}</div>
           ) : null}
-          <p className="text-[22px] font-black leading-relaxed text-stone-950">
+          <p data-preserve-language={prompt.tone === "question" || Boolean(prompt.contentLanguage)} className="text-[22px] font-black leading-relaxed text-stone-950">
             {prompt.body}
           </p>
         </div>
       </div>
     </div>
-  );
+  ));
 }
 
 export function ConversationLog(props: {
@@ -208,7 +218,8 @@ export function ConversationLog(props: {
   onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
   onDelete?: (utteranceId: string) => Promise<void>;
 }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <section>
       <div className="flex items-center justify-between">
         <h2 className="text-[14px] font-black leading-tight">会話ログ</h2>
@@ -246,7 +257,7 @@ export function ConversationLog(props: {
         )}
       </div>
     </section>
-  );
+  ));
 }
 
 export function RemoteMicConversationBubble(props: {
@@ -256,11 +267,12 @@ export function RemoteMicConversationBubble(props: {
   onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
   onDelete?: (utteranceId: string) => Promise<void>;
 }) {
+  const ui = useLocalizedUi();
   if (props.entry.kind === "live") {
-    return <RemoteMicLiveSpeechBubble transcript={props.entry.transcript} />;
+    return ui(<RemoteMicLiveSpeechBubble transcript={props.entry.transcript} />);
   }
 
-  return (
+  return ui((
     <SpeechBubble
       utterance={props.entry.utterance}
       onPresented={props.onPresented}
@@ -268,15 +280,16 @@ export function RemoteMicConversationBubble(props: {
       onUpdate={props.onUpdate}
       onDelete={props.onDelete}
     />
-  );
+  ));
 }
 
 export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLike }) {
+  const ui = useLocalizedUi();
   const isSpeakerB = props.transcript.role === "caregiver";
   const isPartial = props.transcript.status === "partial";
   const isWaiting = isPartial && props.transcript.text === "…";
 
-  return (
+  return ui((
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
       <article
         className={`max-w-[88%] rounded-md border px-3 py-1.5 shadow-sm ${
@@ -306,7 +319,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
           ) : null}
         </div>
         <p className="whitespace-pre-wrap break-words text-[14px] leading-snug" aria-label={isWaiting ? "音声を認識しています" : undefined}>
-          {props.transcript.text}
+          <span data-preserve-language>{props.transcript.text}</span>
         </p>
         <time
           className={`mt-1 block text-[10px] font-bold ${
@@ -319,7 +332,7 @@ export function RemoteMicLiveSpeechBubble(props: { transcript: LiveTranscriptLik
         </time>
       </article>
     </div>
-  );
+  ));
 }
 
 export function SpeechBubble(props: {
@@ -329,6 +342,7 @@ export function SpeechBubble(props: {
   onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
   onDelete?: (utteranceId: string) => Promise<void>;
 }) {
+  const ui = useLocalizedUi();
   const normalizedSpeaker = normalizeSpeaker(props.utterance.speaker);
   const isSpeakerB = normalizedSpeaker === "caregiver";
   const [isEditing, setIsEditing] = useState(false);
@@ -397,7 +411,7 @@ export function SpeechBubble(props: {
   }
 
   if (isEditing && props.editable && props.onUpdate && props.onDelete) {
-    return (
+    return ui((
       <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
         <article className="max-w-[92%] rounded-md border border-emerald-300 bg-white px-3 py-2 shadow-sm">
           <div className="grid gap-2 sm:grid-cols-[140px_minmax(0,1fr)]">
@@ -455,10 +469,10 @@ export function SpeechBubble(props: {
           </div>
         </article>
       </div>
-    );
+    ));
   }
 
-  return (
+  return ui((
     <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
       <article
         className={`max-w-[88%] rounded-md border px-3 py-1.5 shadow-sm ${
@@ -490,7 +504,7 @@ export function SpeechBubble(props: {
           ) : null}
         </div>
         <p ref={displayedText} className="whitespace-pre-wrap break-words text-[14px] leading-snug">
-          {props.utterance.text}
+          <span data-preserve-language>{props.utterance.text}</span>
         </p>
         <time
           className={`mt-1 block text-[10px] font-bold ${
@@ -501,7 +515,7 @@ export function SpeechBubble(props: {
         </time>
       </article>
     </div>
-  );
+  ));
 }
 
 export function ActionButton(props: {
@@ -511,6 +525,7 @@ export function ActionButton(props: {
   disabled: boolean;
   onClick: () => void;
 }) {
+  const ui = useLocalizedUi();
   const tone = props.tone ?? "stone";
   const toneClass =
     tone === "emerald"
@@ -521,7 +536,7 @@ export function ActionButton(props: {
           ? "border-amber-200 bg-amber-100 text-amber-900"
           : "border-stone-500 bg-stone-500 text-white";
 
-  return (
+  return ui((
     <button
       type="button"
       disabled={props.disabled}
@@ -530,14 +545,15 @@ export function ActionButton(props: {
     >
       {props.busy ? "処理中" : props.label}
     </button>
-  );
+  ));
 }
 
 export function RemoteMicStatus(props: {
   statuses: Record<SessionSpeaker, RemoteMicRoleStatusLike>;
   showOpenLinks?: boolean;
 }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <section className="rounded-md border border-stone-200 bg-white p-3 shadow-sm">
       <h2 className="text-[14px] font-black">スマートフォンマイク</h2>
       <div className="mt-2 grid gap-2">
@@ -563,10 +579,11 @@ export function RemoteMicStatus(props: {
         </div>
       ) : null}
     </section>
-  );
+  ));
 }
 
 function MicStatusRow(props: { label: string; status: RemoteMicRoleStatusLike }) {
+  const ui = useLocalizedUi();
   const ready = props.status.ready;
   const captureState = props.status.captureState ?? "idle";
   const value = props.status.status === "connected" && props.status.realtimeConnected && captureState === "suppressed" && props.status.muted === true
@@ -577,7 +594,7 @@ function MicStatusRow(props: { label: string; status: RemoteMicRoleStatusLike })
         ? captureState === "error" ? "接続エラー" : props.status.realtimeConnected ? "接続確認中" : "マイク接続待ち"
         : "未接続";
 
-  return (
+  return ui((
     <div className="flex items-center justify-between gap-3 rounded-md border border-stone-200 bg-stone-50 px-3 py-2">
       <span className="text-[12px] font-bold text-stone-600">{props.label}</span>
       <span
@@ -588,15 +605,16 @@ function MicStatusRow(props: { label: string; status: RemoteMicRoleStatusLike })
         {value}
       </span>
     </div>
-  );
+  ));
 }
 
 export function EmptyState(props: { text: string }) {
-  return (
+  const ui = useLocalizedUi();
+  return ui((
     <div className="flex min-h-full items-center justify-center rounded-md bg-white px-4 text-center text-[13px] font-bold text-stone-500">
       {props.text}
     </div>
-  );
+  ));
 }
 
 export function createConversationEntries<

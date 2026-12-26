@@ -1,3 +1,4 @@
+import { VOICEVOX_ENGLISH_UNSUPPORTED } from "../../../../lib/i18n/language";
 import { NextResponse } from "next/server";
 import { prisma } from "../../../../lib/prisma";
 import { getAiSpeechState } from "../../../../lib/ai/speech-state";
@@ -11,6 +12,7 @@ export async function POST(request: Request) {
     if (typeof body?.sessionId !== "string" || typeof body?.playbackId !== "string" || typeof body?.text !== "string" || !body.text.trim() || body.text.length > 1500) {
       return NextResponse.json({ error: "読み上げる文章と対話を確認してください。" }, { status: 400 });
     }
+    if (body.language !== undefined && body.language !== "ja") return NextResponse.json({ error: VOICEVOX_ENGLISH_UNSUPPORTED, error_code: "unsupported_speech_language" }, { status: 422 });
     const [session, speech] = await Promise.all([
       prisma.session.findUnique({ where: { id: body.sessionId }, select: { endedAt: true } }),
       getAiSpeechState(body.sessionId),
@@ -19,6 +21,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "読み上げ対象の対話が変更されたか、中止されました。" }, { status: 409 });
     }
     const result = await generateReadAloud(body.text, request.signal);
+    console.info("[speech synthesis timing]", { playbackId: body.playbackId,
+      questionId: typeof body.questionId === "string" ? body.questionId : null,
+      startedAt: result.generationStartedAt, completedAt: result.generationCompletedAt, generationMs: result.generationMs });
     const current = await getAiSpeechState(body.sessionId);
     if (!current?.active || current.playbackId !== body.playbackId) return NextResponse.json({ error: "読み上げは中止されました。" }, { status: 409 });
     return new Response(new Uint8Array(result.audio), { headers: {

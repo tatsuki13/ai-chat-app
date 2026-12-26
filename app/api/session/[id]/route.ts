@@ -1,3 +1,4 @@
+import { LLM_PROFILE_ACTION, sessionLlmCompatibility } from "../../../../lib/ai/session-profile";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import {
@@ -34,6 +35,7 @@ export async function GET(_request: Request, context: RouteContext) {
         endedAt: true,
         currentTopicId: true,
         currentTopicIndex: true,
+        aiActionEvents: { where: { actionType: LLM_PROFILE_ACTION }, select: { metadata: true }, take: 1 },
       },
     });
 
@@ -78,6 +80,7 @@ export async function GET(_request: Request, context: RouteContext) {
     return NextResponse.json({
       session: {
         id: session.id,
+        ai_compatibility: sessionLlmCompatibility(session.aiActionEvents?.[0]?.metadata),
         participant_code: session.participantCode,
         condition: session.condition,
         started_at: session.startedAt.toISOString(),

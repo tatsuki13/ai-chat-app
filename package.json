@@ -31,6 +31,8 @@
     "test:mic-stop": "node scripts/test-mic-stop.mjs",
     "test:runtime-recovery": "node scripts/test-runtime-recovery.mjs",
     "test:runtime-integrity": "node scripts/test-runtime-integrity.mjs",
+    "test:language": "node --test scripts/test-language.mjs scripts/test-native-speech.mjs",
+    "test:question-presentation": "node --test scripts/test-question-presentation.mjs",
     "test:realtime-speech": "node scripts/test-realtime-speech.mjs",
     "test:mic-routing": "node scripts/test-mic-routing.mjs",
     "test:mic-ui": "node scripts/test-mic-presentation.mjs",

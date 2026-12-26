@@ -1,3 +1,5 @@
+import { languageOrJapanese, type Language } from "./i18n/language";
+import { topicPresentation } from "./i18n/dictionary";
 import { compactSharedPrompt } from "./ai/shared-prompt";
 import { compactMinutesPayload } from "./ai/minutes-payload";
 import { referenceCodec } from "./ai/reference-codec";
@@ -88,6 +90,7 @@ import {
 } from "./acp-mvp";
 
 type ConversationContext = {
+  language?: Language;
   sharedDialogue?: SharedDialogueMemory;
   utterances: ConversationUtterance[];
   utterancesToClassify?: ConversationUtterance[];
@@ -735,7 +738,7 @@ export async function updateSlotsAndGenerateNextQuestionAction(
   });
   let lastFailure = "invalid_result";
   for (let attempt = 1; attempt <= AI_QUESTION_LLM_MAX_ATTEMPTS; attempt += 1) {
-    const result = await requestJson<AiQuestionWithSlotUpdatesResult>(classify ? SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES : SYSTEM_AI_QUESTION_ONLY,
+    const result = await requestJson<AiQuestionWithSlotUpdatesResult>((classify ? SYSTEM_AI_QUESTION_WITH_SLOT_UPDATES : SYSTEM_AI_QUESTION_ONLY) + (context.language === "en" ? "\nWrite the question and transition_phrase in clear, natural English. All existing ACP policy, classification criteria, evidence IDs, refusal/deferral safeguards, and question limits still apply. Do not translate or modify source utterances. Keep JSON field names and all IDs unchanged." : ""),
       { ...payload, ...(attempt > 1 ? { retry_after_validation_failure: { reason: lastFailure, instruction: "Correct the invalid fields. A grounded slotless question or advance_topic is allowed; never force a question." } } : {}) },
       {}, { type: "json_object" }, {
         operation: "question", disableRetries: true, regenerationCount: attempt - 1,
@@ -841,7 +844,8 @@ function buildAiQuestionWithSlotUpdatesPayload(
 
   return {
     session: getSessionMetadata(context),
-    opening_question: currentTopic.openingQuestion,
+    opening_question: topicPresentation(currentTopic, languageOrJapanese(context.language)).question,
+    response_language: languageOrJapanese(context.language),
     dialogue_guards: buildDialogueGuards(context.utterances, context.aiQuestionHistory ?? [], currentTopic.id, subSlotStates),
     evidence_memory: buildSlotBackedQuestionMemory(currentTopic.id, subSlotStates, context.utterances),
     ...(context.sharedDialogue ? { shared_dialogue: sharedMemoryPrompt(context.sharedDialogue),
@@ -937,7 +941,7 @@ function normalizeCombinedNextQuestionAction(input: {
       || (typeof action.transition_phrase === "string" && !isSafeGeneratedAcpQuestion(action.transition_phrase))) {
     throw new AiQuestionValidationError("unsafe_question_content");
   }
-  if (repeatsQuestion(question, [topic.openingQuestion, ...(context.aiQuestionHistory ?? []).map((item) => item.content)]) || isRepeatedQuestion(context.utterances, question, topic.slot_name)) throw new AiQuestionValidationError("repeated_question");
+  if (repeatsQuestion(question, [topic.openingQuestion, topicPresentation(topic, languageOrJapanese(context.language)).question, ...(context.aiQuestionHistory ?? []).map((item) => item.content)]) || isRepeatedQuestion(context.utterances, question, topic.slot_name)) throw new AiQuestionValidationError("repeated_question");
   if (input.policy.question_count >= input.policy.question_limit) throw new AiQuestionValidationError("question_limit_reached");
   const selected = action.selected_slot_id;
   if (selected !== null && typeof selected !== "string") throw new AiQuestionValidationError("invalid_selected_slot");

@@ -9,3 +9,12 @@ test('cancelled animation frame does not commit a theme or lose the next rendere
 test('rapid topic changes only record the state that reaches its display frame',()=>{const f=fixture();f.recorder.update(state);f.recorder.update({...state,topicId:'t2',topicIndex:1});f.frame();assert.equal(f.events.length,2);assert.ok(f.events.every(e=>e.event.topicId==='t2'));f.recorder.update(state);f.frame();assert.equal(f.events.length,4);});
 test('status and arbitrary switch text are not questions; a generated or redisplayed question is',()=>{const f=fixture();f.recorder.update({...state,prompt:{tone:'status',body:'Waiting'}});f.frame();assert.equal(f.events.length,1);f.recorder.update({...state,prompt:{tone:'switch',body:'Change topic'}});f.frame();assert.equal(f.events.length,1);f.recorder.update({...state,prompt:{tone:'question',body:'Generated?'}});f.frame();assert.equal(f.events.length,2);f.recorder.update({...state,prompt:{tone:'error',body:'Error'}});f.frame();f.recorder.update({...state,prompt:{tone:'question',body:'Generated?'}});f.frame();assert.equal(f.events.length,3);});
 test('inactive or changed sessions cancel pending records and never publish to the old session',()=>{const f=fixture();f.recorder.update(state);f.recorder.update({...state,active:false});f.frame();assert.equal(f.events.length,0);f.recorder.update({...state,sessionId:'new'});f.frame();assert.ok(f.events.every(e=>e.sessionId==='new'));f.recorder.update({...state,active:false});f.recorder.update(state);f.frame();assert.equal(f.events.length,4);});
+test('question IDs distinguish identical generated texts, while retrying the same question does not duplicate display records',()=>{
+ const f=fixture();const initial={...state,prompt:{tone:'status',body:'読み上げを準備しています'}};
+ f.recorder.update(initial);f.frame();assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,0);
+ const visible={...state,prompt:{tone:'question',body:'同じ確定文',questionId:'q-1'}};
+ f.recorder.update(visible);f.frame();f.recorder.update(visible);f.frame();
+ assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,1);assert.equal(f.events.at(-1).event.promptEventId,'q-1');
+ f.recorder.update({...visible,prompt:{...visible.prompt,questionId:'q-2'}});f.frame();
+ assert.equal(f.events.filter(e=>e.event.eventType==='question_display').length,2);assert.equal(f.events.at(-1).event.promptEventId,'q-2');assert.ok(!JSON.stringify(f.events).includes('同じ確定文'));
+});

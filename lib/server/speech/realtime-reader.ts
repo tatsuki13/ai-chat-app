@@ -39,7 +39,9 @@ export async function generateReadAloud(text: string, signal?: AbortSignal) {
     if (audio.length <= 44 || audio.length > 3000000 || audio.toString("ascii", 0, 4) !== "RIFF" || audio.toString("ascii", 8, 12) !== "WAVE") {
       throw new ReadAloudError("読み上げ音声の形式を確認してください。", "invalid_audio");
     }
-    return { audio, generationMs: Date.now() - startedAt };
+    const completedAt = Date.now();
+    return { audio, generationMs: completedAt - startedAt,
+      generationStartedAt: new Date(startedAt).toISOString(), generationCompletedAt: new Date(completedAt).toISOString() };
   } catch (error) {
     if (timedOut) throw new ReadAloudError("読み上げ音声の生成がタイムアウトしました。もう一度お試しください。", "speech_timeout", 504);
     if (controller.signal.aborted) throw new ReadAloudError("読み上げを中止しました。", "cancelled", 499);
