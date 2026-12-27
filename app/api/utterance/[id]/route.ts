@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { normalizeConversationSpeaker } from "../../../../lib/acp-mvp";
 import { resetSlotProcessingAfterUtteranceChange } from "../../../../lib/acp-store";
 import { prisma } from "../../../../lib/prisma";
 import { assertConversationOpen, ConversationWriteError, withConversationLock } from "../../../../lib/server/conversation-write";
@@ -16,14 +15,13 @@ type RouteContext = {
 export async function PATCH(request: Request, context: RouteContext) {
   try {
     const { id } = await context.params;
-    const body = await request.json();
-    const rawSpeaker = requiredString(body.speaker);
-    const speaker = normalizeSpeaker(rawSpeaker);
-    const text = requiredString(body.text);
+    const body = await request.json().catch(() => null);
+    const text = requiredString(body?.text);
 
-    if (!isSpeaker(rawSpeaker) || !text) {
+    // Editing a finalized transcript must never change its capture metadata.
+    if (!body || Array.isArray(body) || Object.keys(body).some(key => key !== "text") || !text) {
       return NextResponse.json(
-        { error: "speaker and text are required" },
+        { error: "Only non-empty text can be updated" },
         { status: 400 },
       );
     }
@@ -35,7 +33,6 @@ export async function PATCH(request: Request, context: RouteContext) {
       const saved = await tx.sessionUtterance.update({
         where: { id },
         data: {
-          speaker,
           text,
         },
       });
@@ -56,6 +53,7 @@ export async function PATCH(request: Request, context: RouteContext) {
         source: utterance.source,
         analysis_version: utterance.analysisVersion,
         created_at: utterance.createdAt.toISOString(),
+        updated_at: utterance.updatedAt.toISOString(),
       },
     });
   } catch (error) {
@@ -105,12 +103,4 @@ export async function DELETE(_request: Request, context: RouteContext) {
 
 function requiredString(value: unknown) {
   return typeof value === "string" ? value.trim() : "";
-}
-
-function normalizeSpeaker(value: string) {
-  return normalizeConversationSpeaker(value);
-}
-
-function isSpeaker(value: string): value is "elder" | "caregiver" {
-  return value === "elder" || value === "caregiver";
 }

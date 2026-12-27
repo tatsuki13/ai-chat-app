@@ -215,8 +215,7 @@ export function ConversationLog(props: {
   logScrollRef?: RefObject<HTMLDivElement | null>;
   logEndRef?: RefObject<HTMLDivElement | null>;
   editable?: boolean;
-  onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
-  onDelete?: (utteranceId: string) => Promise<void>;
+  onUpdate?: (utteranceId: string, text: string) => Promise<void>;
 }) {
   const ui = useLocalizedUi();
   return ui((
@@ -249,7 +248,6 @@ export function ConversationLog(props: {
                 entry={entry}
                 editable={props.editable}
                 onUpdate={props.onUpdate}
-                onDelete={props.onDelete}
               />
             ))}
             <div ref={props.logEndRef} />
@@ -264,8 +262,7 @@ export function RemoteMicConversationBubble(props: {
   entry: RemoteMicConversationEntryLike;
   editable?: boolean;
   onPresented?: (utteranceId: string, element: HTMLElement) => void;
-  onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
-  onDelete?: (utteranceId: string) => Promise<void>;
+  onUpdate?: (utteranceId: string, text: string) => Promise<void>;
 }) {
   const ui = useLocalizedUi();
   if (props.entry.kind === "live") {
@@ -278,7 +275,6 @@ export function RemoteMicConversationBubble(props: {
       onPresented={props.onPresented}
       editable={props.editable}
       onUpdate={props.onUpdate}
-      onDelete={props.onDelete}
     />
   ));
 }
@@ -339,14 +335,12 @@ export function SpeechBubble(props: {
   utterance: UtteranceLike;
   editable?: boolean;
   onPresented?: (utteranceId: string, element: HTMLElement) => void;
-  onUpdate?: (utteranceId: string, speaker: SessionSpeaker, text: string) => Promise<void>;
-  onDelete?: (utteranceId: string) => Promise<void>;
+  onUpdate?: (utteranceId: string, text: string) => Promise<void>;
 }) {
   const ui = useLocalizedUi();
   const normalizedSpeaker = normalizeSpeaker(props.utterance.speaker);
   const isSpeakerB = normalizedSpeaker === "caregiver";
   const [isEditing, setIsEditing] = useState(false);
-  const [editSpeaker, setEditSpeaker] = useState<SessionSpeaker>(normalizedSpeaker);
   const [editText, setEditText] = useState(props.utterance.text);
   const [isSaving, setIsSaving] = useState(false);
   const [errorText, setErrorText] = useState("");
@@ -354,7 +348,6 @@ export function SpeechBubble(props: {
   useEffect(() => {
     if (isEditing) return;
 
-    setEditSpeaker(normalizeSpeaker(props.utterance.speaker));
     setEditText(props.utterance.text);
     setErrorText("");
   }, [
@@ -373,12 +366,12 @@ export function SpeechBubble(props: {
   }, [props.utterance.id, props.onPresented, isEditing]);
 
   async function saveEdit() {
-    if (!props.onUpdate) return;
+    if (!props.editable || !props.onUpdate || isSaving || !editText.trim()) return;
     setIsSaving(true);
     setErrorText("");
 
     try {
-      await props.onUpdate(props.utterance.id, editSpeaker, editText);
+      await props.onUpdate(props.utterance.id, editText);
       setIsEditing(false);
     } catch (error) {
       setErrorText(
@@ -391,45 +384,18 @@ export function SpeechBubble(props: {
     }
   }
 
-  async function deleteEdit() {
-    if (!props.onDelete) return;
-    setIsSaving(true);
-    setErrorText("");
-
-    try {
-      await props.onDelete(props.utterance.id);
-      setIsEditing(false);
-    } catch (error) {
-      setErrorText(
-        error instanceof Error && error.message
-          ? error.message
-          : "発話を削除できませんでした。",
-      );
-    } finally {
-      setIsSaving(false);
-    }
-  }
-
-  if (isEditing && props.editable && props.onUpdate && props.onDelete) {
+  if (isEditing && props.editable && props.onUpdate) {
     return ui((
       <div className={`flex ${isSpeakerB ? "justify-end" : "justify-start"}`}>
         <article className="max-w-[92%] rounded-md border border-emerald-300 bg-white px-3 py-2 shadow-sm">
-          <div className="grid gap-2 sm:grid-cols-[140px_minmax(0,1fr)]">
-            <select
-              value={editSpeaker}
-              onChange={(event) => setEditSpeaker(event.target.value as SessionSpeaker)}
-              disabled={isSaving}
-              className="min-h-9 rounded-md border border-stone-300 bg-white px-2 text-[12px] font-black text-stone-700 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100"
-            >
-              <option value="elder">本人</option>
-              <option value="caregiver">介護者</option>
-            </select>
+          <div>
             <textarea
+              aria-label="発話の本文"
               value={editText}
               onChange={(event) => setEditText(event.target.value)}
               disabled={isSaving}
               rows={3}
-              className="min-h-20 resize-y rounded-md border border-stone-300 bg-white px-2 py-2 text-[13px] font-bold leading-relaxed text-stone-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100"
+              className="w-full min-h-20 resize-y rounded-md border border-stone-300 bg-white px-2 py-2 text-[13px] font-bold leading-relaxed text-stone-900 outline-none focus:border-emerald-600 focus:ring-2 focus:ring-emerald-100 disabled:bg-stone-100"
             />
           </div>
           {errorText ? (
@@ -441,7 +407,6 @@ export function SpeechBubble(props: {
             <button
               type="button"
               onClick={() => {
-                setEditSpeaker(normalizeSpeaker(props.utterance.speaker));
                 setEditText(props.utterance.text);
                 setIsEditing(false);
               }}
@@ -449,14 +414,6 @@ export function SpeechBubble(props: {
               className="min-h-8 rounded-md border border-stone-300 bg-white px-3 text-[12px] font-black text-stone-700 disabled:text-stone-400"
             >
               取消
-            </button>
-            <button
-              type="button"
-              onClick={() => void deleteEdit()}
-              disabled={isSaving}
-              className="min-h-8 rounded-md border border-red-200 bg-red-50 px-3 text-[12px] font-black text-red-700 disabled:text-stone-400"
-            >
-              削除
             </button>
             <button
               type="button"
@@ -489,7 +446,7 @@ export function SpeechBubble(props: {
           >
             {speakerLabel(normalizedSpeaker)}
           </div>
-          {props.editable && props.onUpdate && props.onDelete ? (
+          {props.editable && props.onUpdate ? (
             <button
               type="button"
               onClick={() => setIsEditing(true)}

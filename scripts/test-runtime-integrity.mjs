@@ -13,7 +13,7 @@ test("manual additions, edits and deletions are blocked during final minutes gen
     addUtterance: () => assert.fail("must not save"), updateUtterance: () => assert.fail("must not edit"), deleteUtterance: () => assert.fail("must not delete") };
   componentFunctions(page, ["handleSubmit", "handleUpdateUtterance", "handleDeleteUtterance"], g);
   await g.handleSubmit({ preventDefault() {} });
-  await assert.rejects(g.handleUpdateUtterance("u", "elder", "変更"), /編集できません/);
+  await assert.rejects(g.handleUpdateUtterance("u", "変更"), /編集できません/);
   await assert.rejects(g.handleDeleteUtterance("u"), /編集できません/);
 });
 
@@ -158,7 +158,7 @@ for (const method of ["POST", "PATCH", "DELETE"]) {
   for (const ended of [false, true]) {
     test(`utterance ${method} checks session state under the same lock as minutes: ended=${ended}`, async () => {
       const operations = [];
-      const utterance = { ...row("u", "発言"), sessionId: "s", createdAt: new Date(0) };
+      const utterance = { ...row("u", "発言"), sessionId: "s", createdAt: new Date(0), updatedAt: new Date(0) };
       const db = { async $transaction(run) { return run(db); }, async $queryRaw() { operations.push("lock"); },
         session: { findUnique: async () => ({ startedAt: new Date(0), dialogueStartedAt: new Date(0), endedAt: ended ? new Date() : null }) },
         sessionUtterance: {
@@ -171,7 +171,7 @@ for (const method of ["POST", "PATCH", "DELETE"]) {
       const load = tsLoader({ "lib/prisma.ts": { prisma: db }, "lib/acp-store.ts": { resetSlotProcessingAfterUtteranceChange: async () => {} } });
       const route = load(method === "POST" ? "app/api/utterance/route.ts" : "app/api/utterance/[id]/route.ts");
       const response = await route[method](new Request("http://localhost/api/utterance", { method,
-        ...(method !== "DELETE" ? { body: JSON.stringify({ session_id: "s", speaker: "elder", text: "発言" }) } : {}),
+        ...(method !== "DELETE" ? { body: JSON.stringify(method === "PATCH" ? { text: "発言" } : { session_id: "s", speaker: "elder", text: "発言" }) } : {}),
       }), { params: Promise.resolve({ id: "u" }) });
       assert.equal(response.status, ended ? 409 : 200);
       assert.deepEqual(operations, ended ? ["lock"] : ["lock", "write"]);

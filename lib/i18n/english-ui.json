@@ -356,6 +356,7 @@
   "本人用・介護者用の両方のマイク接続を確認してから開始します。": "Both the person's and family member / caregiver's microphones must be connected before starting.",
   "本人用・介護者用スマホでマイクページを開いて接続してください。": "Open the microphone page on both smartphones and connect them.",
   "本文を入力してください。": "Enter the utterance text.",
+  "発話の本文": "Utterance text",
   "根拠と前後の会話（保存時の原文） #": "Evidence and surrounding conversation (original text when saved) #",
   "根拠発話": "Supporting utterance",
   "検出を停止しました": "Detection stopped",

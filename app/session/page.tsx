@@ -1806,7 +1806,6 @@ function SessionPageClient() {
 
   async function handleUpdateUtterance(
     utteranceId: string,
-    nextSpeaker: Speaker,
     nextText: string,
   ) {
     if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
@@ -1821,7 +1820,7 @@ function SessionPageClient() {
         setUtterances((current) =>
           syncUtterancesRef(current.map((utterance) =>
             utterance.id === utteranceId
-              ? { ...utterance, speaker: nextSpeaker, text }
+              ? { ...utterance, text }
               : utterance,
           )),
         );
@@ -1829,12 +1828,14 @@ function SessionPageClient() {
         return;
       }
 
-      const updated = await updateUtterance(utteranceId, nextSpeaker, text);
+      const updated = await updateUtterance(utteranceId, text);
       if (sessionRef.current?.id !== actionSessionId) return;
       setUtterances((current) =>
-        current.map((utterance) =>
-          utterance.id === utteranceId ? updated : utterance,
-        ),
+        syncUtterancesRef(current.map((utterance) =>
+          utterance.id === utteranceId
+            ? { ...utterance, text: updated.text, updated_at: updated.updated_at }
+            : utterance,
+        )),
       );
       setStatusText(getAudioAwareSavedStatus());
     } catch (error) {
@@ -3848,9 +3849,9 @@ async function completeSession() {
                       <SharedRemoteMicConversationBubble
                         key={entry.key}
                         entry={entry}
+                        editable={Boolean(session) && completionState === "active" && !session?.ended_at && !busyAction}
                         onPresented={displayTiming.isActive(session?.id ?? "") ? recordDisplayedUtterance : undefined}
                         onUpdate={handleUpdateUtterance}
-                        onDelete={handleDeleteUtterance}
                       />
                     ))}
                     <div ref={logEndRef} />
@@ -5443,13 +5444,11 @@ async function addUtterance(
 
 async function updateUtterance(
   utteranceId: string,
-  speaker: Speaker,
   text: string,
 ): Promise<Utterance> {
   const data = await patchJson<{ utterance: Utterance }>(
     `/api/utterance/${encodeURIComponent(utteranceId)}`,
     {
-      speaker,
       text,
     },
   );
