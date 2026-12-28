@@ -522,6 +522,61 @@ test("final-minutes preprocessing rejects partial classification instead of trea
   assert.equal(f.state.lastProcessedUtteranceId, null);
 });
 
+function caregiverClassification(overrides = {}) {
+  return {
+    mainSlotId: topic.id,
+    subSlotId: acp.createEmptySubSlotStates().find(item => item.mainSlotId === topic.id).subSlotId,
+    relevantMentionPresent: true, responsePresent: true, specificContentPresent: true,
+    reasonPresent: false, conditionPresent: false, examplePresent: false,
+    ambiguityPresent: false, conflictPresent: false,
+    responseMeaning: "preference_expressed", evidenceType: "caregiver_report_only",
+    evidenceUtteranceIds: ["u1"], ...overrides,
+  };
+}
+
+test("caregiver-only evidence is reviewed without recording it as the elder's wishes", async () => {
+  const candidate = caregiverClassification();
+  const f = fixture(() => ({ classifications: [candidate], slot_updates: [candidate], unmatchedUtteranceIds: [] }));
+  const c = context({ incomplete: true, utterances: [utterance("本人は庭の花を見る暮らしを続けたいそうです。", "u1", "caregiver")] });
+  const result = await f.load("lib/llm.ts").updateSlotStateBundleFromConversation(c);
+  assert.equal(result.debug.summary.llmSucceeded, true);
+  assert.equal(result.debug.rejected[0].reason, "non_elder_evidence");
+  assert.deepEqual(result.debug.accepted, []);
+  assert.deepEqual(result.subSlotStates, c.subSlotStates);
+  assert.deepEqual(result.debug.classifiedUtteranceIds, ["u1"]);
+});
+
+test("combined classification and question generation also reviews excluded caregiver evidence", async () => {
+  const candidate = caregiverClassification();
+  const f = fixture(() => ({ slot_updates: [candidate], unmatchedUtteranceIds: ["u2"],
+    next_action: action({ evidence_utterance_ids: ["u2"] }) }));
+  const c = context({ incomplete: true, utterances: [utterance("本人は庭の花を見る暮らしを続けたいそうです。", "u1", "caregiver"),
+    utterance("毎朝、庭の花を見るのが楽しみです。", "u2", "elder", "2026-10-01T00:02:00.000Z")] });
+  const result = await f.generate(c);
+  assert.deepEqual(result.debug.classifiedUtteranceIds, ["u1", "u2"]);
+  assert.deepEqual(result.debug.accepted, []);
+  assert.equal(result.debug.rejected[0].reason, "non_elder_evidence");
+  assert.deepEqual(result.subSlotStates, c.subSlotStates);
+});
+
+test("final-minutes preprocessing moves past reviewed caregiver speech and later unmatched speech", async () => {
+  const candidate = caregiverClassification();
+  const f = serviceFixture(() => ({ classifications: [candidate], slot_updates: [candidate], unmatchedUtteranceIds: ["u2"] }));
+  f.context.utterances = [utterance("本人は庭の花を見る暮らしを続けたいそうです。", "u1", "caregiver"),
+    utterance("今日は晴れていますね。", "u2", "elder", "2026-10-01T00:02:00.000Z")];
+  await f.slots.updateSlotsForAllTopics({ sessionId: "session-test" });
+  assert.equal(f.state.lastProcessedUtteranceId, "u2");
+  assert.equal(f.requests.length, 1);
+});
+
+test("a malformed classification still blocks progress even when the same speech has caregiver-only evidence", async () => {
+  const classifications = [caregiverClassification(), caregiverClassification({ subSlotId: "invented-slot" })];
+  const f = serviceFixture(() => ({ classifications, slot_updates: classifications, unmatchedUtteranceIds: ["u1"] }));
+  f.context.utterances = [utterance("本人は庭の花を見る暮らしを続けたいそうです。", "u1", "caregiver")];
+  await assert.rejects(f.slots.updateSlotsForAllTopics({ sessionId: "session-test" }), /slot_classification_incomplete/);
+  assert.equal(f.state.lastProcessedUtteranceId, null);
+});
+
 test("final-minutes preprocessing preserves classified progress and can retry the omitted remainder", async () => {
   let includeAll = false;
   const f = serviceFixture(payload => ({ classifications: [], slot_updates: [],

@@ -50,6 +50,7 @@
     "test:session-stereo": "node scripts/test-session-stereo.mjs",
     "evaluate:stereo-onset": "node scripts/evaluate-stereo-onset-regression.mjs",
     "dev:gemma26": "node scripts/dev-local-llm.mjs gemma26",
+    "dev:openai": "node scripts/dev-local-llm.mjs openai",
     "test:local-llm-launch": "node --test scripts/test-local-llm-launch.mjs",
     "test:llm-provider": "node scripts/test-llm-provider.mjs"
   },

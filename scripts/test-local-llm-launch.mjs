@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { EventEmitter } from "node:events";
 import { launchLocalLlm } from "./dev-local-llm.mjs";
 
-function fixture(t, { failModel = false, args = [] } = {}) {
+function fixture(t, { failModel = false, args = [], expectedDatabaseProvider = "local" } = {}) {
   const previous = { ...process.env };
   t.after(() => {
     for (const key of Object.keys(process.env)) if (!(key in previous)) delete process.env[key];
@@ -15,7 +15,7 @@ function fixture(t, { failModel = false, args = [] } = {}) {
   const child = new EventEmitter();
   child.kill = signal => { killed.push(signal); queueMicrotask(() => child.emit("exit", 0)); };
   const load = path => path === "lib/db-config.ts" ? {
-    resolveDatabaseConfig: () => { assert.equal(process.env.DB_PROVIDER, "local"); return { target: { provider: "local", database: "acp_test" } }; },
+    resolveDatabaseConfig: () => { assert.equal(process.env.DB_PROVIDER, expectedDatabaseProvider); return { target: { provider: expectedDatabaseProvider, database: "acp_test" } }; },
   } : {
     async inspectLocalLlmModels() {
       order.push("inspect"); if (failModel) throw new Error("model unavailable");
@@ -33,6 +33,34 @@ function fixture(t, { failModel = false, args = [] } = {}) {
   };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test("OpenAI launch overrides local-only LLM settings, preserves DB settings, and skips Ollama", async t => {
+  const f = fixture(t, { expectedDatabaseProvider: "neon", failModel: true });
+  Object.assign(process.env, {
+    LLM_PROVIDER: "ollama", LLM_DIALOGUE_PROVIDER: "ollama", LLM_MINUTES_PROVIDER: "ollama",
+    LLM_LOCAL_ONLY: "1", OPENAI_DIALOGUE_MODEL: "other-model", OPENAI_MINUTES_MODEL: "other-model",
+  });
+  const pending = f.run("openai"); await tick();
+  assert.deepEqual(f.order, ["environment", "launch"]);
+  const [, args, { env }] = f.spawned[0];
+  assert.match(args[0], /scripts\/start-system\.mjs$/);
+  for (const key of ["LLM_PROVIDER", "LLM_DIALOGUE_PROVIDER", "LLM_MINUTES_PROVIDER"]) assert.equal(env[key], "openai");
+  assert.equal(env.LLM_LOCAL_ONLY, "0");
+  assert.equal(env.OPENAI_DIALOGUE_MODEL, "gpt-6.1-terra");
+  assert.equal(env.OPENAI_MINUTES_MODEL, "gpt-6.1-terra");
+  assert.equal(env.OPENAI_API_KEY, "never-forward-this-key");
+  assert.equal(env.DB_PROVIDER, "neon"); assert.equal(env.DB_LOCAL_ONLY, "0");
+  assert.equal(JSON.stringify(f.logs).includes("never-forward-this-key"), false);
+  f.signals.emit("SIGINT"); assert.equal(await pending, 0);
+  assert.deepEqual(f.killed, ["SIGINT"]);
+});
+
+test("OpenAI launch without an API key stops before starting services", async t => {
+  const f = fixture(t, { expectedDatabaseProvider: "neon" });
+  process.env.OPENAI_API_KEY = " ";
+  await assert.rejects(f.run("openai"), /OPENAI_API_KEY is not configured/);
+  assert.equal(f.spawned.length, 0);
+});
 
 for (const [profile, expected, think] of [
   ["gemma26", "gemma4:26b-a4b-it-q4_K_M", "false"],

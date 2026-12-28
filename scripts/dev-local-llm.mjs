@@ -12,13 +12,26 @@ export async function launchLocalLlm(profile = "gemma26", args = [], {
   load = tsLoader(), spawnChild = spawn, signals = process, log = console.info,
 } = {}) {
   loadEnvironment();
-  configureLocalLlm(profile);
+  const label = profile === "openai" ? "OpenAI" : "Gemma26";
+  if (profile === "openai") {
+    if (!process.env.OPENAI_API_KEY?.trim()) throw new Error("OPENAI_API_KEY is not configured");
+    Object.assign(process.env, {
+      LLM_PROVIDER: "openai",
+      LLM_DIALOGUE_PROVIDER: "openai",
+      LLM_MINUTES_PROVIDER: "openai",
+      LLM_LOCAL_ONLY: "0",
+      OPENAI_DIALOGUE_MODEL: "gpt-6.1-terra",
+      OPENAI_MINUTES_MODEL: "gpt-6.1-terra",
+    });
+  } else {
+    configureLocalLlm(profile);
+  }
   const { resolveDatabaseConfig } = load("lib/db-config.ts");
   const { describeLlmConfiguration, inspectLocalLlmModels } = load("lib/ai/provider.ts");
   const database = resolveDatabaseConfig("app").target;
   // Verify installed local weights before starting any application or audio service.
-  await pinLocalModels(inspectLocalLlmModels);
-  log("[Gemma26 startup]", { profile, database, llm: describeLlmConfiguration() });
+  if (profile !== "openai") await pinLocalModels(inspectLocalLlmModels);
+  log(`[${label} startup]`, { profile, database, llm: describeLlmConfiguration() });
 
   const hasPort = args.some(arg => arg === "--port" || arg.startsWith("--port=") || arg === "-p");
   const child = spawnChild(process.execPath, [fileURLToPath(new URL("./start-system.mjs", import.meta.url)), "dev", "--webpack",
@@ -45,7 +58,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
     const [profile = "gemma26", ...args] = process.argv.slice(2);
     process.exitCode = await launchLocalLlm(profile, args);
   } catch (error) {
-    console.error(`[Gemma26 startup] ${error.message}`);
+    console.error(`[${process.argv[2] === "openai" ? "OpenAI" : "Gemma26"} startup] ${error.message}`);
     process.exitCode = 1;
   }
 }

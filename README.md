@@ -217,6 +217,13 @@ tailscale serve status
 
 ## 毎回の起動
 
+GPT-6.1 Terraを明示して使う場合は `npm run dev:openai` を実行します。
+`.env.local` の `OPENAI_API_KEY` が必要です。質問生成・分類・議事録作成をOpenAIに切り替え、
+DB・Whisper・VOICEVOX・アプリをまとめて起動します。DBの接続設定は変更しません。
+Gemma26を使う場合は `npm run dev:gemma26` です。同時に起動せず、Ctrl+Cで停止してから切り替えてください。
+モデル設定が異なる既存セッションは使えないため、切り替え後は新しい参加者IDで開始します。
+ポート指定は `npm run dev:openai -- --port 3001` のように渡せます。
+
 ### 1. 一つのコマンドで起動する
 
 初回準備を終えたPCでは、次だけで起動できます。VOICEVOXエディタやDBを手動で起動する必要はありません。
