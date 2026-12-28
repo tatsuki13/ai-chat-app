@@ -195,13 +195,13 @@ export async function resetSlotProcessingAfterUtteranceChange(
   ]);
 }
 
-export async function createInitialSlotStates(sessionId: string) {
+export async function createInitialSlotStates(sessionId: string, client: PrismaClientLike = prisma) {
   const slots = createEmptySlotStates();
   const subSlots = createEmptySubSlotStates();
 
   await Promise.all(
     slots.map((slot) =>
-      prisma.slotState.upsert({
+      client.slotState.upsert({
         where: {
           sessionId_slotName: {
             sessionId,
@@ -219,7 +219,7 @@ export async function createInitialSlotStates(sessionId: string) {
       }),
     ),
   );
-  await saveSubSlotStates(sessionId, subSlots);
+  await saveSubSlotStates(sessionId, subSlots, client);
 
   return slots;
 }

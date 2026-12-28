@@ -134,6 +134,29 @@ test('partial transcripts stay read-only and saving is blocked if editing become
  tree = f.render({ onUpdate }); nodes(tree).find(node => node.type === 'textarea').props.onChange({ target: { value: '   ' } });
  tree = f.render({ onUpdate }); assert.equal(button(tree, '保存').props.disabled, true); assert.deepEqual(calls, []);
 });
+test('cancelling a failed text correction releases dependent actions without saving the draft', async () => {
+ const f = bubbleFixture(), edits = new UtteranceEdits();
+ const g = { sessionRef: { current: { id: 's' } }, utteranceEditsRef: { current: edits } };
+ componentFunctions(page, ['handleCancelUtteranceEdit'], g);
+ const props = {
+  onUpdate: (id) => edits.save('s', id, async () => { throw new Error('save failed'); }),
+  onCancelEdit: g.handleCancelUtteranceEdit,
+ };
+ // Verify the callback is forwarded through the shared conversation bubble.
+ const forwarded = f.ui.RemoteMicConversationBubble({ ...props, editable: true, entry: { kind: 'final', utterance: f.utterance } });
+ assert.equal(forwarded.props.onCancelEdit, props.onCancelEdit);
+ button(f.render(props), '編集').props.onClick();
+ let tree = f.render(props);
+ nodes(tree).find(node => node.type === 'textarea').props.onChange({ target: { value: 'unsaved correction' } });
+ button(f.render(props), '保存').props.onClick();
+ await new Promise(resolve => setImmediate(resolve));
+ await assert.rejects(edits.wait('s'), /save failed/);
+ button(f.render(props), '取消').props.onClick();
+ await edits.wait('s');
+ button(f.render(props), '編集').props.onClick();
+ tree = f.render(props);
+ assert.equal(nodes(tree).find(node => node.type === 'textarea').props.value, f.utterance.text);
+});
 test('the session page enables editing only during an active session outside blocking operations', () => {
  const source = ts.createSourceFile(page, readFileSync(page, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
  let expression;

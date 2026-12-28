@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:session-start": "node --test scripts/test-session-start.mjs",
     "test:theme-minutes": "node --test scripts/test-theme-minutes.mjs",
     "test:shared-dialogue": "node --test scripts/test-shared-dialogue.mjs",
     "test:shared-extraction": "node --test scripts/test-shared-extraction.mjs",

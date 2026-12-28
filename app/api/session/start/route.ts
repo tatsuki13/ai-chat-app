@@ -32,18 +32,21 @@ export async function POST(request: Request) {
       }
     }
 
-    const session = await prisma.session.create({
-      data: {
-        ...localLlmSessionData(),
-        protocolVersion: DIALOGUE_PROTOCOL_VERSION,
-        aiPolicyVersion: QUESTION_POLICY_VERSION,
-        participantCode,
-        condition,
-        currentTopicId: DISCUSSION_TOPICS[0]?.id,
-        currentTopicIndex: 0,
-      },
+    const { session, slotStates } = await prisma.$transaction(async tx => {
+      const session = await tx.session.create({
+        data: {
+          ...localLlmSessionData(),
+          protocolVersion: DIALOGUE_PROTOCOL_VERSION,
+          aiPolicyVersion: QUESTION_POLICY_VERSION,
+          participantCode,
+          condition,
+          currentTopicId: DISCUSSION_TOPICS[0]?.id,
+          currentTopicIndex: 0,
+        },
+      });
+      const slotStates = await createInitialSlotStates(session.id, tx);
+      return { session, slotStates };
     });
-    const slotStates = await createInitialSlotStates(session.id);
 
     return NextResponse.json({
       session: {

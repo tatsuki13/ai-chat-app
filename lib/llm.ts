@@ -663,10 +663,6 @@ export async function updateSlotStateBundleFromConversation(
       subSlotStates: applied.subSlotStates,
     debug: {
       ...applied.debug,
-      classifiedUtteranceIds: [...new Set([
-        ...applied.debug.accepted.flatMap((item) => normalizeEvidenceIds(item.evidenceUtteranceIds)),
-        ...normalizeEvidenceIds(result.unmatchedUtteranceIds).filter((id) => utterancesToClassify.some((item) => item.id === id)),
-      ])].filter((id) => !applied.debug.rejected.some((item) => item.utteranceIds.includes(id))),
       skippedClassification: false,
     },
   };
@@ -753,15 +749,9 @@ export async function updateSlotsAndGenerateNextQuestionAction(
       const applied = applySlotClassifications({ result: { classifications, unmatchedUtteranceIds, __requestMeta: result.__requestMeta }, utterances: pending, currentStates: subSlotStates, currentTopic: topic.id, sessionId: context.sessionId });
       const updatedSlots = deriveMainSlotStatesFromSubSlots(slotStates, applied.subSlotStates, context.utterances);
       const nextQuestion = normalizeCombinedNextQuestionAction({ result, context: { ...current, slotStates: updatedSlots, subSlotStates: applied.subSlotStates }, currentTopic: topic, candidates, policy, guards: buildDialogueGuards(context.utterances, context.aiQuestionHistory ?? [], topic.id, applied.subSlotStates), payload });
-      const pendingIds = new Set(pending.map((item) => item.id));
-      const rejectedIds = new Set(applied.debug.rejected.flatMap((item) => item.utteranceIds));
-      const classifiedIds = [...new Set([
-        ...applied.debug.accepted.flatMap((item) => normalizeEvidenceIds(item.evidenceUtteranceIds)),
-        ...unmatchedUtteranceIds.filter((id) => typeof id === "string" && pendingIds.has(id)),
-      ])].filter((id) => !rejectedIds.has(id));
       logLlmValidation(result.__requestMeta?.callId, "question", "valid");
       return { slotStates: updatedSlots, subSlotStates: applied.subSlotStates,
-        debug: { ...applied.debug, classifiedUtteranceIds: classifiedIds, skippedClassification: pending.length === 0 }, nextQuestion,
+        debug: { ...applied.debug, skippedClassification: pending.length === 0 }, nextQuestion,
         nextActionDebug: { llmActionType: result.next_action?.type ?? null, llmTargetSubSlotId: result.next_action?.selected_slot_id ?? null,
           acceptedActionType: nextQuestion.no_relevant_followup ? "advance_topic" as const : "ask_question" as const, reason: nextQuestion.reason } };
     } catch (error) {
@@ -1117,10 +1107,23 @@ function applySlotClassifications(input: {
     accepted.push(candidate);
   }
 
+  // A valid candidate excluded by the speaker-consent rule has been reviewed,
+  // but must never update the elder's wishes. Other invalid candidates still
+  // block cursor progress, even if another candidate uses the same utterance.
+  const excluded = rejected.filter(item => item.reason === "non_elder_evidence");
+  const blockedIds = new Set(rejected
+    .filter(item => item.reason !== "non_elder_evidence")
+    .flatMap(item => item.utteranceIds));
+  const reviewedIds = [...new Set([
+    ...accepted.flatMap(item => normalizeEvidenceIds(item.evidenceUtteranceIds)),
+    ...excluded.flatMap(item => item.utteranceIds),
+    ...normalizeEvidenceIds(input.result.unmatchedUtteranceIds),
+  ])].filter(id => utteranceIds.has(id) && !blockedIds.has(id));
+
   return {
     subSlotStates: [...byKey.values()],
     debug: {
-      classifiedUtteranceIds: [...utteranceIds],
+      classifiedUtteranceIds: reviewedIds,
       skippedClassification: false,
       candidates: input.result.classifications ?? [],
       accepted,

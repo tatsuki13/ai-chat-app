@@ -216,6 +216,7 @@ export function ConversationLog(props: {
   logEndRef?: RefObject<HTMLDivElement | null>;
   editable?: boolean;
   onUpdate?: (utteranceId: string, text: string) => Promise<void>;
+  onCancelEdit?: (utteranceId: string) => void;
 }) {
   const ui = useLocalizedUi();
   return ui((
@@ -248,6 +249,7 @@ export function ConversationLog(props: {
                 entry={entry}
                 editable={props.editable}
                 onUpdate={props.onUpdate}
+                onCancelEdit={props.onCancelEdit}
               />
             ))}
             <div ref={props.logEndRef} />
@@ -263,6 +265,7 @@ export function RemoteMicConversationBubble(props: {
   editable?: boolean;
   onPresented?: (utteranceId: string, element: HTMLElement) => void;
   onUpdate?: (utteranceId: string, text: string) => Promise<void>;
+  onCancelEdit?: (utteranceId: string) => void;
 }) {
   const ui = useLocalizedUi();
   if (props.entry.kind === "live") {
@@ -275,6 +278,7 @@ export function RemoteMicConversationBubble(props: {
       onPresented={props.onPresented}
       editable={props.editable}
       onUpdate={props.onUpdate}
+      onCancelEdit={props.onCancelEdit}
     />
   ));
 }
@@ -336,6 +340,7 @@ export function SpeechBubble(props: {
   editable?: boolean;
   onPresented?: (utteranceId: string, element: HTMLElement) => void;
   onUpdate?: (utteranceId: string, text: string) => Promise<void>;
+  onCancelEdit?: (utteranceId: string) => void;
 }) {
   const ui = useLocalizedUi();
   const normalizedSpeaker = normalizeSpeaker(props.utterance.speaker);
@@ -407,6 +412,7 @@ export function SpeechBubble(props: {
             <button
               type="button"
               onClick={() => {
+                props.onCancelEdit?.(props.utterance.id);
                 setEditText(props.utterance.text);
                 setIsEditing(false);
               }}

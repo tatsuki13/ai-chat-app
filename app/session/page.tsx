@@ -1848,6 +1848,11 @@ function SessionPageClient() {
     });
   }
 
+  function handleCancelUtteranceEdit(utteranceId: string) {
+    const sessionId = sessionRef.current?.id;
+    if (sessionId) utteranceEditsRef.current.cancel(sessionId, utteranceId);
+  }
+
   async function handleDeleteUtterance(utteranceId: string) {
     if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
     const actionSessionId = sessionRef.current?.id;
@@ -3867,6 +3872,7 @@ async function completeSession() {
                         editable={Boolean(session) && completionState === "active" && !session?.ended_at && !busyAction}
                         onPresented={displayTiming.isActive(session?.id ?? "") ? recordDisplayedUtterance : undefined}
                         onUpdate={handleUpdateUtterance}
+                        onCancelEdit={handleCancelUtteranceEdit}
                       />
                     ))}
                     <div ref={logEndRef} />

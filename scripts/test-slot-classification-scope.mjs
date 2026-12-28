@@ -57,12 +57,13 @@ test('omitted decisions or foreign references reject the response instead of fil
   const r=await localDecisionFixture(body).run();assert.equal(r.debug.summary.llmSucceeded,false);assert.deepEqual(r.debug.classifiedUtteranceIds,[]);
  }
 });
-test('candidate evidence uses exact reverse mapping and preserves caregiver evidence rejection',async()=>{
+test('candidate evidence uses exact reverse mapping and reviews excluded caregiver evidence without updating elder wishes',async()=>{
  const f=localDecisionFixture({classifications:[],unmatchedByUtteranceId:{u1:true,u2:true}});
  const sub=f.local('lib/acp-mvp.ts').getSubSlotDefinitions().find(d=>d.mainSlotId===f.topic.id);
  const candidate={...classification,mainSlotId:f.topic.id,subSlotId:sub.id,evidenceType:'caregiver_report_only',evidenceUtteranceIds:['u1']};
- const rejected=localDecisionFixture({classifications:[candidate],unmatchedByUtteranceId:{u1:true,u2:true}}),r=await rejected.run();
- assert.equal(r.debug.rejected.length,1);assert.deepEqual(r.debug.rejected[0].utteranceIds,['actual-first-id']);assert.equal(r.debug.rejected[0].reason,'non_elder_evidence');assert.deepEqual(r.debug.classifiedUtteranceIds,['actual-second-id']);
+ const rejected=localDecisionFixture({classifications:[candidate],unmatchedByUtteranceId:{u1:false,u2:true}}),r=await rejected.run();
+ assert.equal(r.debug.rejected.length,1);assert.deepEqual(r.debug.rejected[0].utteranceIds,['actual-first-id']);assert.equal(r.debug.rejected[0].reason,'non_elder_evidence');assert.deepEqual(r.debug.classifiedUtteranceIds,['actual-first-id','actual-second-id']);
+ assert.deepEqual(r.debug.accepted,[]);assert.ok(r.subSlotStates.every(s=>s.evidenceUtteranceIds.length===0));
 });
 test('accepted local evidence returns stored IDs and never leaks request aliases into derived states',async()=>{
  const setup=localDecisionFixture({classifications:[],unmatchedByUtteranceId:{u1:true,u2:true}}),sub=setup.local('lib/acp-mvp.ts').getSubSlotDefinitions().find(d=>d.mainSlotId===setup.topic.id);

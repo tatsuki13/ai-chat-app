@@ -1,8 +1,13 @@
 /** Session-scoped persistence barrier. A failed edit blocks dependent actions
- * until that utterance is successfully saved again. Capture data is untouched. */
+ * until it is saved again or explicitly cancelled. Capture data is untouched. */
 export class UtteranceEdits {
   private pending = new Map<string, { sessionId: string; promise: Promise<void> }>();
   private failures = new Map<string, { sessionId: string; error: unknown }>();
+
+  cancel(sessionId: string, utteranceId: string): void {
+    const key = JSON.stringify([sessionId, utteranceId]);
+    if (!this.pending.has(key)) this.failures.delete(key);
+  }
 
   save(sessionId: string, utteranceId: string, write: () => Promise<void>): Promise<void> {
     const key = JSON.stringify([sessionId, utteranceId]);

@@ -92,6 +92,22 @@ test('successive edits of one utterance serialize and the barrier includes queue
  await tick(); assert.deepEqual(writes, ['first']); assert.equal(done, false);
  gate.resolve(); await Promise.all([first, second, waiting]); assert.deepEqual(writes, ['first', 'second']); assert.equal(done, true);
 });
+test('cancellation only clears the chosen settled failure and cannot bypass an in-flight save', async () => {
+ const edits = new UtteranceEdits();
+ for (const [session, id] of [['s', 'u'], ['s', 'v'], ['other', 'u']]) {
+  await assert.rejects(edits.save(session, id, async () => { throw new Error(`${session}:${id}`); }));
+ }
+ edits.cancel('s', 'u');
+ await assert.rejects(edits.wait('s'), /s:v/);
+ await assert.rejects(edits.wait('other'), /other:u/);
+ edits.cancel('s', 'v'); await edits.wait('s');
+ const gate = deferred();
+ const saving = edits.save('s', 'u', async () => { await gate.promise; throw new Error('pending failure'); });
+ edits.cancel('s', 'u'); gate.resolve();
+ await assert.rejects(saving, /pending failure/);
+ await assert.rejects(edits.wait('s'), /pending failure/);
+ edits.cancel('s', 'u'); await edits.wait('s');
+});
 test('old polls cannot revert an edited utterance, including missing incoming timestamps and source-group deduplication', () => {
  const f = pageFixture();
  const edited = { ...f.row(), text: '訂正後', source_group_id: 'group', updated_at: '2026-12-28T00:00:03Z' };
