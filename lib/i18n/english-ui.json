@@ -267,6 +267,7 @@
   "対話を開始する前に、参加者IDを入力してください。": "Enter a participant ID before starting the conversation.",
   "対話を開始できません": "Could not start the conversation",
   "対話セッションが切り替わりました。": "The conversation session has changed.",
+  "発話の訂正を保存できていません。会話ログで保存を再試行してから操作してください。": "The utterance correction has not been saved. Retry saving it in the conversation log before continuing.",
   "対話セッションを選択してください。": "Select a conversation session.",
   "対話タイマーは停止中": "Conversation timer paused",
   "対話データを確認できませんでした。もう一度お試しください。": "Conversation data could not be verified. Please try again.",

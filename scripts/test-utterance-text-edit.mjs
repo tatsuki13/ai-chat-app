@@ -8,6 +8,7 @@ import { tsLoader } from './test-helpers/load-ts.mjs';
 import { componentFunctions } from './test-helpers/component-functions.mjs';
 
 const page = 'app/session/page.tsx';
+const { UtteranceEdits } = tsLoader()('lib/client/utterance-edits.ts');
 const original = {
  id: 'utterance', sessionId: 'session', participantCode: 'synthetic', speaker: 'caregiver', text: '認識結果',
  startMs: 1200, endMs: 3400, source: 'local_voice', topicId: 'topic', topicIndex: 2,
@@ -42,7 +43,7 @@ function apiFixture({ ended = false, missing = false } = {}) {
  const prisma = new Proxy(tx, { get(target, key) { return key === '$transaction' ? async run => run(tx) : target[key]; } });
  const { PATCH } = tsLoader({
   'lib/prisma.ts': { prisma },
-  'lib/acp-store.ts': { resetSlotProcessingAfterUtteranceChange: async (...args) => { assert.deepEqual(args, ['session', ['utterance']]); operations.push('reset text classification'); } },
+  'lib/acp-store.ts': { resetSlotProcessingAfterUtteranceChange: async (sessionId, ids, transaction) => { assert.equal(sessionId, 'session'); assert.deepEqual(ids, ['utterance']); assert.equal(transaction, tx); operations.push('reset text classification'); } },
   'lib/server/shared-dialogue-background.ts': {
    markSharedAnalysisPending: async (id, transaction) => { assert.equal(id, 'session'); assert.equal(transaction, tx); operations.push('pending text analysis'); },
    scheduleSharedAnalysis: async id => { assert.equal(id, 'session'); operations.push('schedule text analysis'); },
@@ -61,7 +62,7 @@ test('text-only PATCH preserves all capture fields, identity and nonverbal recor
  const { text, updatedAt, ...kept } = f.row(), { text: oldText, updatedAt: oldUpdatedAt, ...before } = original;
  assert.deepEqual(kept, before); assert.equal(text, utterance.text); assert.ok(updatedAt > oldUpdatedAt);
  assert.deepEqual(f.nonverbal, measurements);
- assert.deepEqual(f.operations, ['lock', 'text', 'pending text analysis', 'reset text classification', 'schedule text analysis']);
+ assert.deepEqual(f.operations, ['lock', 'text', 'reset text classification', 'pending text analysis', 'schedule text analysis']);
  // Repeated saves keep the same utterance and measurement associations.
  assert.equal((await f.patch({ text: utterance.text })).status, 200);
  assert.deepEqual(f.nonverbal, measurements); assert.equal(f.row().id, original.id);
@@ -81,6 +82,7 @@ test('the page sends only text and merges the saved text without dropping local 
  const before = { id: 'u', speaker: 'caregiver', text: '前', start_ms: 1200, end_ms: 3400, source_group_id: 'group', finalized_at: 'recorded-time', remote_transcript_id: 'remote', persisted: true };
  let rows = [before], request;
  const g = {
+  utteranceEditsRef: { current: new UtteranceEdits() },
   completionState: 'active', sessionRef: { current: { id: 'session' } }, isUnpersistedUtteranceId: () => false,
   setStatusText() {}, setUtterances: run => { rows = run(rows); }, syncUtterancesRef: rows => rows, getAudioAwareSavedStatus: () => '保存済み',
   patchJson: async (path, body) => { request = { path, body }; return { utterance: { id: 'u', text: body.text, updated_at: 'edit-time' } }; },

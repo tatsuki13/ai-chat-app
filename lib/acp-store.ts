@@ -124,11 +124,12 @@ export function getUnprocessedSlotUtterances(
 export async function resetSlotProcessingAfterUtteranceChange(
   sessionId: string,
   utteranceIds: string[],
+  client: PrismaClientLike = prisma,
 ) {
   const idsToRemove = [...new Set(utteranceIds.map((id) => id.trim()).filter(Boolean))];
 
   if (idsToRemove.length > 0) {
-    const states = await prisma.slotSubState.findMany({
+    const states = await client.slotSubState.findMany({
       where: { sessionId },
       select: {
         id: true,
@@ -161,7 +162,7 @@ export async function resetSlotProcessingAfterUtteranceChange(
               };
 
         return [
-          prisma.slotSubState.update({
+          client.slotSubState.update({
             where: { id: state.id },
             data,
           }),
@@ -171,7 +172,7 @@ export async function resetSlotProcessingAfterUtteranceChange(
   }
 
   await Promise.all([
-    prisma.aIProcessingState.updateMany({
+    client.aIProcessingState.updateMany({
       where: { sessionId },
       data: {
         lastProcessedUtteranceId: null,
@@ -180,7 +181,7 @@ export async function resetSlotProcessingAfterUtteranceChange(
         lastError: null,
       },
     }),
-    prisma.slotProcessingState.updateMany({
+    client.slotProcessingState.updateMany({
       where: { sessionId },
       data: {
         lastProcessedUtteranceId: null,

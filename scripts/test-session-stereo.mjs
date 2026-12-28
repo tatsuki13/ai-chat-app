@@ -134,7 +134,7 @@ test('local stereo saves are idempotent; mismatched text/session and invalid IDs
 test('question drain waits for stereo persistence and aborts actions on stereo failure', async () => {
   const gate = deferred(), calls = [];
   const g = { ...nonverbalSignals, performance: globalThis.performance, stereoInputRef: { current: { service: { pause: () => gate.promise } } }, voiceInputServiceRef: { current: null }, pendingVoiceChunksRef: { current: new Set() },
-    commitLocalPendingUtterances: async () => {}, withTranscriptDrain: async ({ run }) => run(), refreshPersistedConversation: async () => calls.push('refresh'), sessionRef: { current: { id: 's' } }, setStatusText() {}, TranscriptDrainError: class extends Error {} };
+    waitForUtteranceEdits: async () => {}, commitLocalPendingUtterances: async () => {}, withTranscriptDrain: async ({ run }) => run(), refreshPersistedConversation: async () => calls.push('refresh'), sessionRef: { current: { id: 's' } }, setStatusText() {}, TranscriptDrainError: class extends Error {} };
   componentFunctions('app/session/page.tsx', ['withPersistedConversation'], g);
   const run = g.withPersistedConversation('s', async () => calls.push('question')); await tick(); assert.deepEqual(calls, []);
   gate.resolve(); await run; assert.deepEqual(calls, ['refresh', 'question']);

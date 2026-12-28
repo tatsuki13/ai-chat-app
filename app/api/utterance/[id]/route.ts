@@ -36,10 +36,10 @@ export async function PATCH(request: Request, context: RouteContext) {
           text,
         },
       });
+      await resetSlotProcessingAfterUtteranceChange(saved.sessionId, [saved.id], tx);
       await markSharedAnalysisPending(target.sessionId, tx);
       return saved;
     });
-    await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id]);
     await scheduleSharedAnalysis(utterance.sessionId);
 
     return NextResponse.json({
@@ -84,10 +84,10 @@ export async function DELETE(_request: Request, context: RouteContext) {
     await withConversationLock(utterance.sessionId, async tx => {
       await assertConversationOpen(tx, utterance.sessionId);
       const deleted = await tx.sessionUtterance.delete({ where: { id } });
+      await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id], tx);
       await markSharedAnalysisPending(utterance.sessionId, tx);
       return deleted;
     });
-    await resetSlotProcessingAfterUtteranceChange(utterance.sessionId, [utterance.id]);
     await scheduleSharedAnalysis(utterance.sessionId);
 
     return NextResponse.json({ ok: true });

@@ -20,6 +20,7 @@ import { topicPresentation } from "../../lib/i18n/dictionary";
 import { TranscriptDrainError, withTranscriptDrain } from "../../lib/remote-mic/wait-for-transcripts";
 import { preparePcAudioForWhisper } from "../../lib/client/pc-transcription";
 import { RealtimeSpeechPlayer } from "../../lib/client/realtime-speech";
+import { UtteranceEdits } from "../../lib/client/utterance-edits";
 import { DialogueTimer } from "../../lib/dialogue-timer";
 import { fetchJsonResponse } from "../../lib/client/fetch-json";
 import { getSessionTopicIndex, restoreSessionTimer } from "../../lib/session-topic";
@@ -596,6 +597,7 @@ function SessionPageClient() {
   });
   const sessionSyncInFlightRef = useRef(false);
   const pendingCommitPromiseRef = useRef<Promise<void> | null>(null);
+  const utteranceEditsRef = useRef(new UtteranceEdits());
   const speakerRef = useRef<Speaker>("elder");
   const pushToTalkPressedRef = useRef(false);
   const pushToTalkStartingRef = useRef(false);
@@ -1808,41 +1810,42 @@ function SessionPageClient() {
     utteranceId: string,
     nextText: string,
   ) {
-    if (completionState !== "active" || sessionRef.current?.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
+    if (!sessionRef.current || completionState !== "active" || sessionRef.current.ended_at) throw new Error("議事録生成中・終了後は会話ログを編集できません。");
     const actionSessionId = sessionRef.current?.id;
     const text = nextText.trim();
     if (!text) throw new Error("本文を入力してください。");
 
     setStatusText("保存中");
 
-    try {
-      if (isUnpersistedUtteranceId(utteranceId)) {
+    return utteranceEditsRef.current.save(actionSessionId, utteranceId, async () => {
+      try {
+        if (isUnpersistedUtteranceId(utteranceId)) {
+          setUtterances((current) =>
+            syncUtterancesRef(current.map((utterance) =>
+              utterance.id === utteranceId
+                ? { ...utterance, text }
+                : utterance,
+            )),
+          );
+          setStatusText("表示済み（未保存）");
+          return;
+        }
+
+        const updated = await updateUtterance(utteranceId, text);
+        if (sessionRef.current?.id !== actionSessionId) return;
         setUtterances((current) =>
           syncUtterancesRef(current.map((utterance) =>
             utterance.id === utteranceId
-              ? { ...utterance, text }
+              ? { ...utterance, text: updated.text, updated_at: updated.updated_at }
               : utterance,
           )),
         );
-        setStatusText("表示済み（未保存）");
-        return;
+        setStatusText(getAudioAwareSavedStatus());
+      } catch (error) {
+        if (sessionRef.current?.id === actionSessionId) setStatusText("保存エラー");
+        throw error;
       }
-
-      const updated = await updateUtterance(utteranceId, text);
-      if (sessionRef.current?.id !== actionSessionId) return;
-      setUtterances((current) =>
-        syncUtterancesRef(current.map((utterance) =>
-          utterance.id === utteranceId
-            ? { ...utterance, text: updated.text, updated_at: updated.updated_at }
-            : utterance,
-        )),
-      );
-      setStatusText(getAudioAwareSavedStatus());
-    } catch (error) {
-      if (sessionRef.current?.id !== actionSessionId) return;
-      setStatusText("保存エラー");
-      throw error;
-    }
+    });
   }
 
   async function handleDeleteUtterance(utteranceId: string) {
@@ -2131,17 +2134,28 @@ function SessionPageClient() {
     await stereoInputRef.current?.service.pause();
     await voiceInputServiceRef.current?.stopCapture();
     await Promise.all([...pendingVoiceChunksRef.current]);
+    await waitForUtteranceEdits(sessionId);
     await commitLocalPendingUtterances();
     return withTranscriptDrain({
       sessionId,
       isCurrent: () => sessionRef.current?.id === sessionId,
       onPending: () => setStatusText("文字起こしの確定を待っています"),
       run: async () => {
+        await waitForUtteranceEdits(sessionId);
         await refreshPersistedConversation(sessionId);
         if (sessionRef.current?.id !== sessionId) throw new TranscriptDrainError("対話セッションが切り替わりました。");
         return run();
       },
     });
+  }
+
+  async function waitForUtteranceEdits(sessionId: string) {
+    try {
+      await utteranceEditsRef.current.wait(sessionId);
+    } catch {
+      throw new TranscriptDrainError("発話の訂正を保存できていません。会話ログで保存を再試行してから操作してください。");
+    }
+    if (sessionRef.current?.id !== sessionId) throw new TranscriptDrainError("対話セッションが切り替わりました。");
   }
 
   function showRemoteMicControlError(
@@ -2881,6 +2895,7 @@ function SessionPageClient() {
     try {
       // Invalidate delayed question callbacks before showing end checks or minutes.
       await cancelActiveAiSpeechPlayback();
+      await waitForUtteranceEdits(session.id);
       const updateResult = await postJson<UpdateSlotsResponse>("/api/ai/update-slots", {
         session_id: session.id,
         current_topic_id: currentTopic.id,
@@ -2952,11 +2967,11 @@ function SessionPageClient() {
         await refreshDeveloperSlotStates(session.id);
       }
       setStatusText("保存済み");
-    } catch {
+    } catch (error) {
       setStatusText("保存エラー");
       showTemporaryErrorPrompt({
         title: "AI支援を実行できません",
-        body: "通信状態またはデータベース接続を確認してください。",
+        body: error instanceof TranscriptDrainError ? error.message : "通信状態またはデータベース接続を確認してください。",
         tone: "error",
       });
     } finally {
@@ -5883,6 +5898,11 @@ function mergeUtterances(current: Utterance[], incoming: Utterance[]) {
     if (sourceGroupId) sourceGroupToId.set(sourceGroupId, utterance.id);
   }
   for (const utterance of incoming) {
+    const existing = byId.get(utterance.id);
+    const savedAt = Date.parse(existing?.updated_at ?? "");
+    const incomingAt = Date.parse(utterance.updated_at ?? "");
+    // A poll begun before an edit may finish after its PATCH response.
+    if (Number.isFinite(savedAt) && (!Number.isFinite(incomingAt) || savedAt > incomingAt)) continue;
     const sourceGroupId = utterance.source_group_id?.trim();
     const existingId = sourceGroupId ? sourceGroupToId.get(sourceGroupId) : null;
     if (existingId) {

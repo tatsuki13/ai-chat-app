@@ -31,7 +31,7 @@
     "test:mic-stop": "node scripts/test-mic-stop.mjs",
     "test:runtime-recovery": "node scripts/test-runtime-recovery.mjs",
     "test:runtime-integrity": "node scripts/test-runtime-integrity.mjs",
-    "test:utterance-text-edit": "node scripts/test-utterance-text-edit.mjs",
+    "test:utterance-text-edit": "node --test scripts/test-utterance-text-edit.mjs scripts/test-utterance-edit-consistency.mjs",
     "test:language": "node --test scripts/test-language.mjs scripts/test-kokoro.mjs",
     "speech:english:setup": "python3 scripts/kokoro/setup.py",
     "speech:english": "node scripts/local-kokoro.mjs",

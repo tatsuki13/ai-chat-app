@@ -25,7 +25,7 @@ function fixture({enabled=true, failure=null, suppress=true}={}) {
   getPendingPrompt:()=>({title:'AI質問生成',body:'質問を作成しています',tone:'status'}),getLatestPersistedUtteranceId:()=>null,
   generateNextQuestionNow:async()=>({requestId:'question-1',suggestion:{question:'確定した質問ですか？',transition_phrase:'音声に含めない前置き'}}),applyAiQuestionProcessingState(){},setTransitionProposal(){},
   retryableSpokenContent:null,retryingSpeech:false,aiSpeechActive:false,primeRealtimeSpeech(){},setRetryingSpeech(){},
-  session:{id:'s'},busyAction:null,currentTopicIndex:0,developerSlotControl:{},promptPanel:null,restorablePromptPanelRef:{current:null},isRestorablePrompt:()=>false,
+  session:{id:'s'},busyAction:null,currentTopicIndex:0,developerSlotControl:{},promptPanel:null,restorablePromptPanelRef:{current:null},isRestorablePrompt:()=>false,waitForUtteranceEdits:async()=>{},
   postJson:async()=>({slot_states:[],slot_control:{}}),setDeveloperSlotStates(){},setDeveloperSlotControl(){},
   decideConversationAction:()=>({type:'continue',reason:'終了確認の結果'}),
  };
