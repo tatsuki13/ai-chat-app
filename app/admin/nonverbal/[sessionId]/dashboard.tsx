@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { nonverbalRequest } from "../../../../lib/client/nonverbal/session-recorder";
 import { AnalysisTimeline, type Selection } from "./timeline";
+import { VideoReview } from "./video-review";
 import type { AnalysisSettings, AnnotationPayload } from "../../../../lib/nonverbal/analysis-model";
 import type { SessionAnalysisResult } from "../../../../lib/nonverbal/session-analysis";
 import "./style.css";
@@ -15,6 +16,7 @@ export default function AnalysisDashboard({ sessionId }: { sessionId: string }) 
   const [settings, setSettings] = useState<AnalysisSettings>({ countUnit: "cycle", reactionWindowMs: 15000, minimumCoveragePercent: 80, runIds: [] });
   const [from, setFrom] = useState(""), [to, setTo] = useState(""), [angle, setAngle] = useState<"pitch" | "yaw" | "roll">("pitch");
   const inspector = useRef<HTMLElement | null>(null);
+  const videoReview = useRef<HTMLDivElement | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [annotation, setAnnotation] = useState({ label: "unknown", speaker: "unknown", start: "", end: "", timingQuality: "unknown", kind: "question", mode: "screen" });
   const [audio, setAudio] = useState({ label: "audio_available", speaker: "both", start: "", end: "" });
@@ -35,7 +37,7 @@ export default function AnalysisDashboard({ sessionId }: { sessionId: string }) 
   const range = () => { const start = Number(from) * 1000, end = Number(to) * 1000; if (!from.trim() || !to.trim() || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) throw new Error("表示範囲の開始・終了を確認してください。"); return { from: Math.round(start), to: Math.round(end) }; };
   function choose(value: Selection) {
     setSelection(value); setNotice("");
-    requestAnimationFrame(() => inspector.current?.scrollIntoView({ block: "center", behavior: "smooth" }));
+    requestAnimationFrame(() => (value.type === "event" && (value.value.eventType === "nod" || value.value.sourceEventId) ? videoReview.current : inspector.current)?.scrollIntoView({ block: "center", behavior: "smooth" }));
     if (value.type !== "utterance" && value.type !== "event") return;
     const latest = data.annotations.find((a: any) => a.targetType === value.type && a.targetId === value.id), p = latest?.payload;
     const e = value.value, audioEnd = e.eventType === "ai_audio_start" ? data.events.find((v: any) => v.eventType === "ai_audio_end" && v.playbackId === e.playbackId && v.runId === e.runId) : null;
@@ -67,6 +69,7 @@ export default function AnalysisDashboard({ sessionId }: { sessionId: string }) 
         {(result.quality.mixedParameters || result.quality.abortedRunIds.length > 0) && <p className="nv-analysis-warning">異なる検出設定、または中断したランが含まれます。ランごとの条件と欠測を確認してください。</p>}
         <details><summary>集計品質と未確認項目</summary><pre>{JSON.stringify(result.quality, null, 2)}</pre></details>
       </section>}
+      <div ref={videoReview}><VideoReview sessionId={sessionId} selection={selection} refreshKey={data} /></div>
       <div className="nv-analysis-layout"><section className="nv-analysis-card"><div className="nv-analysis-card-heading"><h2>共通タイムラインと頭部角度</h2><label>角度<select value={angle} onChange={e => setAngle(e.target.value as any)}><option value="pitch">Pitch（上下）</option><option value="yaw">Yaw（左右）</option><option value="roll">Roll（傾き）</option></select></label></div>
         <div className="nv-analysis-fields"><label>表示開始（秒）<input type="number" step="0.1" value={from} onChange={e => setFrom(e.target.value)} /></label><label>表示終了（秒）<input type="number" step="0.1" value={to} onChange={e => setTo(e.target.value)} /></label><button disabled={busy} onClick={() => void work(async () => { await load(range()); })}>表示範囲を適用</button></div>
         <AnalysisTimeline events={data.events} utterances={data.utterances} result={result} plots={data.plots} view={data.view} angle={angle} onSelect={choose} />

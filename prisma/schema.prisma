@@ -443,10 +443,40 @@ model NonverbalRun {
   chunks             NonverbalChunk[]
   events             NonverbalEvent[]
   summaries          NonverbalSummary[]
+  video              NonverbalVideo?
 
   @@index([sessionId, startedAt])
   @@index([status, lastHeartbeatAt])
   @@map("nonverbal_runs")
+}
+
+model NonverbalVideo {
+  runId              String       @id @map("run_id")
+  status             String       @default("recording")
+  mimeType           String       @map("mime_type")
+  tStartMs           Int          @map("t_start_ms")
+  tEndMs             Int?         @map("t_end_ms")
+  startUncertaintyMs Float?       @map("start_uncertainty_ms")
+  chunkCount         Int          @default(0) @map("chunk_count")
+  byteLength         BigInt       @default(0) @map("byte_length")
+  stopReason         String?      @map("stop_reason")
+  createdAt          DateTime     @default(now()) @map("created_at")
+  updatedAt          DateTime     @updatedAt @map("updated_at")
+  run                NonverbalRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  chunks             NonverbalVideoChunk[]
+
+  @@map("nonverbal_videos")
+}
+
+model NonverbalVideoChunk {
+  runId       String         @map("run_id")
+  sequence    Int
+  byteLength  Int            @map("byte_length")
+  payloadHash String         @map("payload_hash")
+  video       NonverbalVideo @relation(fields: [runId], references: [runId], onDelete: Cascade)
+
+  @@id([runId, sequence])
+  @@map("nonverbal_video_chunks")
 }
 
 model NonverbalChunk {

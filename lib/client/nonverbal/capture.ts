@@ -16,6 +16,7 @@ export class NonverbalCapture {
   private cancelPending?: () => void;
   private video: HTMLVideoElement | null = null;
   constructor(private options: { onFrame: (frame: FrameResult) => void; onMetrics: (metrics: CameraMetrics) => void; onError: (message: string) => void; onStage?: (stage: CaptureStage) => void }) {}
+  getVideoStream() { return this.stream; }
   stop() {
     this.epoch++;
     this.cancelPending?.(); this.cancelPending = undefined;

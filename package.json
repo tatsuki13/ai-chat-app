@@ -98,7 +98,9 @@
     "nonverbal:browser-network": "node scripts/nonverbal-evaluation/browser-network.mjs",
     "test:nonverbal-browser-network": "node --test scripts/test-nonverbal-browser-network.mjs",
     "nonverbal:check-finalization": "node scripts/nonverbal-evaluation/check-finalization.mjs",
-    "test:nonverbal-finalization-server": "node --test scripts/test-nonverbal-finalization-server.mjs"
+    "test:nonverbal-finalization-server": "node --test scripts/test-nonverbal-finalization-server.mjs",
+    "test:nonverbal-video": "node --test scripts/test-nonverbal-video.mjs scripts/test-nonverbal-video-recorder.mjs",
+    "test:nonverbal-video-browser": "node scripts/test-nonverbal-video-browser.mjs"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "0.10.32",

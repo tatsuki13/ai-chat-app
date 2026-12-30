@@ -10,6 +10,7 @@ import { DEFAULT_NOD_PARAMETERS, resolveNodParameters } from "../../lib/nonverba
 import { NodTrial, type NodTrialSnapshot } from "../../lib/nonverbal/nod-trial";
 import { NodPanel, nodDraft } from "./nod-panel";
 import { SessionRecorder, type SaveState } from "../../lib/client/nonverbal/session-recorder";
+import { CameraVideoRecorder, type VideoSaveState } from "../../lib/client/nonverbal/video-recorder";
 import { registerNonverbalStop, subscribeNonverbalSignals, type SessionSignal } from "../../lib/client/nonverbal/session-signals";
 import "./nonverbal-test.css";
 const roleName = { elder: "親世代", caregiver: "子世代" };
@@ -32,6 +33,10 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
   const [trial, setTrial] = useState<NodTrialSnapshot | null>(null);
   const nodTrial = useRef<NodTrial | null>(null);
   const [saveState, setSaveState] = useState<SaveState | null>(null);
+  const [saveVideo, setSaveVideo] = useState(false), [videoState, setVideoState] = useState<VideoSaveState | null>(null);
+  const videoRecorder = useRef<CameraVideoRecorder | null>(null);
+  const videoSaveId = useRef<string | null>(null);
+  const closingStorage = useRef<Promise<unknown>>(Promise.resolve());
   const [sessionId, setSessionId] = useState(boundSession?.id || "");
   const pendingSignals = useRef<SessionSignal[]>([]);
   const saveId = useRef<string | null>(null);
@@ -39,10 +44,12 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
   const metricsRef = useRef<CameraMetrics | null>(null);
   const operationalObserver = useRef(onOperationalState); operationalObserver.current = onOperationalState;
   useEffect(() => { if (boundSession) operationalObserver.current?.({ sessionId: boundSession.id, capture: starting ? "starting" : running ? "running" : "stopped", error: !!error }); }, [boundSession?.id, running, starting, error]);
-  const saving = saveState?.status === "starting" || saveState?.status === "saving";
+  const saving = saveState?.status === "starting" || saveState?.status === "saving" || videoState?.status === "starting" || videoState?.status === "saving";
   function closeRecording(reason: "user_stop" | "session_end" | "page_hidden" | "camera_error" | "role_change" = "user_stop") {
+    const recording = videoRecorder.current; videoRecorder.current = null;
     storageGeneration.current++; const current = recorder.current; recorder.current = null;
-    if (current) void current.close(reason);
+    if (recording || current) closingStorage.current = Promise.all([recording?.close(reason), current?.close(reason)]);
+    return closingStorage.current;
   }
   async function startRecording() {
     if (connecting.current || recorder.current || !metricsRef.current || !tracker.current.assigned || !sessionId.trim()) return;
@@ -54,6 +61,17 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
       });
       if (attempt !== storageGeneration.current) { await next.close("user_stop"); return; }
       recorder.current = next;
+      if (saveVideo) {
+        try {
+          const stream = capture.current?.getVideoStream();
+          if (!stream) throw new Error("録画できるカメラ映像がありません。");
+          videoSaveId.current = next.runId;
+          videoRecorder.current = CameraVideoRecorder.start({ runId: next.runId, stream, time: at => next.time(at),
+            notify: state => { if (videoSaveId.current === state.runId) setVideoState(state); } });
+        } catch (error) {
+          setVideoState({ runId: next.runId, status: "failed", bytes: 0, error: error instanceof Error ? error.message : "録画を開始できません。" });
+        }
+      }
       for (const signal of pendingSignals.current) next.recordEvent(signal.event, signal.capturedAt);
       pendingSignals.current = [];
     } catch (e) { setError(e instanceof Error ? e.message : "保存を開始できません。"); setSaveState(previous => previous ? { ...previous, status: "failed", error: "保存開始に失敗しました。" } : null); }
@@ -91,17 +109,26 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
     } catch { setError("検出設定を適用できません。開始幅・復帰幅・基準安定幅は最小角度変化より小さくし、動作時間などの範囲を確認してください。"); }
   }
   function stop(message = "停止中", reason: "user_stop" | "session_end" | "page_hidden" | "camera_error" | "role_change" = "user_stop") {
-    closeRecording(reason);
+    const closed = closeRecording(reason);
     generation.current++; capture.current?.stop(); capture.current = null; tracker.current.reset(); endTrial();
     latest.current = { faces: [], at: 0 }; setRunning(false); setStarting(false); setFrame({ faces: [], observations: blank, assigned: false }); setStatus(message);
+    return closed;
   }
+  useEffect(() => {
+    const ownerWindow = video.current?.ownerDocument.defaultView ?? window;
+    const warn = (event: BeforeUnloadEvent) => {
+      if (videoRecorder.current || videoState?.status === "saving" || videoState?.status === "starting") { event.preventDefault(); event.returnValue = ""; }
+    };
+    ownerWindow.addEventListener("beforeunload", warn);
+    return () => ownerWindow.removeEventListener("beforeunload", warn);
+  }, [videoState?.status, researcherView]);
   useEffect(() => {
     const stopForPage = () => stop("画面を離れたため停止しました。再接続してください。", "page_hidden");
     const unwatch = watchCameraPage(video.current?.ownerDocument ?? document, stopForPage);
     const auth = setInterval(() => { void fetch("/api/researcher/session", { cache: "no-store" }).then(r => r.json()).then(data => {
       if (!data.authenticated) { stop("研究者認証の有効期限が切れました。"); setAuthenticated(false); }
     }).catch(() => stop("認証状態を確認できないため停止しました。")); }, 30000);
-    return () => { generation.current++; capture.current?.stop(); closeRecording("page_hidden"); nodTrial.current?.finish(); nodTrial.current = null; clearInterval(auth); unwatch(); };
+    return () => { generation.current++; closeRecording("page_hidden"); capture.current?.stop(); nodTrial.current?.finish(); nodTrial.current = null; clearInterval(auth); unwatch(); };
   }, [authenticated, researcherView]);
   async function login(event: React.FormEvent) {
     event.preventDefault(); setError("");
@@ -110,7 +137,7 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
     } catch (e) { setError(e instanceof Error ? e.message : "認証できませんでした。"); }
   }
   async function start(modelOnly = false) {
-    stop(); const attempt = generation.current; setError(""); setMetrics(null); setHistory([]); setTrial(null); setSaveState(null); setStarting(true); setStatus(modelOnly ? "モデルを確認しています…" : "モデルの準備・カメラの接続中…");
+    stop(); const attempt = generation.current; setError(""); setMetrics(null); setHistory([]); setTrial(null); setSaveState(null); setVideoState(null); videoSaveId.current = null; setStarting(true); setStatus(modelOnly ? "モデルを確認しています…" : "モデルの準備・カメラの接続中…");
     historyStart.current = 0;
     const controller = new NonverbalCapture({ onError: message => { stop("解析を停止しました", "camera_error"); setError(message); },
       onStage: stage => { if (attempt === generation.current) setStatus(stage === "model" ? "モデルを準備しています…" : stage === "permission" ? "カメラの許可・接続を待っています…" : "カメラ映像を準備しています…"); },
@@ -151,15 +178,19 @@ export default function NonverbalTest({ authenticated: initial, boundSession, on
   const Root = boundSession ? "section" : "main";
   return ui(<Root className={`nv-page ${boundSession && !researcherView ? "nv-embedded" : ""} ${compact ? "nv-compact" : ""}`}>
     <header className="nv-header"><div><p className="nv-kicker">研究者向け · Phase 4</p><h1>カメラ・うなずき検出の確認</h1><p>座席固定で計測します。最初に左右と役割を設定してください。</p></div><span className={`nv-status ${running ? "active" : ""}`} role="status">{status}</span></header>
-    <p className="nv-notice">映像・画像・ランドマークは保存しません。DB保存を開始した場合は角度と欠測理由だけをこのPCへ保存します。角度から同意・理解・心理状態を判定しません。</p>
+    <p className="nv-notice">角度と欠測理由をこのPCへ保存します。映像保存を選択すると、音声なしのカメラ映像もこのPCへ録画します。顔のランドマークは保存しません。角度から同意・理解・心理状態を判定しません。</p>
     {!authenticated ? <form onSubmit={login} className="nv-card nv-login"><h2>研究者の確認</h2><label>研究者キー（ログイン用パスワード）<input type="password" autoComplete="current-password" value={key} onChange={e => setKey(e.target.value)} required /></label><button type="submit">確認画面を開く</button><p>この画面を起動した研究者が設定したログイン用パスワードを入力してください。</p></form> : <>
       <section className="nv-toolbar nv-card" aria-label="カメラ操作">
         <label>カメラ<select value={deviceId} disabled={running || starting} onChange={e => setDeviceId(e.target.value)}><option value="">ブラウザの既定（内蔵カメラを確認）</option>{devices.map((d, i) => <option key={d.deviceId || i} value={d.deviceId}>{d.label || `カメラ ${i + 1}`}</option>)}</select></label>
-        <button disabled={running || starting || saving} onClick={() => void start()}>カメラを開始</button><button className="secondary" disabled={!running && !starting} onClick={() => stop()}>停止</button><button className="secondary" disabled={running || starting} onClick={() => void start(true)}>モデルのみ動作確認</button>
-        <button className="secondary" onClick={() => { stop(); void fetch("/api/researcher/session", { method: "DELETE" }).finally(() => setAuthenticated(false)); }}>ログアウト</button>
+        <button disabled={running || starting || saving} onClick={() => void start()}>カメラを開始</button><button className="secondary" disabled={!running && !starting} onClick={() => stop()}>停止</button><button className="secondary" disabled={running || starting || saving} onClick={() => void start(true)}>モデルのみ動作確認</button>
+        <button className="secondary" disabled={saving} onClick={() => { void stop().then(() => fetch("/api/researcher/session", { method: "DELETE" })).finally(() => setAuthenticated(false)); }}>ログアウト</button>
       </section>
       <section className="nv-card nv-storage" aria-label="非言語データの保存">
         <h2>ローカルDB保存</h2>
+        <label><input type="checkbox" checked={saveVideo} disabled={saving || saveState?.status === "recording"} onChange={event => { setSaveVideo(event.target.checked); setVideoState(null); }} />映像もローカル保存（音声なし）</label>
+        <p className="nv-small">録画は非言語データの保存開始に合わせて開始します。終了時は映像の保存完了を待ってから画面を閉じてください。</p>
+        {videoState && <p role="status">映像保存：{({ starting: "録画の保存準備中", recording: "録画中", saving: "映像を保存中（画面を閉じないでください）", saved: "映像の保存完了", interrupted: "中断した映像を保存済み", failed: "映像保存失敗・未保存データがあります" })[videoState.status]} · {(videoState.bytes / 1024 / 1024).toFixed(1)} MB</p>}
+        {videoState?.error && <p role="alert">{videoState.error}</p>}
         {sessionId && <a href={`/nonverbal-data/${encodeURIComponent(sessionId)}`} target="_blank" rel="noopener noreferrer" className="nv-small">保存データと発話の時刻を確認</a>
         }{sessionId && <a href={`/admin/nonverbal/${encodeURIComponent(sessionId)}`} target="_blank" rel="noopener noreferrer" className="nv-small">　分析タイムラインを開く</a>}
         {!boundSession && <><label>保存先のセッションID<input value={sessionId} disabled={saveState?.status === "recording" || saving} onChange={e => setSessionId(e.target.value)} /></label>
