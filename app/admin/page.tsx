@@ -53,15 +53,24 @@ export default function AdminPage() {
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState("");
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   useEffect(() => {
-    void loadSessions();
-  }, []);
+    const controller = new AbortController();
+    void loadSessions(controller.signal);
+    return () => controller.abort();
+  }, [refreshVersion]);
 
   useEffect(() => {
-    if (!selectedId) return;
-    void loadDetail(selectedId);
-  }, [selectedId]);
+    setDetail(null);
+    if (!selectedId) {
+      setDetailLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    void loadDetail(selectedId, controller.signal);
+    return () => controller.abort();
+  }, [selectedId, refreshVersion]);
 
   const latestMinutes = detail?.final_minutes[0] ?? null;
   const finalJson = useMemo(() => {
@@ -69,33 +78,38 @@ export default function AdminPage() {
     return JSON.stringify(latestMinutes.json, null, 2);
   }, [latestMinutes]);
 
-  async function loadSessions() {
+  async function loadSessions(signal: AbortSignal) {
     setLoading(true);
     setError("");
 
     try {
-      const data = await fetchJson<{ sessions: SessionSummary[] }>("/api/admin/sessions");
+      const data = await fetchJson<{ sessions: SessionSummary[] }>("/api/admin/sessions", signal);
+      if (signal.aborted) return;
       setSessions(data.sessions);
-      setSelectedId((current) => current || data.sessions[0]?.id || "");
+      setSelectedId((current) => data.sessions.some((session) => session.id === current)
+        ? current : data.sessions[0]?.id || "");
     } catch {
+      if (signal.aborted) return;
       setError("セッション一覧を取得できません");
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }
 
-  async function loadDetail(id: string) {
+  async function loadDetail(id: string, signal: AbortSignal) {
     setDetailLoading(true);
     setError("");
 
     try {
-      const data = await fetchJson<AdminDetail>(`/api/admin/session/${encodeURIComponent(id)}`);
+      const data = await fetchJson<AdminDetail>(`/api/admin/session/${encodeURIComponent(id)}`, signal);
+      if (signal.aborted) return;
       setDetail(data);
     } catch {
+      if (signal.aborted) return;
       setError("セッション詳細を取得できません");
       setDetail(null);
     } finally {
-      setDetailLoading(false);
+      if (!signal.aborted) setDetailLoading(false);
     }
   }
 
@@ -116,7 +130,7 @@ export default function AdminPage() {
             </a>
             <button
               type="button"
-              onClick={loadSessions}
+              onClick={() => setRefreshVersion((current) => current + 1)}
               className="rounded-lg bg-stone-950 px-4 py-3 text-[15px] font-bold text-white"
             >
               更新
@@ -175,7 +189,7 @@ export default function AdminPage() {
             </div>
           ) : null}
 
-          {!detail || detailLoading ? (
+          {!detail || detail.session.id !== selectedId || detailLoading ? (
             <div className="rounded-lg border border-stone-200 bg-white px-4 py-8 text-center text-[16px] font-bold text-stone-500 shadow-sm">
               {detailLoading ? "詳細を読み込み中" : "セッションを選択してください"}
             </div>
@@ -337,8 +351,8 @@ function EmptyLine() {
   return <p className="text-[15px] font-bold text-stone-500">なし</p>;
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const response = await fetch(url, { cache: "no-store" });
+async function fetchJson<T>(url: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(url, { cache: "no-store", signal });
 
   if (!response.ok) throw new Error(`Request failed: ${url}`);
   return response.json() as Promise<T>;

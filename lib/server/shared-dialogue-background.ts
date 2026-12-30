@@ -4,6 +4,7 @@ import { prisma } from "../prisma";
 import { describeLlmConfiguration, withLlmTrace } from "../ai/provider";
 import { buildSharedSlotCatalog, sharedInputFingerprint, sharedRebuild, sharedBaseConfig, SharedDialogueError } from "../ai/shared-dialogue";
 import { sharedAnalysisSettings, sharedContextEnabled } from "../ai/shared-context-config";
+import { AI_INPUT_TEXT_VERSION } from "../ai/user-content";
 import { extractSharedDialogueInformation, SHARED_EXTRACTION_PROMPT_VERSION } from "../ai/shared-dialogue-extraction";
 import { captureSharedDialogueInput, readSharedDialogueSnapshot, saveSharedDialogueAnalysis } from "./shared-dialogue-store";
 import { keepProcessingLeaseAlive } from "./processing-lease";
@@ -54,7 +55,7 @@ async function runOwnedSharedAnalysis(sessionId: string) {
   let outcome: "pending" | "ready" | "failed" = "pending";
   let lastError: string | null = null;
   try {
-    const analysisConfig = { promptVersion: SHARED_EXTRACTION_PROMPT_VERSION,
+    const analysisConfig = { promptVersion: SHARED_EXTRACTION_PROMPT_VERSION, inputTextVersion: AI_INPUT_TEXT_VERSION,
       model: describeLlmConfiguration().dialogue, catalog: sharedInputFingerprint(buildSharedSlotCatalog()),
       batchSize: settings.batchSize, contextCount: settings.contextCount, maxOutputTokens: settings.maxOutputTokens };
     for (let batch = 0; batch <= settings.maxBatches; batch += 1) {
@@ -130,7 +131,8 @@ export async function ensureSharedDialogueCurrent(sessionId: string) {
     const result = await runSharedAnalysis(sessionId);
     if (result.outcome === "ready") return;
     if (result.outcome === "failed") throw new SharedDialogueError(result.error ?? "shared_analysis_failed");
-    if (result.outcome === "pending") throw new SharedDialogueError("shared_analysis_incomplete");
+    // A bounded run may save only a prefix. Resume it within the caller's wait budget.
+    if (result.outcome === "pending") continue;
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   throw new SharedDialogueError("shared_analysis_wait_timeout");

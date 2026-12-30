@@ -24,7 +24,7 @@ after(async () => {
   if (oldMinutes === undefined) delete process.env.ACP_MINUTES_MODE; else process.env.ACP_MINUTES_MODE = oldMinutes;
   if (oldBatch === undefined) delete process.env.ACP_SHARED_BATCH_SIZE; else process.env.ACP_SHARED_BATCH_SIZE = oldBatch;
 });
-const analysisConfig = { promptVersion: "synthetic-pg17-v1" };
+const analysisConfig = { promptVersion: "synthetic-pg17-v1", inputTextVersion: "raw-text-v1" };
 const slot = mainSlotId => ({ mainSlotId, subSlotId: acp.getSubSlotDefinitions().find(d => d.mainSlotId === mainSlotId).id });
 async function fixture(run) {
   const sessionId = `SYNTH-PREACP-PG17-${randomUUID()}`;

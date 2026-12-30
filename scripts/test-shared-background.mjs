@@ -3,13 +3,14 @@ import { before, beforeEach, after, test } from "node:test";
 import { tsLoader } from "./test-helpers/load-ts.mjs";
 import { sharedDialogueDatabase } from "./test-helpers/shared-dialogue-db.mjs";
 
-const envKeys = ["ACP_SHARED_CONTEXT", "ACP_SHARED_BATCH_SIZE", "ACP_SHARED_MAX_BATCHES", "ACP_SHARED_CONTEXT_COUNT", "ACP_SHARED_MAX_INPUT_CHARS"];
+const envKeys = ["ACP_SHARED_CONTEXT", "ACP_SHARED_BATCH_SIZE", "ACP_SHARED_MAX_BATCHES", "ACP_SHARED_CONTEXT_COUNT", "ACP_SHARED_MAX_INPUT_CHARS", "ACP_SHARED_WAIT_MS"];
 const originalEnv = Object.fromEntries(envKeys.map(key => [key, process.env[key]]));
 let database;
 before(async () => { database = await sharedDialogueDatabase(); });
 beforeEach(async () => {
   await database.reset();
   Object.assign(process.env, { ACP_SHARED_CONTEXT: "1", ACP_SHARED_BATCH_SIZE: "2", ACP_SHARED_MAX_BATCHES: "1", ACP_SHARED_CONTEXT_COUNT: "2" });
+  delete process.env.ACP_SHARED_WAIT_MS;
 });
 after(async () => {
   await database?.close();
@@ -61,6 +62,88 @@ test("incremental batches resume from the durable cursor with bounded preceding 
   const job = await database.prisma.sharedAnalysisJob.findUnique({ where: { sessionId: "s" } });
   assert.equal(job.status, "ready"); assert.equal(job.leaseOwner, null);
   assert.equal((await w.run()).outcome, "ready"); assert.equal(w.calls.length, 3);
+});
+
+test("real extraction leaves omitted decisions unprocessed and recovers on explicit no-change decisions", async () => {
+  const actualProvider = tsLoader()("lib/ai/provider.ts");
+  let omit = true, calls = 0;
+  const load = tsLoader({
+    "lib/prisma.ts": { prisma: database.prisma },
+    "lib/ai/provider.ts": { ...actualProvider,
+      describeLlmConfiguration: () => ({ dialogue: { model: "mock" } }),
+      withLlmTrace: (_, run) => run(), logLlmValidation() {},
+      generateLlm: async request => {
+        calls++;
+        const payload = JSON.parse(request.messages[1].content);
+        return { content: JSON.stringify({ information: [], decisionsByUtteranceId: omit ? {}
+          : Object.fromEntries(payload.targetUtteranceIds.map(id => [id, "no_new_information"])) }), callId: "mock" };
+      },
+    },
+  });
+  const background = load("lib/server/shared-dialogue-background.ts");
+  const failed = await background.runSharedAnalysis("s");
+  assert.equal(failed.outcome, "failed");
+  assert.equal(failed.error, "shared_extraction_invalid_schema");
+  assert.equal(await database.store.readSharedDialogueSnapshot("s"), null);
+  assert.equal((await database.prisma.sharedAnalysisJob.findUnique({ where: { sessionId: "s" } })).status, "failed");
+
+  omit = false;
+  await background.ensureSharedDialogueCurrent("s");
+  const snapshot = await database.store.readSharedDialogueSnapshot("s");
+  assert.equal(snapshot.version.sourceCount, 5);
+  assert.equal(snapshot.version.processedThroughUtteranceId, "u5");
+  assert.deepEqual(snapshot.current, []);
+  const job = await database.prisma.sharedAnalysisJob.findUnique({ where: { sessionId: "s" } });
+  assert.equal(job.status, "ready"); assert.equal(job.lastError, null);
+  const before = calls, revisions = await database.prisma.sharedDialogueVersion.count();
+  assert.equal((await background.runSharedAnalysis("s")).outcome, "ready");
+  assert.equal(calls, before);
+  assert.equal(await database.prisma.sharedDialogueVersion.count(), revisions);
+});
+
+test("minutes preparation resumes bounded analysis until every saved utterance is processed", async () => {
+  const w = worker();
+  await w.ensureSharedDialogueCurrent("s");
+  assert.deepEqual(w.calls.map(call => call.targetUtteranceIds), [["u1", "u2"], ["u3", "u4"], ["u5"]]);
+  assert.equal((await database.store.readSharedDialogueSnapshot("s")).version.sourceCount, 5);
+  assert.equal((await database.prisma.sharedAnalysisJob.findUnique({ where: { sessionId: "s" } })).status, "ready");
+});
+
+test("old masked analysis is rebuilt from the first original utterance even with an unchanged cursor", async () => {
+  process.env.ACP_SHARED_MAX_BATCHES = "8";
+  const w = worker();
+  assert.equal((await w.run()).outcome, "ready");
+  const old = await database.store.readSharedDialogueSnapshot("s");
+  const { inputTextVersion: _oldVersion, ...legacyConfig } = old.version.analysisConfig;
+  await database.prisma.sharedDialogueVersion.update({ where: { id: old.version.id }, data: { analysisConfig: legacyConfig } });
+  const calls = w.calls.length;
+  process.env.ACP_SHARED_MAX_BATCHES = "1";
+  assert.equal((await w.run()).outcome, "pending");
+  assert.deepEqual(w.calls[calls].targetUtteranceIds, ["u1", "u2"]);
+  const rebuilding = await database.store.readSharedDialogueSnapshot("s");
+  assert.equal(rebuilding.version.sourceCount, 2);
+  assert.equal(rebuilding.version.analysisConfig.inputTextVersion, "raw-text-v1");
+  assert.equal(rebuilding.version.analysisConfig.rebuild.complete, false);
+  await w.ensureSharedDialogueCurrent("s");
+  assert.equal((await database.store.readSharedDialogueSnapshot("s")).version.sourceCount, 5);
+  assert.equal((await database.store.readSharedDialogueSnapshot("s", old.version.revision)).version.id, old.version.id);
+});
+
+test("minutes preparation stops on real analysis failure without advancing the cursor", async () => {
+  const w = worker();
+  w.respond(() => { throw new Error("inference failed"); });
+  await assert.rejects(w.ensureSharedDialogueCurrent("s"), error => error.code === "shared_analysis_failed");
+  assert.equal(w.calls.length, 1);
+  assert.equal(await database.store.readSharedDialogueSnapshot("s"), null);
+});
+
+test("minutes preparation respects its wait budget while analysis remains incomplete", async () => {
+  process.env.ACP_SHARED_WAIT_MS = "100";
+  const w = worker();
+  w.respond(() => new Promise(resolve => setTimeout(resolve, 110)));
+  await assert.rejects(w.ensureSharedDialogueCurrent("s"), error => error.code === "shared_analysis_wait_timeout");
+  assert.equal(w.calls.length, 1);
+  assert.equal((await database.store.readSharedDialogueSnapshot("s")).version.sourceCount, 2);
 });
 
 test("disabled shared mode does not enqueue or infer", async () => {

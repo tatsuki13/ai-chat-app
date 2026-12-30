@@ -14,7 +14,7 @@ import {
   participantSpeaker, repeatsQuestion, QuestionGenerationError, responseBarrier,
   type QuestionHistoryItem,
 } from "./ai/question-policy";
-import { buildAnonymizedAIUserContent } from "./ai/anonymized-input";
+import { buildAIUserContent } from "./ai/user-content";
 import {
   generateLlm, describeLlmConfiguration,
   getDialogueLlmTarget,
@@ -140,6 +140,7 @@ const COMMON_AI_POLICY = [
   "支援範囲は、質問候補、話題遷移候補、終了確認、議事録生成、slot状態更新に限ります。",
   "医療、介護、法律、倫理、価値観について判断や助言をしないでください。",
   "保存済みの発話ログに存在しない事実を推測しないでください。",
+  "原文の人名・地名・施設名を引用や質問で使う場合は原文どおりに扱い、[氏名]などへ置き換えないでください。過去の履歴に残るマスクから固有名を推測して復元しないでください。",
   "ACP slot、topic、utterance、speaker、slot statusを新しく作らないでください。",
   "target_slotやnext_topicを選ぶ場合は、必ず提供されたacp_slotsとavailable_topicsだけを使用してください。",
   "短い不明・保留の回答も有効なACP情報です。同じ質問を機械的に繰り返さないでください。",
@@ -719,7 +720,7 @@ export async function updateSlotsAndGenerateNextQuestionAction(
     unprocessed_utterances: (context.sharedDialogue?.pendingUtterances ?? []).map(toQuestionUtterancePayload),
     sub_slot_definitions: [],
   };
-  if (context.sharedDialogue && buildAnonymizedAIUserContent(payload).length > sharedAnalysisSettings().maxInputChars) {
+  if (context.sharedDialogue && buildAIUserContent(payload).length > sharedAnalysisSettings().maxInputChars) {
     throw new QuestionGenerationError("shared_context_input_budget_exceeded", policy);
   }
   const ollamaSchema = ollamaQuestionOutputSchema({
@@ -2238,7 +2239,7 @@ async function requestJson<T>(
       ...(references && options.ollamaSchema ? { ollamaSchema: references.schema(options.ollamaSchema) } : {}),
       messages: [
         { role: "system", content: `${COMMON_AI_POLICY}\n\n${systemPrompt}` },
-        { role: "user", content: buildAnonymizedAIUserContent(modelPayload, options.operation === "slot_classification") },
+        { role: "user", content: buildAIUserContent(modelPayload, options.operation === "slot_classification") },
       ],
       format: references ? references.schema(format) : format,
     });

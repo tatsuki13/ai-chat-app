@@ -16,8 +16,9 @@ function fixture() {
   const acp = tsLoader()("lib/acp-mvp.ts");
   const themes = acp.RESEARCH_THEMES.map(theme => theme.id);
   const calls = [], rows = new Map();
-  let fail = themes[2], invalid = false, saveFailure = false, model = "test-model", baselineCalls = 0, respond, baselineResult = { markdown: "baseline", json: {} };
+  let fail = themes[2], invalid = false, saveFailure = false, model = "test-model", inputTextVersion = "raw-text-v1", baselineCalls = 0, respond, baselineResult = { markdown: "baseline", json: {} };
   const load = tsLoader({
+    "lib/ai/user-content.ts": { get AI_INPUT_TEXT_VERSION() { return inputTextVersion; } },
     "lib/ai/provider.ts": { describeLlmConfiguration: () => ({ minutes: { model }, localOnly: true }) },
     "lib/llm.ts": {
       generateFinalMinutes: async () => { baselineCalls++; return baselineResult; },
@@ -47,6 +48,7 @@ function fixture() {
   return { themes, calls, rows, context, run: (ctx = context) => generateFinalMinutes(ctx),
     setFail(value) { fail = value; }, setInvalid() { invalid = true; },
     failSave() { saveFailure = true; }, setModel(value) { model = value; }, baselineCalls: () => baselineCalls,
+    setInputTextVersion(value) { inputTextVersion = value; },
     setRespond(fn) { respond = fn; }, setBaselineResult(value) { baselineResult = value; }, acp };
 }
 
@@ -91,6 +93,18 @@ test("dialogue edits, slots and model configuration each invalidate checkpoints"
 test("session boundaries isolate checkpoints", async () => {
   const f = fixture(); f.setFail(null); await f.run();
   await f.run({ ...f.context, sessionId: "other" });
+  assert.equal(f.calls.length, 14);
+});
+
+test("raw-text minutes do not reuse checkpoints created for masked inputs", async () => {
+  const f = fixture(); f.setFail(null); f.setInputTextVersion("masked-v1");
+  const masked = await f.run();
+  assert.equal(f.calls.length, 7);
+  f.setInputTextVersion("raw-text-v1");
+  const raw = await f.run();
+  assert.notEqual(raw.json.acp_minutes_generation.inputVersion, masked.json.acp_minutes_generation.inputVersion);
+  assert.equal(f.calls.length, 14);
+  await f.run();
   assert.equal(f.calls.length, 14);
 });
 

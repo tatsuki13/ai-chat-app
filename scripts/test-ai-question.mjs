@@ -336,6 +336,21 @@ test("service preserves initial and final research metadata and same-request rep
   assert.equal(first.slot_update_outcome, "deferred");
 });
 
+test("names survive question input, generation, persisted logs and the display response", async () => {
+  const question = "田中さんと佐藤さんと過ごす時間のどのようなところを大切にしていますか？";
+  const f = serviceFixture(() => action({ question }));
+  f.context.utterances[0].text = "田中さんと佐藤さんと庭の花を見る時間が楽しみです。";
+  const request = { requestId: "raw-names", sessionId: "session-test", currentTopicId: topic.id };
+  const result = await f.service(request);
+  assert.equal(result.suggestion.content, question);
+  assert.equal(result.suggestion.question, question);
+  assert.ok(JSON.stringify(f.requests[0].payload).includes(f.context.utterances[0].text));
+  assert.equal(f.logs[0].content, question);
+  assert.equal(f.logs[0].metadata.question, question);
+  assert.equal(f.events.get(request.requestId).metadata.result.suggestion.content, question);
+  assert.doesNotMatch(JSON.stringify(f.requests[0].payload), /\[氏名\]/);
+});
+
 test("service logs advance and opening separately, keeps cap-skipped utterances unprocessed for later classification", async () => {
   const f = serviceFixture(undefined, { count: 2 });
   const response = await f.service({ requestId: "cap", sessionId: "session-test", currentTopicId: topic.id });

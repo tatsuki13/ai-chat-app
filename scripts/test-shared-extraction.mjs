@@ -18,7 +18,8 @@ const information = () => ({ content: "庭の手入れを落ち着いて過ご�
   subjectSpeaker: "elder", relationType: "initial", previousRevisionId: null,
   slotAssignments: [slot("current_life_values"), slot("future_life_continuity")],
   evidencePairs: [pair(), pair("u3", "u4")] });
-const result = () => ({ information: [information()], unmatchedUtteranceIds: [] });
+const decisions = (ids = sources.map(source => source.id), value = "used") => Object.fromEntries(ids.map(id => [id, value]));
+const result = () => ({ information: [information()], decisionsByUtteranceId: decisions() });
 const input = () => ({ sources: structuredClone(sources), targetUtteranceIds: sources.map(source => source.id) });
 const code = expected => error => error?.code === expected;
 
@@ -30,7 +31,10 @@ function fixture(response = result()) {
     generateLlm: async request => {
       calls.push(request); if (failure) throw failure;
       const response = typeof reply === "function" ? reply(request, calls.length) : reply;
-      return { content: typeof response === "string" ? response : JSON.stringify(references ? references.encode(response) : response), provider: "ollama", callId: "test-call" };
+      const encoded = typeof response === "string" ? response : references.encode(response);
+      if (encoded.decisionsByUtteranceId) encoded.decisionsByUtteranceId = Object.fromEntries(
+        Object.entries(encoded.decisionsByUtteranceId).map(([id, value]) => [references.encode({ id }).id, value]));
+      return { content: typeof encoded === "string" ? encoded : JSON.stringify(encoded), provider: "ollama", callId: "test-call" };
     },
   } });
   return { calls, logs, run: input => { references = real("lib/ai/reference-codec.ts").referenceCodec(input);
@@ -79,16 +83,17 @@ test("supports supplement, correction, changed intention and unresolved contradi
 });
 
 test("allows no new facts when all target speech is explicitly unmatched", async () => {
-  const f = fixture({ information: [], unmatchedUtteranceIds: sources.map(source => source.id) });
-  assert.deepEqual((await f.run(input())).information, []);
+  const f = fixture({ information: [], decisionsByUtteranceId: decisions(undefined, "no_new_information") });
+  assert.deepEqual(await f.run(input()), { information: [], unmatchedUtteranceIds: sources.map(source => source.id) });
+  assert.equal(f.calls.length, 1);
 });
 
-test("rejects incomplete coverage, overlap and duplicated unmatched IDs instead of silently advancing", async () => {
+test("rejects decisions that disagree with actual information references instead of silently advancing", async () => {
   const f = fixture();
   for (const response of [
-    { information: [], unmatchedUtteranceIds: ["u1"] },
-    { ...result(), unmatchedUtteranceIds: ["u1"] },
-    { information: [], unmatchedUtteranceIds: ["u1", "u2", "u3", "u4", "u4"] },
+    { information: [], decisionsByUtteranceId: decisions() },
+    { ...result(), decisionsByUtteranceId: { ...decisions(), u1: "no_new_information" } },
+    { information: [], decisionsByUtteranceId: { ...decisions(undefined, "no_new_information"), u4: "used" } },
   ]) {
     f.reply(response); await assert.rejects(f.run(input()), code("shared_extraction_incomplete_coverage"));
   }
@@ -118,7 +123,7 @@ test("rejects duplicate updates to a single previous revision", async () => {
 });
 
 test("old context alone cannot be registered again as new information", async () => {
-  const response = result(); response.information[0].evidencePairs = [pair()]; response.unmatchedUtteranceIds = ["u3", "u4"];
+  const response = result(); response.information[0].evidencePairs = [pair()]; response.decisionsByUtteranceId = decisions(["u3", "u4"], "no_new_information");
   const f = fixture(response);
   await assert.rejects(f.run({ ...input(), targetUtteranceIds: ["u3", "u4"] }), code("shared_extraction_old_information_only"));
 });
@@ -153,13 +158,17 @@ test("rejects generated treatment instructions and newly invented end-of-life co
   }
 });
 
-test("anonymizes free text while retaining utterance IDs needed for evidence matching", async () => {
-  const f = fixture(); const captured = input();
-  captured.sources[1].text = "連絡先は090-1234-5678とprivate@example.comです。";
-  await f.run(captured);
+test("preserves participant text and names while retaining utterance IDs needed for evidence matching", async () => {
+  const response = result();
+  response.information[0].content = "田中さんと佐藤さんの連絡先を共有している。";
+  const f = fixture(response); const captured = input();
+  captured.sources[1].text = "田中さんと佐藤さんの連絡先は090-1234-5678とprivate@example.comです。";
+  const extracted = await f.run(captured);
   const sent = f.calls[0].messages[1].content;
-  assert.doesNotMatch(sent, /090-1234-5678|private@example.com/);
+  assert.equal(JSON.parse(sent).utterances[1].text, captured.sources[1].text);
+  assert.doesNotMatch(sent, /\[氏名\]|\[電話番号\]|\[メール\]/);
   assert.deepEqual(JSON.parse(sent).targetUtteranceIds, ["u1", "u2", "u3", "u4"]);
+  assert.equal(extracted.information[0].content, response.information[0].content);
 });
 
 test("extracted cross-theme information can commit through the real versioned store", async () => {
@@ -167,7 +176,7 @@ test("extracted cross-theme information can commit through the real versioned st
   try {
     await database.reset();
     const captured = await database.store.captureSharedDialogueInput("s");
-    const response = result(); response.unmatchedUtteranceIds = ["u5"];
+    const response = result(); response.decisionsByUtteranceId.u5 = "no_new_information";
     const f = fixture(response);
     const extracted = await f.run({ sources: captured.sources, targetUtteranceIds: captured.sources.map(source => source.id) });
     await database.store.saveSharedDialogueAnalysis({ ...captured,
@@ -211,17 +220,17 @@ test("factored generation catalog retains every rule and parent without repeatin
 });
 
 test("coverage repair is bounded in the use case and carries target IDs, while budget failures are not resent",async()=>{
- const f=fixture((_,attempt)=>attempt===1?{information:[],unmatchedUtteranceIds:["u1"]}:result());
+ const f=fixture((_,attempt)=>attempt===1?{information:[],decisionsByUtteranceId:decisions()}:result());
  await f.run(input());assert.equal(f.calls.length,2);assert.equal(f.calls[1].regenerationCount,1);assert.equal(f.calls[1].disableRetries,true);
  const feedback=JSON.parse(f.calls[1].messages[1].content).retry_after_validation_failure;
  assert.deepEqual(feedback.requiredTargetIds,["u1","u2","u3","u4"]);assert.equal(feedback.reason,"shared_extraction_incomplete_coverage");
- const bad=fixture({information:[],unmatchedUtteranceIds:[]});await assert.rejects(bad.run(input()),code("shared_extraction_incomplete_coverage"));assert.equal(bad.calls.length,2);
+ const bad=fixture({information:[],decisionsByUtteranceId:decisions()});await assert.rejects(bad.run(input()),code("shared_extraction_incomplete_coverage"));assert.equal(bad.calls.length,2);
  const budget=fixture();budget.fail(new provider.LlmError("input_budget_exceeded"));await assert.rejects(budget.run(input()),code("shared_input_budget_exceeded"));assert.equal(budget.calls.length,1);
 });
 
 test('family preference and the elder own choice keep separate subjects and original evidence',async()=>{
  const captured=input();captured.sources=captured.sources.slice(0,2);captured.sources[0].text='父の服は私が選びたいと思っています。';captured.sources[1].text='服は自分で選びたいです。';captured.targetUtteranceIds=['u1','u2'];
- const response={information:[['caregiver','家族は本人の服を選びたいと希望している。','u1'],['elder','本人は服を自分で選びたいと希望している。','u2']].map(([subjectSpeaker,content,id])=>({content,subjectSpeaker,relationType:'initial',previousRevisionId:null,slotAssignments:[slot('selfhood')],evidencePairs:[{contextUtteranceIds:[],evidenceUtteranceIds:[id],startUtteranceId:id,endUtteranceId:id}]})),unmatchedUtteranceIds:[]};
+ const response={information:[['caregiver','家族は本人の服を選びたいと希望している。','u1'],['elder','本人は服を自分で選びたいと希望している。','u2']].map(([subjectSpeaker,content,id])=>({content,subjectSpeaker,relationType:'initial',previousRevisionId:null,slotAssignments:[slot('selfhood')],evidencePairs:[{contextUtteranceIds:[],evidenceUtteranceIds:[id],startUtteranceId:id,endUtteranceId:id}]})),decisionsByUtteranceId:decisions(['u1','u2'])};
  const out=await fixture(response).run(captured);assert.deepEqual(out.information.map(i=>i.subjectSpeaker),['caregiver','elder']);assert.deepEqual(out.information.map(i=>i.evidencePairs[0].evidenceUtteranceIds),[['u1'],['u2']]);assert.doesNotMatch(JSON.stringify(out),/completion|canAskAgain|isDeferred/);
 });
 
@@ -230,5 +239,62 @@ test('schema diagnostics include safe field paths in bounded repair, and feedbac
  await f.run(input());const details=JSON.parse(f.calls[1].messages[1].content).retry_after_validation_failure.issues;
  assert.ok(details.some(i=>i.path.includes('slotAssignments')));assert.doesNotMatch(JSON.stringify(details),/庭の手入れ/);
  const success=fixture();await success.run(input());const chars=success.calls[0].messages.reduce((n,m)=>n+m.content.length,0);
- const limited=fixture({information:[],unmatchedUtteranceIds:[]});await assert.rejects(limited.run({...input(),maxInputChars:chars}),code('shared_analysis_input_budget_exceeded'));assert.equal(limited.calls.length,1);
+ const limited=fixture({information:[],decisionsByUtteranceId:decisions()});await assert.rejects(limited.run({...input(),maxInputChars:chars}),code('shared_analysis_input_budget_exceeded'));assert.equal(limited.calls.length,1);
+});
+
+test("one applicable slot is sufficient and unused target speech is explicitly completed", async () => {
+  const response = result();
+  response.information[0].slotAssignments = [slot("current_life_values")];
+  response.information[0].evidencePairs = [pair()];
+  response.decisionsByUtteranceId = { u1: "used", u2: "used", u3: "no_new_information", u4: "no_new_information" };
+  const extracted = await fixture(response).run(input());
+  assert.equal(extracted.information[0].slotAssignments.length, 1);
+  assert.deepEqual(extracted.unmatchedUtteranceIds, ["u3", "u4"]);
+});
+
+test("every target requires a decision; missing, unknown and invalid decisions cannot mean no change", async () => {
+  for (const invalid of [{}, { u1: "no_new_information" }, { ...decisions(), foreign: "no_new_information" },
+    { ...decisions(), u1: false }, { ...decisions(), u1: "unknown" }]) {
+    const f = fixture({ information: [], decisionsByUtteranceId: invalid });
+    await assert.rejects(f.run(input()), code("shared_extraction_invalid_schema"));
+    assert.equal(f.calls.length, 2);
+  }
+  const legacy = fixture({ information: [], unmatchedUtteranceIds: [] });
+  await assert.rejects(legacy.run(input()), code("shared_extraction_invalid_schema"));
+});
+
+test("required decisions use request aliases and normalized results restore original IDs", async () => {
+  const captured = input();
+  captured.sources.forEach((source, index) => { source.id = `stored-utterance-long-id-${index}`; });
+  captured.targetUtteranceIds = captured.sources.map(source => source.id);
+  const f = fixture({ information: [], decisionsByUtteranceId: decisions(captured.targetUtteranceIds, "no_new_information") });
+  const extracted = await f.run(captured);
+  assert.deepEqual(extracted.unmatchedUtteranceIds, captured.targetUtteranceIds);
+  const aliases = JSON.parse(f.calls[0].messages[1].content).targetUtteranceIds;
+  assert.ok(aliases.every(id => !captured.targetUtteranceIds.includes(id)));
+  assert.deepEqual(f.calls[0].format.json_schema.schema.properties.decisionsByUtteranceId.required, aliases);
+  assert.equal(Object.hasOwn(extracted, "decisionsByUtteranceId"), false);
+});
+
+test("no-change extraction persists its processed range and preserves previously registered information", async () => {
+  const database = await sharedDialogueDatabase();
+  try {
+    await database.reset();
+    let captured = await database.store.captureSharedDialogueInput("s");
+    const initial = await fixture().run({ sources: captured.sources.slice(0, 4), targetUtteranceIds: ["u1", "u2", "u3", "u4"] });
+    await database.store.saveSharedDialogueAnalysis({ ...captured, sources: captured.sources.slice(0, 4),
+      analysisConfig: { promptVersion: "no-change-test" }, information: initial.information });
+    const before = await database.store.readSharedDialogueSnapshot("s");
+    captured = await database.store.captureSharedDialogueInput("s");
+    const unchanged = await fixture({ information: [], decisionsByUtteranceId: { u5: "no_new_information" } })
+      .run({ sources: captured.sources, targetUtteranceIds: ["u5"], existingInformation: before.current });
+    await database.store.saveSharedDialogueAnalysis({ ...captured,
+      analysisConfig: { promptVersion: "no-change-test" }, information: unchanged.information });
+    const after = await database.store.readSharedDialogueSnapshot("s");
+    assert.equal(after.version.processedThroughUtteranceId, "u5");
+    assert.equal(after.version.sourceCount, 5);
+    assert.equal(after.version.revision, 2);
+    assert.deepEqual(after.current, before.current);
+    assert.deepEqual(after.history, before.history);
+  } finally { await database.close(); }
 });

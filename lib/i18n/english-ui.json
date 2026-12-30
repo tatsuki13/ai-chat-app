@@ -444,6 +444,7 @@
   "継続（ms）": "Duration (ms)",
   "編集": "Edit",
   "背景分析：": "Background analysis: ",
+  "分析完了（直近の保存分は追加・変更なし）": "Analysis complete (no additions or changes in the latest saved batch)",
   "自動増幅上限": "Maximum automatic gain",
   "自動更新中": "Updating automatically",
   "自動音量調整": "Automatic volume adjustment",

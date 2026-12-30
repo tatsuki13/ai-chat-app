@@ -15,7 +15,7 @@ function information(previous = null, relationType = 'initial') {
 }
 async function save(items, config = {promptVersion:'monitor-test'}, count) {
  const captured = await database.store.captureSharedDialogueInput('s');
- return database.store.saveSharedDialogueAnalysis({...captured, sources: count === undefined ? captured.sources : captured.sources.slice(0,count), analysisConfig:config, information:items});
+ return database.store.saveSharedDialogueAnalysis({...captured, sources: count === undefined ? captured.sources : captured.sources.slice(0,count), analysisConfig:{inputTextVersion:'raw-text-v1',...config}, information:items});
 }
 test('six existing themes/slots, multi assignment, subject vs speaker, original context and revision chain', async () => {
  assert.equal(acp.DISCUSSION_TOPICS.length,6);
@@ -47,6 +47,37 @@ test('empty, pending, disabled and failed remain distinct; reads do not create j
  value=await read('s');assert.equal(value.state,'failed');assert.ok(value.failure); assert.ok(!JSON.stringify(value).includes('internal details'));
  process.env.ACP_SHARED_CONTEXT='0'; value=await read('s');assert.equal(value.state,'disabled');assert.equal(value.history,undefined);
  await assert.rejects(read('missing'),/対話が見つかりません/);
+});
+test('a saved no-change range is complete and keeps existing current information', async()=>{
+ await save([information()], undefined, 4);
+ const before = await read('s');
+ assert.equal(before.version.informationChangeCount, 1);
+ await save([]);
+ const value = await read('s');
+ assert.equal(value.state, 'ready');
+ assert.equal(value.processedCount, 5); assert.equal(value.pendingCount, 0);
+ assert.equal(value.version.available, true); assert.equal(value.version.informationChangeCount, 0);
+ assert.deepEqual(value.history, before.history);
+ assert.equal(value.history[0].current, true);
+ assert.equal(value.failure, null);
+ assert.equal((await read('other')).version, null);
+});
+test('masked analysis remains historical until original-text reanalysis finishes', async()=>{
+ await save([information()], {promptVersion:'old-masked-analysis',inputTextVersion:'masked-v1'});
+ const value = await read('s');
+ assert.equal(value.reanalysing, true);
+ assert.equal(value.state, 'pending');
+ assert.equal(value.version.available, false);
+ assert.equal(value.processedCount, 0); assert.equal(value.pendingCount, 5);
+ assert.equal(value.history.length, 1);
+ assert.equal(value.history[0].current, false); assert.equal(value.history[0].sourceStale, true);
+ assert.equal(await database.prisma.sharedDialogueVersion.count(), 1);
+ assert.equal(await database.prisma.sharedAnalysisJob.count(), 0);
+ const captured = await database.store.captureSharedDialogueInput('s');
+ await save([], {promptVersion:'old-masked-analysis',inputTextVersion:'masked-v1',
+  rebuild:{rootRevision:2,targetSourceCount:5,sourceFingerprint:captured.sourceFingerprint,complete:false}}, 2);
+ const partial = await read('s');
+ assert.equal(partial.processedCount, 0); assert.equal(partial.pendingCount, 5);
 });
 test('partial append exposes real pending speech; edit and delete invalidate old current information', async()=>{
  await save([information()],undefined,4);
@@ -126,4 +157,30 @@ test('rendered monitor labels original speaker separately from subject and shows
  assert.match(html,/過去版・参考情報/);assert.match(html,/現在利用可能/);assert.match(html,/訂正/);assert.match(html,/対応する文脈/);
  assert.match(render({data,at:'2026-01-01'},'offline'),/更新停止（自動再接続中）/);
  assert.match(render({data:{sessionId:'s',enabled:false,state:'disabled'},at:'2026-01-01'}),/共有分析が無効のため表示できません/);
+});
+
+test('monitor shows no change only for a complete and available saved analysis', async()=>{
+ await save([]);
+ const data = await read('s');
+ const React = await import('react'); const {renderToStaticMarkup} = await import('react-dom/server');
+ function render(value) {
+  let index = 0;
+  const state = [{data: value, at:'2026-01-01'}, '', null];
+  const loader = tsLoader({react:{...React,useEffect:()=>{},useState:()=>[state[index++],()=>{}]}});
+  return renderToStaticMarkup(React.createElement(loader('app/session/researcher-information-monitor.tsx').ResearcherInformationMonitor,
+   {sessionId:'s',active:true,owner:{}}));
+ }
+ const label = /分析完了（直近の保存分は追加・変更なし）/;
+ assert.match(render(data), label);
+ for (const value of [
+  {...data, state:'pending', pendingCount:1},
+  {...data, state:'running'},
+  {...data, state:'failed'},
+  {...data, version:{...data.version,available:false}},
+  {...data, version:{...data.version,informationChangeCount:1}},
+  {...data, version:null},
+ ]) assert.doesNotMatch(render(value), label);
+ const {translateUi} = database.load('lib/i18n/dictionary.ts');
+ assert.equal(translateUi('分析完了（直近の保存分は追加・変更なし）', 'en'),
+  'Analysis complete (no additions or changes in the latest saved batch)');
 });

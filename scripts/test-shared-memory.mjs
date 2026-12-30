@@ -23,7 +23,7 @@ const info = (id = "u2", previousRevisionId = null) => ({
 });
 async function save(information) {
   const captured = await database.store.captureSharedDialogueInput("s");
-  return database.store.saveSharedDialogueAnalysis({ ...captured, analysisConfig: { promptVersion: "memory-test" }, information });
+  return database.store.saveSharedDialogueAnalysis({ ...captured, analysisConfig: { promptVersion: "memory-test", inputTextVersion: "raw-text-v1" }, information });
 }
 async function memory() {
   const captured = await database.store.captureSharedDialogueInput("s");
@@ -69,9 +69,17 @@ test("session context attaches the pinned shared view only when the shared mode 
     const result = await load("lib/acp-store.ts").getSessionContext("s");
     assert.equal(result.sharedDialogue.version.revision, 1);
     assert.equal(result.sharedDialogue.information.length, 1); assert.deepEqual(result.sharedDialogue.pendingUtterances, []);
+    const version = await database.prisma.sharedDialogueVersion.findFirst({ where: { sessionId: "s" } });
+    await database.prisma.sharedDialogueVersion.update({ where: { id: version.id },
+      data: { analysisConfig: { promptVersion: "old-masked-analysis" } } });
+    const outdated = await load("lib/acp-store.ts").getSessionContext("s");
+    assert.equal(outdated.sharedDialogue.sourceChanged, true);
+    assert.deepEqual(outdated.sharedDialogue.information, []);
+    assert.deepEqual(outdated.sharedDialogue.history, []);
+    assert.equal(outdated.sharedDialogue.pendingUtterances.length, 5);
     process.env.ACP_SHARED_CONTEXT = "0";
     assert.equal((await load("lib/acp-store.ts").getSessionContext("s")).sharedDialogue, undefined);
-    assert.equal(reads, 1);
+    assert.equal(reads, 2);
   } finally { if (oldFlag === undefined) delete process.env.ACP_SHARED_CONTEXT; else process.env.ACP_SHARED_CONTEXT = oldFlag; }
 });
 

@@ -1,4 +1,3 @@
-import { anonymizeACPText } from "./anonymize-acp-text";
 import type { SharedDialogueMemory } from "./ai/shared-dialogue-view";
 
 export const ACP_SLOT_NAMES = [
@@ -2168,7 +2167,7 @@ export function renderACPMinutesMarkdown(minutes: ACPMinutes, generatedAt?: stri
 
 function toACPAspectEvidence(evidence: EvidenceReference): ACPAspectEvidence | null {
   const rawText = stripSpeakerPrefix(evidence.evidenceText);
-  const text = anonymizeACPText(rawText);
+  const text = rawText.trim();
   if (!text) return null;
 
   return {
@@ -2865,7 +2864,7 @@ function buildAspectEvidence(
       themeId: theme.id,
       aspectId: aspect.id,
       evidenceUtteranceId: utterance.id,
-      evidenceText: `${SPEAKER_LABELS[utterance.speaker] ?? utterance.speaker}: ${truncate(anonymizeACPText(utterance.text), 160)}`,
+      evidenceText: `${SPEAKER_LABELS[utterance.speaker] ?? utterance.speaker}: ${truncate(utterance.text.trim(), 160)}`,
       speaker: utterance.speaker,
       sourceTopicId: stored.lastUpdatedTopicId ?? theme.id,
       inferred: false,

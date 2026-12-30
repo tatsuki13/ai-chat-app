@@ -30,8 +30,11 @@ export function dialogueSourcesFromRows(rows: Array<{
       createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() }));
 }
 
-export function sharedMemoryFromSnapshot(snapshot: StoredSnapshot | null, sources: DialogueSource[]): SharedDialogueMemory {
-  const sourceChanged = Boolean(snapshot && (sharedRebuild(snapshot.version.analysisConfig)?.complete === false || snapshot.version.sourceCount > sources.length
+export function sharedMemoryFromSnapshot(snapshot: StoredSnapshot | null, sources: DialogueSource[], expectedInputTextVersion?: string): SharedDialogueMemory {
+  const config = snapshot?.version.analysisConfig;
+  const textVersionChanged = expectedInputTextVersion !== undefined && (!config || typeof config !== "object"
+    || Array.isArray(config) || config.inputTextVersion !== expectedInputTextVersion);
+  const sourceChanged = Boolean(snapshot && (textVersionChanged || sharedRebuild(snapshot.version.analysisConfig)?.complete === false || snapshot.version.sourceCount > sources.length
     || sharedInputFingerprint(sources.slice(0, snapshot.version.sourceCount)) !== snapshot.version.sourceFingerprint));
   const information = (item: StoredSnapshot["history"][number]): SharedMemoryInformation => ({
     id: item.id, informationId: item.informationId, revision: item.revision,

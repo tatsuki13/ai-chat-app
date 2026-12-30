@@ -1,6 +1,7 @@
 import { sharedContextEnabled } from "../ai/shared-context-config";
+import { AI_INPUT_TEXT_VERSION } from "../ai/user-content";
 import { dialogueSourcesFromRows, sharedMemoryFromSnapshot } from "../ai/shared-dialogue-view";
-import { sharedInputFingerprint, sharedRebuild } from "../ai/shared-dialogue";
+import { sharedInputFingerprint, sharedRebuild, sharedBaseConfig } from "../ai/shared-dialogue";
 import { withConversationLock } from "./conversation-write";
 import { readSharedDialogueSnapshotInTransaction } from "./shared-dialogue-store";
 import { NonverbalError } from "../nonverbal/storage-protocol";
@@ -19,7 +20,7 @@ export function readResearcherSharedInformation(sessionId: string) {
       startMs: true, endMs: true, createdAt: true, updatedAt: true,
     } });
     const sources = dialogueSourcesFromRows(rows);
-    const memory = sharedMemoryFromSnapshot(snapshot, sources);
+    const memory = sharedMemoryFromSnapshot(snapshot, sources, AI_INPUT_TEXT_VERSION);
     const job = await tx.sharedAnalysisJob.findUnique({ where: { sessionId } });
     const rebuilding = sharedRebuild(snapshot?.version.analysisConfig)?.complete === false;
     const running = Boolean(job?.leaseOwner && job.leaseExpiresAt && job.leaseExpiresAt.getTime() > Date.now());
@@ -29,6 +30,7 @@ export function readResearcherSharedInformation(sessionId: string) {
     // Rebuild checkpoints have a real processed prefix even while all facts are
     // withheld by the shared memory availability rule. Count only a verified prefix.
     const rebuildPrefix = rebuilding && snapshot && snapshot.version.sourceCount <= sources.length
+      && sharedBaseConfig(snapshot.version.analysisConfig).inputTextVersion === AI_INPUT_TEXT_VERSION
       && sharedInputFingerprint(sources.slice(0, snapshot.version.sourceCount)) === snapshot.version.sourceFingerprint;
     const processedCount = rebuildPrefix ? snapshot.version.sourceCount : sources.length - memory.pendingUtterances.length;
     const pendingIds = new Set(sources.slice(processedCount).map(source => source.id));
@@ -47,7 +49,8 @@ export function readResearcherSharedInformation(sessionId: string) {
     return { sessionId, enabled, state, reanalysing: memory.sourceChanged || rebuilding,
       failure: state === "failed" ? "背景分析に失敗しました。保存済みの処理状態を確認してください。" : null,
       version: snapshot ? { revision: snapshot.version.revision, savedAt: snapshot.version.createdAt.toISOString(),
-        available: !memory.sourceChanged, processedThroughUtteranceId: memory.version?.processedThroughUtteranceId ?? null } : null,
+        available: !memory.sourceChanged, processedThroughUtteranceId: memory.version?.processedThroughUtteranceId ?? null,
+        informationChangeCount: snapshot.history.filter(item => item.sourceRevision === snapshot.version.revision).length } : null,
       processedCount, pendingCount: pendingUtterances.length, pendingUtterances,
       processedThroughUtteranceId: sources[processedCount - 1]?.id ?? null,
       history,

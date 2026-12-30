@@ -1,6 +1,6 @@
 import { generateLlm, LlmError } from "../../../lib/ai/provider";
 import { isSafeGeneratedAcpQuestion } from "../../../lib/ai/acp-output-safety";
-import { buildAnonymizedAIUserContent } from "../../../lib/ai/anonymized-input";
+import { buildAIUserContent } from "../../../lib/ai/user-content";
 
 export const runtime = "nodejs";
 
@@ -157,7 +157,7 @@ export async function POST(req: Request) {
         },
         {
           role: "user",
-          content: buildAnonymizedAIUserContent(
+          content: buildAIUserContent(
             {
               current_topic,
               acpSlots: slots,

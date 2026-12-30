@@ -7,8 +7,9 @@ import { generateFinalMinutes as generateBaseline, generateFinalMinutesPart } fr
 import { describeLlmConfiguration } from "./provider";
 import { containsEndOfLifeContent } from "./acp-output-safety";
 import { sharedDisplayThemes, sharedMinutesInput } from "./shared-dialogue-view";
+import { AI_INPUT_TEXT_VERSION } from "./user-content";
 
-const PROMPT_VERSION = "theme-minutes-v6";
+const PROMPT_VERSION = "theme-minutes-v7";
 type Context = Parameters<typeof generateBaseline>[0];
 type Part = Awaited<ReturnType<typeof generateFinalMinutesPart>>;
 
@@ -26,7 +27,7 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
     const result = await generateBaseline(context);
     const meta = result.json.acp_minutes_llm_meta;
     if (meta?.llmSucceeded === false || meta?.fallbackUsed === true) {
-      const version = createHash("sha256").update(JSON.stringify({ promptVersion: PROMPT_VERSION,
+      const version = createHash("sha256").update(JSON.stringify({ promptVersion: PROMPT_VERSION, inputTextVersion: AI_INPUT_TEXT_VERSION,
         input: result.json.acp_minutes_llm_input, utterances: context.utterances, configuration: describeLlmConfiguration() })).digest("hex");
       console.warn("[minutes validation failed]", { callId: meta.callId ?? null, inputVersion: version,
         partId: "single", attempt: 1, errorType: meta.source === "error" ? "LlmError" : "MinutesValidationError",
@@ -60,7 +61,7 @@ export async function generateFinalMinutes(context: Context): Promise<FinalMinut
   // Exclude generated_at; include dialogue, slot state and generation config to invalidate stale work.
   const configuration = describeLlmConfiguration();
   const inputVersion = createHash("sha256").update(JSON.stringify({
-    promptVersion: PROMPT_VERSION, input, utterances: context.utterances,
+    promptVersion: PROMPT_VERSION, inputTextVersion: AI_INPUT_TEXT_VERSION, input, utterances: context.utterances,
     ...(!context.sharedDialogue ? {
       slots: context.slotStates.map(({ updated_at: _time, ...state }) => state),
       subSlots: (context.subSlotStates ?? []).map(({ updatedAt: _time, ...state }) => state),

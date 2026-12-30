@@ -41,6 +41,8 @@ export function ResearcherInformationMonitor({ sessionId, active, owner }: { ses
       <h2 className="text-lg font-bold">共有情報の登録・処理状況</h2>
       <p>背景分析：<strong>{data ? states[data.state] ?? data.state : "未取得"}</strong>{enabled?.reanalysing ? " ／ 原文変更または再分析中（旧結果は参考情報）" : ""}</p>
       {enabled && <><p>分析済み {enabled.processedCount} 発話 ／ 未処理 {enabled.pendingCount} 発話</p>
+        {enabled.state === "ready" && enabled.pendingCount === 0 && enabled.version?.available
+          && enabled.version.informationChangeCount === 0 && <p role="status">分析完了（直近の保存分は追加・変更なし）</p>}
         <p>利用可能な分析版：{enabled.version?.available ? `第${enabled.version.revision}版` : "なし"} ／ 最終保存版：{enabled.version ? `第${enabled.version.revision}版` : "なし"}</p>
         <p>最終分析保存：{time(enabled.version?.savedAt)}</p>
         <p className="break-all">処理済み範囲の末尾ID：{enabled.processedThroughUtteranceId ?? "なし"}</p>
